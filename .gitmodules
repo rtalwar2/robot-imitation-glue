@@ -6,8 +6,8 @@
 	url = https://github.com/airo-ugent/airo-ipc
 [submodule "lerobot"]
 	path = lerobot
-	url = https://github.com/airo-ugent/lerobot.git
-	branch = airo/main
+	url = https://github.com/rtalwar2/lerobot.git
+	branch = audio-v0.6.1
 [submodule "airo-teleop"]
 	path = airo-teleop
 	url = https://github.com/airo-ugent/airo-teleop.git

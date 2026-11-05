@@ -14,7 +14,7 @@ pi0, and the in-repo BC/DiT baselines), visualised with Rerun. Teleop devices an
 Python 3.12 only (`requires-python = ">=3.12,<3.13"`), managed with uv.
 
 ```bash
-git submodule update --init --recursive   # airo-mono, airo-ipc, lerobot (airo-ugent fork, pinned), airo-teleop
+git submodule update --init --recursive   # airo-mono, airo-ipc, lerobot (audio fork on airo-ugent's, pinned), airo-teleop
 uv sync                                   # core deps only; needs no submodule checkout (what CI uses)
 uv sync --extra lerobot --extra baseline  # or --all-extras; extras are listed below
 ```
@@ -121,8 +121,11 @@ continue from the measured pose, and `collect_data` does not record that step. C
   draw on an observation without `.copy()`.
 - **Reset agents between episodes.** `eval()` calls `policy_agent.reset()` before each rollout. Chunking
   agents (`LerobotAgent`, `DiTAgent`, `OpenPIAgent`) keep action queues; any custom loop must reset too.
-- **Pinned lerobot API (v0.6.1, dataset format v3.0).** The submodule is `airo-ugent/lerobot` (a fork of
-  huggingface/lerobot; lab changes go to its `airo/main` branch), pinned at the v0.6.1 release. Imports are
+- **Pinned lerobot API (v0.6.1, dataset format v3.0).** On this branch the submodule is `rtalwar2/lerobot`, branch
+  `audio-v0.6.1`: airo-ugent/lerobot's `airo/main` (v0.6.1 + UMI relative actions; lab changes go there) merged
+  into the audio fork (AST audio encoder, ManiWAV modality fusion, RGB classifier branch, encoder-init checkpoints
+  in the diffusion policy). Its `diffusion` extra pulls in `transformers` (AST). Update it by merging `airo/main`
+  into that branch. Imports are
   `lerobot.datasets.lerobot_dataset`, the task is a frame key (`add_frame({..., "task": ""})`), a dataset being
   written must be `finalize()`d or it is unreadable (the recorder does so after every episode, keep that), appending to an
   existing dataset goes through `LeRobotDataset.resume`, and episode boundaries are in
