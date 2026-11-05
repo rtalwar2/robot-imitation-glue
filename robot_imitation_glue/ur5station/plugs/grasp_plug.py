@@ -137,6 +137,25 @@ def plan(image_bgr, depth, intrinsics, camera_pose, current_rotation, plug_type,
     return plugs, best[0], best[1]
 
 
+def save_failed_capture(image_bgr, depth):
+    """The capture a plan failed on: colour, segmentation and depth (valid pixels coloured, no depth black)."""
+    stamp = time.strftime("%Y%m%d_%H%M%S")
+    log_dir = Path(LOG_DIR)
+    log_dir.mkdir(parents=True, exist_ok=True)
+    valid = np.isfinite(depth) & (depth > 0)
+    depth_vis = np.zeros((*depth.shape, 3), np.uint8)
+    if valid.any():
+        near, far = np.percentile(depth[valid], [2, 98])
+        scaled = np.clip((depth - near) / max(far - near, 1e-6) * 255, 0, 255).astype(np.uint8)
+        depth_vis = np.where(valid[..., None], cv2.applyColorMap(scaled, cv2.COLORMAP_TURBO), 0).astype(np.uint8)
+    segmentation = plug_segmentation.draw(image_bgr.copy(), plug_segmentation.segment_plugs(image_bgr))
+    cv2.imwrite(str(log_dir / f"{stamp}_failed_image.png"), image_bgr)
+    cv2.imwrite(str(log_dir / f"{stamp}_failed_segmentation.png"), segmentation)
+    cv2.imwrite(str(log_dir / f"{stamp}_failed_depth.png"), depth_vis)
+    np.save(log_dir / f"{stamp}_failed_depth.npy", depth.astype(np.float32))
+    print(f"[plan] failed capture saved: {log_dir}/{stamp}_failed_* ({valid.mean() * 100:.0f}% pixels with depth)")
+
+
 def draw_plan(image_bgr, plugs, plug, grasp, intrinsics, camera_pose, lines):
     vis = plug_segmentation.draw(image_bgr, plugs)
 
@@ -334,7 +353,11 @@ def pick(  # noqa: C901
     intrinsics = camera.intrinsics_matrix()
     image_bgr, depth, camera_pose = capture(camera, ur_left, tcp_to_camera)
     current_rotation = ur_left.get_tcp_pose()[:3, :3]
-    plugs, plug, grasp = plan(image_bgr, depth, intrinsics, camera_pose, current_rotation, plug_type, number)
+    try:
+        plugs, plug, grasp = plan(image_bgr, depth, intrinsics, camera_pose, current_rotation, plug_type, number)
+    except SystemExit:
+        save_failed_capture(image_bgr, depth)
+        raise
     if require_type and plug["type"] != plug_type:
         raise SystemExit(f"plug {plug['number']} is a {plug['type']}, not a {plug_type}; not moving")
     lift = lift_white if plug["type"] == "white" else lift_black
