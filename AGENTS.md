@@ -124,8 +124,8 @@ continue from the measured pose, and `collect_data` does not record that step. C
 - **Pinned lerobot API (v0.6.1, dataset format v3.0).** On this branch the submodule is `rtalwar2/lerobot`, branch
   `audio-v0.6.1`: airo-ugent/lerobot's `airo/main` (v0.6.1 + UMI relative actions; lab changes go there) merged
   into the audio fork (AST audio encoder, ManiWAV modality fusion, RGB classifier branch, encoder-init checkpoints
-  in the diffusion policy). Its `diffusion` extra pulls in `transformers` (AST). Update it by merging `airo/main`
-  into that branch. Imports are
+  as a separate `diffusion_audio` policy; `diffusion` itself is upstream v0.6.1). Its `diffusion_audio` extra pulls in
+  `transformers` (AST). Update it by merging `airo/main` into that branch. Imports are
   `lerobot.datasets.lerobot_dataset`, the task is a frame key (`add_frame({..., "task": ""})`), a dataset being
   written must be `finalize()`d or it is unreadable (the recorder does so after every episode, keep that), appending to an
   existing dataset goes through `LeRobotDataset.resume`, and episode boundaries are in

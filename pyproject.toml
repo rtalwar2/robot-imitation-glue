@@ -34,7 +34,7 @@ airo = [
     "airo-robots[ur]", # the UR driver (ur-rtde) is an extra of airo-robots
 ]
 # vendored lerobot (huggingface/lerobot, pinned release): dataset recording/replay, training and the lerobot agents
-lerobot = ["lerobot[dataset,training,diffusion]"]
+lerobot = ["lerobot[dataset,training,diffusion,diffusion_audio]"]
 # vendored airo-teleop packages: teleop devices (Gello, SpaceMouse, phone, Meta Quest VR) and their agents,
 # lerobot[phone] (hebi-py, teleop) is what airo-teleop's phone device runs on, pure-python-adb the Quest reader
 teleop = ["airo-teleop-devices", "airo-teleop-agents", "lerobot[phone]", "pure-python-adb"]
