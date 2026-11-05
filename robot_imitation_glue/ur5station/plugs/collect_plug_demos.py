@@ -151,6 +151,50 @@ def hole_observation(hole_pose, tcp_pose):
     }
 
 
+_rerun = None  # the rerun module once start_rerun() ran; logging is a no-op otherwise (tests, no viewer)
+
+
+def start_rerun(memory_limit="4GB"):
+    """Open a rerun viewer for the live overview (as the bottle collection); collection works without it."""
+    global _rerun
+    try:
+        import rerun as rr
+
+        rr.init("robot_imitation_glue_plugs")
+        rr.spawn(memory_limit=memory_limit)
+        _rerun = rr
+    except Exception as error:  # noqa: BLE001 -- the viewer is optional
+        print(f"[rerun] no viewer: {error}")
+
+
+def log_status(text):
+    print(f"[status] {text}")
+    if _rerun is not None:
+        _rerun.log("status", _rerun.TextLog(text))
+
+
+def log_step(observation, recording, n_episodes, label, gripper_target=None):
+    """One takeover step in rerun: wrist feed with a recording banner, and the signals that go into the dataset."""
+    if _rerun is None:
+        return
+    rr = _rerun
+    vis = np.ascontiguousarray(observation["wrist_image"].copy())
+    banner, color = ("RECORDING", (255, 0, 0)) if recording else ("not recording", (200, 200, 200))
+    cv2.putText(vis, banner, (8, 20), cv2.FONT_HERSHEY_SIMPLEX, 0.55, color, 2)
+    cv2.putText(vis, f"episodes: {n_episodes}  {label}", (8, 40), cv2.FONT_HERSHEY_SIMPLEX, 0.4, (255, 255, 0), 1)
+    rr.log("wrist_image", rr.Image(vis, rr.ColorModel.RGB))
+    wrench = observation["wrench_corrected"]
+    for i, axis in enumerate("xyz"):
+        rr.log(f"force_N/{axis}", rr.Scalars(float(wrench[i])))
+        rr.log(f"torque_Nm/{axis}", rr.Scalars(float(wrench[3 + i])))
+        if "hole_in_tcp" in observation:
+            rr.log(f"hole_in_tcp_cm/{axis}", rr.Scalars(float(observation["hole_in_tcp"][i]) * 100))
+    rr.log("gripper_mm/measured", rr.Scalars(float(observation["gripper_state"][0]) * 1000))
+    if gripper_target is not None:
+        rr.log("gripper_mm/target", rr.Scalars(float(np.asarray(gripper_target).ravel()[0]) * 1000))
+    rr.log("recording", rr.Scalars(float(recording)))
+
+
 def left_buttons(raw_state):
     """(X, Y) pressed, only while the headset stream is fresh and valid."""
     if raw_state[ENABLED_INDEX] < 0.5:
@@ -199,17 +243,22 @@ def takeover(env, agent, recorder, hole_pose, frequency=FREQUENCY):  # noqa: C90
             x_pressed, y_pressed = x and not previous_buttons[0], y and not previous_buttons[1]
             previous_buttons = (x, y)  # starts as pressed: a button held when the takeover starts does not count
             key = show(window, observation, recording, recorder.n_recorded_episodes, status)
+            if _rerun is not None:
+                view = {**observation, **hole_observation(hole_pose, euler_state_to_se3(observation["robot_pose"]))}
+                log_step(view, recording, recorder.n_recorded_episodes, status, gripper_target=action[-1])
 
             if x_pressed or key in ENTER_KEYS:
                 if not recording:
                     recorder.start_episode()
                     recording, n_steps, status = True, 0, "recording: X saves, Y cancels"
+                    log_status(f"episode {recorder.n_recorded_episodes}: recording")
                 elif n_steps == 0:
                     recorder.delete_episode()  # nothing recorded yet: an empty episode cannot be saved
                     recording, status = False, "empty episode dropped; X records again, Y ends the takeover"
                 else:
                     recording = False
                     recorder.save_episode()
+                    log_status(f"episode saved: {n_steps} steps, {recorder.n_recorded_episodes} this session")
                     print(f"[takeover] episode saved: {n_steps} steps ({recorder.n_recorded_episodes} this session)")
                     return "saved"
                 print(f"[takeover] {status}")
@@ -278,6 +327,7 @@ def main():  # noqa: C901
     from robot_imitation_glue.dataset_recorder import LeRobotDatasetRecorder
     from robot_imitation_glue.ur5station.plugs import gripper as gripper_module
 
+    start_rerun()
     ur_left = URrtde(ip_address=args.robot_ip)
     camera = register_holes.WristCamera(depth=True)
     gripper = gripper_module.make_gripper()
@@ -305,6 +355,9 @@ def main():  # noqa: C901
             print(
                 f"\n========== cycle {cycle}: {recorder.n_recorded_episodes} episode(s) saved this session =========="
             )
+            log_status(
+                f"cycle {cycle}: pick -> lubricant -> find sheet -> hover ({recorder.n_recorded_episodes} saved)"
+            )
             try:
                 env.wrench_bias_captured = False  # captured again at home this cycle
                 if not pick_lube_hover.run_to_hover(
@@ -315,7 +368,9 @@ def main():  # noqa: C901
                     raise SystemExit("[ft] no F/T bias captured at home this cycle; not recording uncorrected F/T")
                 log["wrench_bias"] = env.wrench_bias.tolist()
                 hole_pose = np.asarray(log["hole_pose_in_base"])
+                log_status(f"cycle {cycle}: hovering above hole {hole['index']} -- VR takeover (X records)")
                 result = takeover(env, agent, recorder, hole_pose, args.frequency)
+                log_status(f"cycle {cycle}: takeover ended ({result}), {recorder.n_recorded_episodes} saved")
                 log.update({"takeover": result, "episodes_this_session": recorder.n_recorded_episodes})
             finally:
                 with open(log_dir / f"{stamp}.json", "w") as f:

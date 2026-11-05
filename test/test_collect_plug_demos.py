@@ -258,3 +258,38 @@ def test_wrench_bias_captured_at_home_and_subtracted(monkeypatch):
     np.testing.assert_allclose(obs["wrench"], robot.rtde_receive.offset + robot.rtde_receive.contact, atol=1e-6)
     np.testing.assert_allclose(obs["wrench_bias"], bias, atol=1e-6)
     np.testing.assert_allclose(obs["wrench_corrected"], [0.0, 0.0, 4.0, 0.0, 0.0, 0.0], atol=1e-6)
+
+
+def test_rerun_logging_of_a_takeover(monkeypatch):
+    """With a (fake) viewer, every takeover step logs the wrist feed and the dataset signals."""
+    logged = []
+
+    class FakeRerun:
+        class ColorModel:
+            RGB = "RGB"
+
+        @staticmethod
+        def Image(image, model):  # noqa: N802 -- mirrors rerun's API
+            return ("image", image.shape)
+
+        @staticmethod
+        def Scalars(value):  # noqa: N802
+            return ("scalar", value)
+
+        @staticmethod
+        def TextLog(text):  # noqa: N802
+            return ("text", text)
+
+        @staticmethod
+        def log(path, value):
+            logged.append((path, value))
+
+    monkeypatch.setattr(demos, "_rerun", FakeRerun)
+    env, robot, agent, recorder = make([raw(), raw(x=True), raw(), raw(x=True)], [action(0.2)] * 4)
+    assert demos.takeover(env, agent, recorder, HOLE) == "saved"
+    paths = {path for path, _ in logged}
+    assert {"wrist_image", "force_N/z", "torque_Nm/x", "hole_in_tcp_cm/z", "gripper_mm/measured", "gripper_mm/target",
+            "recording", "status"} <= paths  # fmt: skip
+    assert sum(path == "wrist_image" for path, _ in logged) == 4
+    hole_z = [value for path, (_, value) in logged if path == "hole_in_tcp_cm/z"]
+    assert hole_z[0] == pytest.approx(15.0, abs=1e-3)  # 15 cm below the TCP
