@@ -16,10 +16,19 @@ class FakeControl:
     def servoStop(self):
         self.servo_stops += 1
 
+    def zeroFtSensor(self):
+        self.zeroed = getattr(self, "zeroed", 0) + 1
+
 
 class FakeReceive:
+    """A drifting sensor: reads `offset` (+ `contact` while pushing)."""
+
+    def __init__(self):
+        self.offset = np.array([0.5, -0.2, -1.0, 0.01, 0.0, 0.02])
+        self.contact = np.zeros(6)
+
     def getActualTCPForce(self):
-        return [0.0, 0.0, -1.0, 0.0, 0.0, 0.0]
+        return list(self.offset + self.contact)
 
 
 class FakeRobot:
@@ -235,3 +244,17 @@ def test_hole_position_and_normal_recorded_absolute_and_relative_to_the_tcp():
     np.testing.assert_allclose(obs["hole_in_tcp"][:3], [0.0, 0.0, 0.15], atol=1e-5)
     np.testing.assert_allclose(obs["hole_in_tcp"][3:], tcp[:3, :3].T @ normal, atol=1e-5)
     assert obs["hole"].dtype == np.float32 and obs["hole_in_tcp"].shape == (6,)
+
+
+def test_wrench_bias_captured_at_home_and_subtracted(monkeypatch):
+    env, robot, agent, recorder = make([raw(), raw(x=True), raw(), raw(x=True)], [action(0.2)] * 4)
+    assert not env.wrench_bias_captured
+    bias = env.capture_wrench_bias(n_samples=3, settle_seconds=0.0)
+    assert env.wrench_bias_captured and robot.rtde_control.zeroed == 1
+    np.testing.assert_allclose(bias, robot.rtde_receive.offset, atol=1e-6)
+    robot.rtde_receive.contact = np.array([0.0, 0.0, 4.0, 0.0, 0.0, 0.0])  # pushing down 4 N during the episode
+    assert demos.takeover(env, agent, recorder, HOLE) == "saved"
+    obs, _ = recorder.steps[0]
+    np.testing.assert_allclose(obs["wrench"], robot.rtde_receive.offset + robot.rtde_receive.contact, atol=1e-6)
+    np.testing.assert_allclose(obs["wrench_bias"], bias, atol=1e-6)
+    np.testing.assert_allclose(obs["wrench_corrected"], [0.0, 0.0, 4.0, 0.0, 0.0, 0.0], atol=1e-6)

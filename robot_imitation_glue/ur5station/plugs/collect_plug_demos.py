@@ -23,7 +23,10 @@ Each cycle:
 Recorded per step (FREQUENCY Hz), as a LeRobot dataset (appended to if DATASET_DIR exists):
   wrist_image  wrist RealSense RGB, resized to WRIST_IMAGE_SIZE (aspect kept)
   state        [x, y, z, euler xyz, gripper width] (as UR5eStation)
-  robot_pose, gripper_state, joints, wrench (TCP force/torque, N / Nm)
+  robot_pose, gripper_state, joints
+  wrench       the UR's internal TCP force/torque (N, Nm), raw; wrench_bias the reading captured at the home pose
+               (holding the plug, after zeroFtSensor) this episode; wrench_corrected = wrench - wrench_bias, the
+               drift-corrected value to train on (e.g. prepare_dataset --state-extras wrench_corrected hole_in_tcp)
   hole         the target hole [x, y, z, normal x, y, z] in the robot base frame (from the big tag, localised just
                before the takeover; constant within an episode), hole_in_tcp the same in the TCP frame of each step
   target_pose  the absolute target sent to the robot [xyz, rot x-axis, rot y-axis], target_gripper its gripper width,
@@ -65,7 +68,9 @@ HEADSET_IP = None  # None = USB
 
 # left-controller buttons in VrTeleopDevice's raw state
 X_INDEX, Y_INDEX, ENABLED_INDEX = 22, 23, 26
-GRIPPER_COMMAND_TOL_M = 0.0005  # gripper targets closer than this to the last command are not sent
+GRIPPER_COMMAND_TOL_M = 0.0005
+FT_BIAS_SAMPLES = 20
+FT_BIAS_SETTLE_S = 0.5  # gripper targets closer than this to the last command are not sent
 ENTER_KEYS = register_holes.ENTER_KEYS
 
 
@@ -78,6 +83,30 @@ class PlugStation(UR5eStation):
         self.robot = robot
         self.gripper = gripper
         self.camera = camera
+        self.wrench_bias = np.zeros(6, dtype=np.float32)
+        self.wrench_bias_captured = False
+
+    def capture_wrench_bias(self, n_samples=FT_BIAS_SAMPLES, settle_seconds=FT_BIAS_SETTLE_S):
+        """Zero the internal F/T sensor and record its residual reading as this episode's `wrench_bias`.
+
+        The internal sensor drifts thermally over tens of minutes; uncorrected, episodes recorded close together
+        share an offset the policy can latch onto (the bottle experiment's lesson). Call it at a FIXED joint
+        configuration with nothing in contact: the reading includes the payload's (gripper + plug) gravity, so a
+        baseline at a varying pose would add a varying offset instead of removing one. pick_lube_hover calls it
+        at LEFT_HOME_JOINTS, holding the plug, before the tag search."""
+        time.sleep(settle_seconds)  # the arm still rings after the move
+        self.robot.rtde_control.zeroFtSensor()
+        time.sleep(0.2)
+        samples = []
+        for _ in range(n_samples):
+            samples.append(np.asarray(self.robot.rtde_receive.getActualTCPForce(), dtype=np.float32))
+            time.sleep(0.01)
+        samples = np.stack(samples)
+        self.wrench_bias = samples.mean(axis=0).astype(np.float32)
+        self.wrench_bias_captured = True
+        print(f"[ft] bias at home: {np.round(self.wrench_bias, 2).tolist()} (peak-to-peak "
+              f"{np.round(np.ptp(samples, axis=0), 2).tolist()})")  # fmt: skip
+        return self.wrench_bias
 
     def get_observations(self):
         bgr = self.camera.get_bgr()
@@ -85,13 +114,16 @@ class PlugStation(UR5eStation):
         wrist = cv2.resize(wrist_original, WRIST_IMAGE_SIZE, interpolation=cv2.INTER_AREA)
         robot_pose = self.get_robot_pose_euler().astype(np.float32)
         gripper_state = self.get_gripper_opening().astype(np.float32)
+        wrench = np.asarray(self.robot.rtde_receive.getActualTCPForce(), dtype=np.float32)
         return {
             "wrist_image": wrist,
             "state": np.concatenate((robot_pose, gripper_state)),
             "robot_pose": robot_pose,
             "gripper_state": gripper_state,
             "joints": self.robot.get_joint_configuration().astype(np.float32),
-            "wrench": np.asarray(self.robot.rtde_receive.getActualTCPForce(), dtype=np.float32),
+            "wrench": wrench,
+            "wrench_bias": self.wrench_bias.copy(),
+            "wrench_corrected": wrench - self.wrench_bias,
         }
 
     def servo_gripper(self, width):
@@ -274,8 +306,14 @@ def main():  # noqa: C901
                 f"\n========== cycle {cycle}: {recorder.n_recorded_episodes} episode(s) saved this session =========="
             )
             try:
-                if not pick_lube_hover.run_to_hover(ur_left, camera, gripper, setup, args, log):
+                env.wrench_bias_captured = False  # captured again at home this cycle
+                if not pick_lube_hover.run_to_hover(
+                    ur_left, camera, gripper, setup, args, log, at_home=env.capture_wrench_bias
+                ):
                     break
+                if not env.wrench_bias_captured:
+                    raise SystemExit("[ft] no F/T bias captured at home this cycle; not recording uncorrected F/T")
+                log["wrench_bias"] = env.wrench_bias.tolist()
                 hole_pose = np.asarray(log["hole_pose_in_base"])
                 result = takeover(env, agent, recorder, hole_pose, args.frequency)
                 log.update({"takeover": result, "episodes_this_session": recorder.n_recorded_episodes})

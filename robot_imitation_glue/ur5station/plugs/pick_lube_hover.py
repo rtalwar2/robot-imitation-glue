@@ -102,8 +102,10 @@ def lubricate(ur_left, lube_joints, log):
     print("[lube] done, back at the lubricant pose")
 
 
-def find_sheet(ur_left, camera, registry, tcp_to_camera, viewpoints, target_index):
-    """Home, then each viewpoint, until the big tag is captured steadily. Returns its base pose, or None."""
+def find_sheet(ur_left, camera, registry, tcp_to_camera, viewpoints, target_index, at_home=None):
+    """Home, then each viewpoint, until the big tag is captured steadily. Returns its base pose, or None.
+
+    `at_home()` is called once the arm stands at LEFT_HOME_JOINTS (e.g. to capture the FT bias there)."""
     reader = hover_hole.make_reader(registry, camera.intrinsics_matrix())
     window_name = "searching for the big tag"
     cv2.namedWindow(window_name, cv2.WINDOW_NORMAL)
@@ -114,6 +116,8 @@ def find_sheet(ur_left, camera, registry, tcp_to_camera, viewpoints, target_inde
         for name, joints in stops:
             ur_left.move_to_joint_configuration(joints, joint_speed=TRANSIT_JOINT_SPEED).wait()
             time.sleep(SETTLE_S)
+            if name == "home" and at_home is not None:
+                at_home()
             pose, info = register_holes.capture(camera, ur_left, reader, tcp_to_camera, "big", window_name)
             if pose is not None:
                 print(f"[search] big tag found from {name} ({info['camera_distance_m'] * 100:.0f} cm, std "
@@ -172,7 +176,7 @@ def load_setup(args):
     }
 
 
-def run_to_hover(ur_left, camera, gripper, setup, args, log):  # noqa: C901
+def run_to_hover(ur_left, camera, gripper, setup, args, log, at_home=None):  # noqa: C901
     """Phases 1-4: pick a plug of args.type, lubricate it, find the sheet, hover above the target hole.
 
     Each phase waits for Enter. Returns True when ur_left hovers above the hole holding the plug, False if the
@@ -201,7 +205,9 @@ def run_to_hover(ur_left, camera, gripper, setup, args, log):  # noqa: C901
     wait_enter("phase 3/4: go home and look for the big tag")
     log["unreachable_attempts"] = []
     while True:
-        big_pose = find_sheet(ur_left, camera, setup["registry"], tcp_to_camera, setup["viewpoints"], hole_index)
+        big_pose = find_sheet(
+            ur_left, camera, setup["registry"], tcp_to_camera, setup["viewpoints"], hole_index, at_home=at_home
+        )
         if big_pose is None:
             print("aborted, not moving")
             return False
