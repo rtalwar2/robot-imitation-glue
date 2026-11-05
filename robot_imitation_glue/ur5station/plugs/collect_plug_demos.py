@@ -24,6 +24,9 @@ Recorded per step (FREQUENCY Hz), as a LeRobot dataset (appended to if DATASET_D
   wrist_image  wrist RealSense RGB, resized to WRIST_IMAGE_SIZE (aspect kept)
   state        [x, y, z, euler xyz, gripper width] (as UR5eStation)
   robot_pose, gripper_state, joints, wrench (TCP force/torque, N / Nm)
+  target_pose  the absolute target sent to the robot [xyz, rot x-axis, rot y-axis], target_gripper its gripper width,
+               as collect_data records them: lerobot_dataset/prepare_dataset.py turns a dataset into other action
+               spaces (UMI-style relative, delta, joints) and drops the idle steps (clutch released)
   action       10-dim absolute [xyz, rotation x-axis, rotation y-axis, gripper width] in the base frame
                (preprocessing.abs_se3_to_policy_action_converter, the UR5 raw collection format)
 Targets go through UR5eStation's safety checks (z < 0, reach, gripper pointing up, MAX_TRANSLATION clip); a refused
@@ -115,6 +118,7 @@ def takeover(env, agent, recorder, frequency=FREQUENCY):  # noqa: C901
     Returns "saved" or "ended" (no episode). Mirrors collect_data's EEF loop: targets via airo_teleop_se3_action_to_pose,
     env.act, and a step is only recorded if env.act executed it."""
     from robot_imitation_glue.agents.airo_teleop_agent import airo_teleop_se3_action_to_pose
+    from robot_imitation_glue.collect_data import target_observation
     from robot_imitation_glue.preprocessing import abs_se3_to_policy_action_converter
 
     agent.reset()  # forget the previous clutch stroke and gripper target: hold the current pose and width
@@ -172,7 +176,9 @@ def takeover(env, agent, recorder, frequency=FREQUENCY):  # noqa: C901
                     policy_action = abs_se3_to_policy_action_converter(
                         observation["robot_pose"], observation["gripper_state"], new_pose, float(new_gripper)
                     )
-                    recorder.record_step(observation, policy_action)
+                    # the absolute target next to the action, as collect_data (lerobot_dataset/prepare_dataset.py)
+                    targets = target_observation(new_gripper, target_pose=new_pose)
+                    recorder.record_step({**observation, **targets}, policy_action)
                     n_steps += 1
             time.sleep(max(0.0, cycle_end - time.time()))
     finally:
@@ -204,6 +210,7 @@ def main():  # noqa: C901
     from airo_robots.manipulators.hardware.ur_rtde import URrtde
 
     from robot_imitation_glue.agents.airo_teleop_agent import make_vr_agent
+    from robot_imitation_glue.collect_data import example_recording_observation
     from robot_imitation_glue.dataset_recorder import LeRobotDatasetRecorder
     from robot_imitation_glue.ur5station.plugs import gripper as gripper_module
 
@@ -216,7 +223,7 @@ def main():  # noqa: C901
         rotation_scale=ROTATION_SCALE, precision_scale=PRECISION_SCALE, ip_address=HEADSET_IP,
     )  # fmt: skip
     recorder = LeRobotDatasetRecorder(
-        example_obs_dict=env.get_observations(),
+        example_obs_dict=example_recording_observation(env, agent),  # + target_pose / target_gripper
         example_action=np.zeros(10, dtype=np.float32),
         root_dataset_dir=Path(args.dataset),
         dataset_name=Path(args.dataset).name,

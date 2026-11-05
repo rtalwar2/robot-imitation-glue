@@ -141,6 +141,10 @@ def test_record_between_two_x_presses_and_save():
     obs, first = recorder.steps[0]
     assert first.shape == (10,) and first.dtype == np.float32
     assert obs["wrist_image"].shape == (180, 320, 3) and obs["wrench"].shape == (6,)
+    # the absolute target is recorded next to the action, in collect_data's format
+    np.testing.assert_allclose(obs["target_pose"], first[:9], atol=1e-6)
+    assert obs["target_pose"].shape == (9,) and obs["target_gripper"].shape == (1,)
+    assert obs["target_gripper"][0] == pytest.approx(first[9])
     np.testing.assert_allclose([a[2] for _, a in recorder.steps], [0.2, 0.19, 0.18], atol=1e-6)
     assert robot.rtde_control.servo_stops == 1
 
