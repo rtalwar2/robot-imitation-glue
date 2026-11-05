@@ -14,6 +14,16 @@ TYPE_NAMES = {0: "white", 1: "small_oval_black", 2: "big_round_black", 3: "big_o
 OVAL_TYPES = {"small_oval_black", "big_oval_black"}
 ROUND_CANDIDATE_STEP_DEG = 15
 
+# Black plug types from their measured size (plug_geometry, metres), not from plug_segmentation's relative
+# k-means ranking, whose names shift once fewer than three black types are left on the plate. Measured on the
+# plate view of 2026-10-28 with the 2026-11-05 calibration (major / minor extent, mm): small oval 26.2-27.7 /
+# 20.6-24.5, big round 30.0-31.2 / 29.5-31.1 (ratio 1.00-1.01), big oval 34.3-36.8 / 30.9-31.1 (ratio 1.11-1.18).
+SMALL_OVAL_MAX_MAJOR_M = 0.0288
+BIG_OVAL_MIN_MAJOR_M = 0.033
+BIG_OVAL_MIN_RATIO = 1.07
+PLAUSIBLE_MAJOR_M = (0.020, 0.042)  # outside: merged or fragmented blob, not one plug
+PLAUSIBLE_MAX_RATIO = 1.5
+
 
 def mask_points_in_base(mask, depth, intrinsics, camera_pose_in_base, min_depth=0.1, max_depth=1.0):
     """(N, 3) base-frame points of the mask's pixels with valid depth."""
@@ -47,6 +57,19 @@ def plug_points(mask, depth, intrinsics, camera_pose_in_base, erode_px=7):
         raise ValueError(f"only {len(depth_points)} valid depth pixels on the plug")
     top_z = float(np.median(depth_points[:, 2]))
     return mask_points_on_plane(mask > 0, intrinsics, camera_pose_in_base, top_z), top_z
+
+
+def classify_black_plug(geometry):
+    """The black plug type name for a plug's measured geometry, or None if it does not look like one plug."""
+    major, minor = geometry["major_extent"], geometry["minor_extent"]
+    ratio = major / max(minor, 1e-6)
+    if not PLAUSIBLE_MAJOR_M[0] <= major <= PLAUSIBLE_MAJOR_M[1] or ratio > PLAUSIBLE_MAX_RATIO:
+        return None
+    if major < SMALL_OVAL_MAX_MAJOR_M:
+        return "small_oval_black"
+    if major >= BIG_OVAL_MIN_MAJOR_M or ratio >= BIG_OVAL_MIN_RATIO:
+        return "big_oval_black"
+    return "big_round_black"
 
 
 def plug_geometry(points):

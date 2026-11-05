@@ -63,6 +63,7 @@ HEADSET_IP = None  # None = USB
 
 # left-controller buttons in VrTeleopDevice's raw state
 X_INDEX, Y_INDEX, ENABLED_INDEX = 22, 23, 26
+GRIPPER_COMMAND_TOL_M = 0.0005  # gripper targets closer than this to the last command are not sent
 ENTER_KEYS = register_holes.ENTER_KEYS
 
 
@@ -90,6 +91,15 @@ class PlugStation(UR5eStation):
             "joints": self.robot.get_joint_configuration().astype(np.float32),
             "wrench": np.asarray(self.robot.rtde_receive.getActualTCPForce(), dtype=np.float32),
         }
+
+    def servo_gripper(self, width):
+        """Only command the gripper when its target changes: re-sending MOVE_POS to the width it is already at
+        every cycle would end the force-limited grip on the compliant plug (it then just holds position)."""
+        last = getattr(self, "_last_gripper_command", None)
+        if last is not None and abs(width - last) < GRIPPER_COMMAND_TOL_M:
+            return
+        self._last_gripper_command = width
+        super().servo_gripper(width)
 
     def close(self):
         pass  # the robot, gripper and camera belong to the caller
@@ -122,6 +132,8 @@ def takeover(env, agent, recorder, frequency=FREQUENCY):  # noqa: C901
     from robot_imitation_glue.preprocessing import abs_se3_to_policy_action_converter
 
     agent.reset()  # forget the previous clutch stroke and gripper target: hold the current pose and width
+    # the gripper already holds the plug at this width (force-limited grip): do not re-send it as a position target
+    env._last_gripper_command = float(np.asarray(env.get_gripper_opening()).ravel()[0])
     device = agent.teleop_device
     window = "VR takeover (X / Enter: record start/stop, Y / d: cancel, q: end)"
     cv2.namedWindow(window, cv2.WINDOW_NORMAL)
@@ -171,10 +183,12 @@ def takeover(env, agent, recorder, frequency=FREQUENCY):  # noqa: C901
                 # refused by the safety checks: not executed, not recorded; continue from the measured pose
                 target_pose, target_gripper = env.get_robot_pose_se3(), env.get_gripper_opening()
             else:
+                previous_pose, previous_gripper = target_pose, target_gripper
                 target_pose, target_gripper = new_pose, new_gripper
                 if recording:
+                    # (the previous target, as collect_data: only relative converters use it)
                     policy_action = abs_se3_to_policy_action_converter(
-                        observation["robot_pose"], observation["gripper_state"], new_pose, float(new_gripper)
+                        previous_pose, previous_gripper, new_pose, float(new_gripper)
                     )
                     # the absolute target next to the action, as collect_data (lerobot_dataset/prepare_dataset.py)
                     targets = target_observation(new_gripper, target_pose=new_pose)

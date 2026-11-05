@@ -1,4 +1,5 @@
 import numpy as np
+import pytest
 
 from robot_imitation_glue.ur5station.plugs import grasp_planning as gp
 
@@ -64,3 +65,24 @@ def test_mask_points_on_plane_hits_the_plane():
     points = gp.mask_points_on_plane(mask, intrinsics, camera, 0.01)
     np.testing.assert_allclose(points[:, 2], 0.01, atol=1e-12)
     np.testing.assert_allclose(points[:, :2].mean(0), [0.1, -0.3], atol=1e-4)
+
+
+@pytest.mark.parametrize(
+    "major_mm, minor_mm, expected",
+    [
+        # measured on the 2026-10-28 plate view (see grasp_planning's thresholds)
+        (26.2, 20.6, "small_oval_black"),
+        (27.7, 24.5, "small_oval_black"),
+        (30.0, 29.5, "big_round_black"),
+        (31.2, 31.1, "big_round_black"),
+        (34.3, 30.9, "big_oval_black"),
+        (36.8, 31.1, "big_oval_black"),
+        (31.0, 28.5, "big_oval_black"),  # round size but clearly elongated
+        (12.0, 10.0, None),  # fragment
+        (55.0, 30.0, None),  # two plugs merged
+        (40.0, 22.0, None),  # far too elongated for one plug
+    ],
+)
+def test_classify_black_plug_by_measured_size(major_mm, minor_mm, expected):
+    geometry = {"major_extent": major_mm / 1000, "minor_extent": minor_mm / 1000}
+    assert gp.classify_black_plug(geometry) == expected

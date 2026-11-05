@@ -185,3 +185,31 @@ def test_x_twice_without_steps_drops_the_empty_episode():
     env, robot, agent, recorder = make(states, actions)
     assert demos.takeover(env, agent, recorder) == "ended"
     assert recorder.saved == 0 and recorder.deleted == 1
+
+
+class CountingGripper(FakeGripper):
+    def __init__(self):
+        self.commands = []
+
+    def servo(self, width):
+        self.commands.append(width)
+
+
+def test_gripper_only_commanded_when_its_target_changes():
+    # holds the plug at 0.03 (the measured width) for 3 cycles, then closes a bit, then holds again
+    states = [raw(), raw(), raw(), raw(), raw(), raw(y=True)]
+    actions = [action(0.2, 0.03), action(0.2, 0.03), action(0.2, 0.03), action(0.2, 0.028), action(0.2, 0.028),
+               action(0.2, 0.028)]  # fmt: skip
+    robot = FakeRobot()
+    gripper = CountingGripper()
+    env = demos.PlugStation(robot, gripper, FakeCamera())
+    agent, recorder = FakeAgent(FakeDevice(states), actions), FakeRecorder()
+    assert demos.takeover(env, agent, recorder) == "ended"
+    assert gripper.commands == [pytest.approx(0.028)]  # never the held width, once the new one
+
+
+def test_recorded_action_is_unchanged_by_the_converter_arguments():
+    states = [raw(), raw(x=True), raw(), raw(x=True)]
+    env, robot, agent, recorder = make(states, [action(0.2), action(0.2), action(0.19), action(0.19)])
+    assert demos.takeover(env, agent, recorder) == "saved"
+    np.testing.assert_allclose([a[2] for _, a in recorder.steps], [0.2, 0.19], atol=1e-6)

@@ -15,7 +15,8 @@ Only an operator at the station runs this (it moves the robot and the gripper):
    --number, the plug of the requested type with the most finger clearance is taken. The plan (fingers in yellow) is
    shown and saved; Enter executes it, q aborts.
 3. Open the gripper to the plug's width + 2 * FINGER_MARGIN_M, move above the plug, descend with the controller's
-   contact detection (moveUntilContact: the UR stops on the force/current rise of the fingertips touching the plate
+   contact detection (contact.descend_until_contact: the UR's toolContact on the force/current rise of the fingertips
+   touching the plate, at most CONTACT_MAX_DESCENT_M + 5 mm down, else retract and abort
    and retracts to the contact point), check the contact is plausible (past the plug top, within
    CONTACT_MAX_DESCENT_M), go up LIFT_BLACK_M / LIFT_WHITE_M,
    close the gripper to the plug's width minus GRASP_SQUEEZE_*_M (the plugs are compliant: closing to 0 would
@@ -96,6 +97,14 @@ def plan(image_bgr, depth, intrinsics, camera_pose, current_rotation, plug_type,
             plug["geometry"]["center"][2] = top_z
         except ValueError as error:
             print(f"[plan] plug {plug['number']}: {error}, skipped")
+            continue
+        if plug["type_id"] != 0:
+            # black plugs: the type from the measured size (the segmentation's names are relative to the plate)
+            plug["type"] = grasp_planning.classify_black_plug(plug["geometry"]) or "unknown_black"
+            if plug["type"] == "unknown_black":
+                g = plug["geometry"]
+                print(f"[plan] plug {plug['number']}: {g['major_extent'] * 1000:.0f} x {g['minor_extent'] * 1000:.0f} mm "
+                      "is not one plug (merged / partly seen?), not considered")  # fmt: skip
     usable = [p for p in plugs if "geometry" in p]
     candidates = [p for p in usable if (p["number"] == number if number is not None else p["type"] == plug_type)]
     if not candidates:
@@ -172,6 +181,7 @@ def execute(ur_left, gripper, plug, grasp, lift, log):
     """Open, pre-grasp, touch, lift, close, retreat. Returns True if the plug is held.
 
     `gripper`: an open SchunkGripperProcess (gripper.make_gripper()), shared with the caller."""
+    from robot_imitation_glue.ur5station.plugs.contact import descend_until_contact
     from robot_imitation_glue.ur5station.plugs.gripper import move_gripper_to
 
     center = plug["geometry"]["center"]
@@ -190,9 +200,14 @@ def execute(ur_left, gripper, plug, grasp, lift, log):
     control, receive = ur_left.rtde_control, ur_left.rtde_receive
     control.zeroFtSensor()
     time.sleep(0.2)
-    direction = [0.0, 0.0, -1.0, 0.0, 0.0, 0.0]
-    control.moveUntilContact([v * TOUCH_SPEED for v in direction], direction, 0.1)
-    contact = ur_left.get_tcp_pose()
+    # depth-limited: fingertips at most CONTACT_MAX_DESCENT_M (+ 5 mm) below the pre-grasp pose
+    contact = descend_until_contact(ur_left, TOUCH_SPEED, CONTACT_MAX_DESCENT_M + 0.005)
+    if contact is None:
+        ur_left.move_linear_to_tcp_pose(pregrasp, linear_speed=LINEAR_SPEED).wait()
+        raise SystemExit(
+            f"[grasp] no contact within {(CONTACT_MAX_DESCENT_M + 0.005) * 1000:.0f} mm below the pre-grasp pose "
+            "(fingers past the plate?); aborted and retracted"
+        )
     force = list(receive.getActualTCPForce())
     descent = pregrasp[2, 3] - contact[2, 3]
     # logged only (not checked): ~ the plug's height above the plate, from the camera's plug top and the touch

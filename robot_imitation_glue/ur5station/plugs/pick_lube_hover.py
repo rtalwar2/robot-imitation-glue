@@ -16,7 +16,8 @@ Phases, each waiting for Enter (q aborts) before the arm moves:
    not confirm asks before going on.
 2. Lubricate: joint move to the recorded lubricant pose (save_pose.py lubricant), straight down LUBE_FAST_DESCENT_M at
    LUBE_FAST_SPEED, zero the force sensor, descend at LUBE_TOUCH_SPEED until the controller detects contact
-   (moveUntilContact, as for the grasp), hold LUBE_DWELL_S, go straight back up to the lubricant pose. A contact
+   (contact.descend_until_contact, as for the grasp, at most LUBE_MAX_DESCENT_M below the lubricant pose in
+   total), hold LUBE_DWELL_S, go straight back up to the lubricant pose. A contact
    deeper than LUBE_MAX_DESCENT_M below the start stops the script there (after going back up).
 3. Find the sheet: joint move to LEFT_HOME_JOINTS, look for the big tag (N frames, as in register_holes); if it is
    not seen steadily, visit the recorded viewpoints (save_pose.py viewpoint) in order until it is. If none works,
@@ -37,6 +38,7 @@ import cv2
 import numpy as np
 
 from robot_imitation_glue.ur5station.plugs import grasp_plug, hover_hole, register_holes, save_pose, sheet_holes
+from robot_imitation_glue.ur5station.plugs.contact import descend_until_contact
 
 LEFT_ROBOT_IP = "10.42.0.163"
 REGISTRY_PATH = "outputs/plugs/sheet_holes.json"
@@ -77,9 +79,14 @@ def lubricate(ur_left, lube_joints, log):
     control.zeroFtSensor()
     time.sleep(0.2)
     print("[lube] descending slowly into the lubricant until contact -- keep a hand on the e-stop")
-    direction = [0.0, 0.0, -1.0, 0.0, 0.0, 0.0]
-    control.moveUntilContact([v * LUBE_TOUCH_SPEED for v in direction], direction, 0.1)
-    contact = ur_left.get_tcp_pose()
+    # depth-limited: at most LUBE_MAX_DESCENT_M below the lubricant pose in total
+    contact = descend_until_contact(ur_left, LUBE_TOUCH_SPEED, LUBE_MAX_DESCENT_M - LUBE_FAST_DESCENT_M)
+    if contact is None:
+        ur_left.move_linear_to_tcp_pose(start, linear_speed=LUBE_RETREAT_SPEED).wait()
+        raise SystemExit(
+            f"[lube] no contact within {LUBE_MAX_DESCENT_M * 1000:.0f} mm below the lubricant pose (no cup?); "
+            "back at the lubricant pose, stopped"
+        )
     force = list(receive.getActualTCPForce())
     descent = start[2, 3] - contact[2, 3]
     log["lube"] = {"start_tcp_pose": start.tolist(), "contact_tcp_pose": contact.tolist(), "contact_force": force,
