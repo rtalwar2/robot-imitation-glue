@@ -60,7 +60,7 @@ from robot_imitation_glue.ur5station.ur5_robot_env import UR5eStation
 
 PLUG_TYPE = "big_round_black"
 LUBRICATE = False  # the plugs are dipped in the soapy solution beforehand; --lubricate adds the dip after the pick
-DATASET_DIR = f"datasets/plugs_{PLUG_TYPE}_{date.today().isoformat()}"
+DATASET_DIR = f"datasets/plugs_{PLUG_TYPE}_{date.today().isoformat()}_sensors"  # with the SensorCommDDS streams
 LOG_DIR = "outputs/plugs/demos"
 FREQUENCY = 10  # Hz, control and recording
 WRIST_IMAGE_SIZE = (320, 180)  # (width, height): the 1280x720 wrist frame, aspect kept
@@ -413,14 +413,23 @@ def main():  # noqa: C901
         env, hand=VR_HAND, operator_forward_axis=OPERATOR_FORWARD_AXIS, translation_scale=TRANSLATION_SCALE,
         rotation_scale=ROTATION_SCALE, precision_scale=PRECISION_SCALE, ip_address=HEADSET_IP,
     )  # fmt: skip
+    # + target_pose / target_gripper (collect_data) and hole / hole_in_tcp
+    example = {**example_recording_observation(env, agent), **hole_observation(np.eye(4), np.eye(4))}
     recorder = LeRobotDatasetRecorder(
-        # + target_pose / target_gripper (collect_data) and hole / hole_in_tcp
-        example_obs_dict={**example_recording_observation(env, agent), **hole_observation(np.eye(4), np.eye(4))},
+        example_obs_dict=example,
         example_action=np.zeros(10, dtype=np.float32),
         root_dataset_dir=Path(args.dataset),
         dataset_name=Path(args.dataset).name,
         fps=int(args.frequency),
     )
+    # appending to an older dataset silently drops keys it does not have (e.g. the sensor streams): refuse instead
+    dropped = sorted(set(example) - set(recorder.image_keys) - set(recorder.state_keys))
+    if dropped:
+        recorder.finish_recording()
+        raise SystemExit(
+            f"{args.dataset} has no {dropped} features, they would not be recorded: use a new --dataset "
+            f"(e.g. {args.dataset}_v2), or --no-spectrogram / --no-tof to match the old one"
+        )
     log_dir = Path(LOG_DIR)
     log_dir.mkdir(parents=True, exist_ok=True)
     try:
