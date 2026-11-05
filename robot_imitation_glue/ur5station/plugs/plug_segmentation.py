@@ -24,6 +24,7 @@ import numpy as np
 # plate region in the 1280x720 frame from the saved plate pose (outputs/plugs/plate_view): x0, y0, x1, y1
 PLATE_ROI = (300, 40, 960, 585)  # 2026-11-05 plate view (was (360, 0, 1030, 540) for the 2026-10-28 one)
 DARK_V_MAX = 80
+PLUG_V_MARGIN = 15  # trim_shadow: a plug's pixels are at most this much lighter than its interior's 90th percentile
 MIN_PLUG_AREA_PX = 1500
 SHADOW_OPEN_PX = 31  # opening that cuts off thin shadow tails and rail grooves (~20-25 px; plugs are >= ~65 px wide)
 WHITE_RADIUS_PX = (28, 45)
@@ -55,6 +56,27 @@ def describe(mask):
     }
 
 
+def trim_shadow(mask, value):
+    """Drop the lighter dark pixels around a black plug (its shadow on the plate): keep pixels no lighter than the
+    plug's own interior (90th percentile of HSV value) + PLUG_V_MARGIN, then the largest piece with its hole filled.
+    None if nothing plug-sized is left."""
+    inner = cv2.erode(mask, np.ones((15, 15), np.uint8)) > 0
+    if inner.sum() < 50:
+        return mask
+    threshold = min(DARK_V_MAX, float(np.percentile(value[inner], 90)) + PLUG_V_MARGIN)
+    trimmed = ((mask > 0) & (value < threshold)).astype(np.uint8) * 255
+    trimmed = cv2.morphologyEx(trimmed, cv2.MORPH_CLOSE, np.ones((5, 5), np.uint8))
+    contours, _ = cv2.findContours(trimmed, cv2.RETR_EXTERNAL, cv2.CHAIN_APPROX_NONE)
+    if not contours:
+        return None
+    largest = max(contours, key=cv2.contourArea)
+    if cv2.contourArea(largest) < MIN_PLUG_AREA_PX:
+        return None
+    trimmed = np.zeros_like(mask)
+    cv2.drawContours(trimmed, [largest], -1, 255, -1)  # filled: the plug's own hole / slot is lighter
+    return trimmed
+
+
 def segment_black(image_bgr, roi=PLATE_ROI):
     hsv = cv2.cvtColor(image_bgr, cv2.COLOR_BGR2HSV)
     dark = ((hsv[..., 2] < DARK_V_MAX).astype(np.uint8) * 255) & roi_mask(image_bgr.shape, roi)
@@ -81,6 +103,9 @@ def segment_black(image_bgr, roi=PLATE_ROI):
         if piece_stats[largest, cv2.CC_STAT_AREA] < MIN_PLUG_AREA_PX:
             continue
         mask = (pieces == largest).astype(np.uint8) * 255
+        mask = trim_shadow(mask, hsv[..., 2])
+        if mask is None:
+            continue
         plugs.append({"color": "black", "mask": mask, **describe(mask)})
     return plugs
 
