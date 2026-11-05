@@ -1,0 +1,183 @@
+"""The VR takeover loop of collect_plug_demos, with fakes for the robot, gripper, camera, headset and recorder."""
+
+import numpy as np
+import pytest
+
+pytest.importorskip("airo_robots")
+pytest.importorskip("ur_analytic_ik")
+demos = pytest.importorskip("robot_imitation_glue.ur5station.plugs.collect_plug_demos")
+
+
+class FakeControl:
+    def __init__(self):
+        self.servo_stops = 0
+
+    def servoStop(self):
+        self.servo_stops += 1
+
+
+class FakeReceive:
+    def getActualTCPForce(self):
+        return [0.0, 0.0, -1.0, 0.0, 0.0, 0.0]
+
+
+class FakeRobot:
+    def __init__(self):
+        self.pose = np.eye(4)
+        self.pose[:3, :3] = np.diag([1.0, -1.0, -1.0])  # tool pointing down
+        self.pose[:3, 3] = [0.45, 0.35, 0.2]
+        self.rtde_control, self.rtde_receive = FakeControl(), FakeReceive()
+        self.servo_targets = []
+
+    def get_tcp_pose(self):
+        return self.pose.copy()
+
+    def get_joint_configuration(self):
+        return np.zeros(6)
+
+    def is_tcp_pose_reachable(self, pose):
+        return True
+
+    def servo_to_tcp_pose(self, pose, duration):
+        self.servo_targets.append(pose.copy())
+
+
+class FakeGripper:
+    class gripper_specs:
+        min_width, max_width = 0.0, 0.0829
+
+    def get_current_width(self):
+        return 0.03
+
+    def servo(self, width):
+        pass
+
+
+class FakeCamera:
+    def get_bgr(self):
+        return np.zeros((720, 1280, 3), np.uint8)
+
+
+class FakeDevice:
+    def __init__(self, states):
+        self.states, self.i = states, -1
+
+    def get_raw_state(self):
+        return self.states[min(self.i, len(self.states) - 1)]
+
+
+class FakeAgent:
+    """Stands in for the VR agent: one absolute action per cycle, from a list; the device advances with it."""
+
+    def __init__(self, device, actions):
+        self.teleop_device, self.actions, self.resets = device, actions, 0
+
+    def reset(self):
+        self.resets += 1
+
+    def get_action(self, observation):
+        self.teleop_device.i += 1
+        return self.actions[min(self.teleop_device.i, len(self.actions) - 1)]
+
+
+class FakeRecorder:
+    def __init__(self):
+        self.steps, self.saved, self.deleted, self.started = [], 0, 0, 0
+
+    def start_episode(self):
+        self.started += 1
+
+    def record_step(self, obs, action):
+        self.steps.append((obs, action))
+
+    def save_episode(self):
+        self.saved += 1
+
+    def delete_episode(self):
+        self.deleted += 1
+        self.steps.clear()
+
+    @property
+    def n_recorded_episodes(self):
+        return self.saved
+
+
+def raw(x=False, y=False, enabled=True):
+    state = np.zeros(27)
+    state[demos.X_INDEX], state[demos.Y_INDEX], state[demos.ENABLED_INDEX] = float(x), float(y), float(enabled)
+    return state
+
+
+def action(z, gripper=0.03):
+    from robot_imitation_glue.agents.airo_teleop_agent import se3_pose_to_action
+
+    pose = FakeRobot().pose
+    pose[2, 3] = z
+    return np.concatenate([se3_pose_to_action(pose), [gripper]])
+
+
+@pytest.fixture(autouse=True)
+def no_windows(monkeypatch):
+    monkeypatch.setattr(demos.cv2, "namedWindow", lambda *a, **k: None)
+    monkeypatch.setattr(demos.cv2, "destroyWindow", lambda *a, **k: None)
+    monkeypatch.setattr(demos, "show", lambda *a, **k: 255)
+    monkeypatch.setattr(demos.time, "sleep", lambda s: None)
+
+
+def make(states, actions):
+    robot = FakeRobot()
+    env = demos.PlugStation(robot, FakeGripper(), FakeCamera())
+    return env, robot, FakeAgent(FakeDevice(states), actions), FakeRecorder()
+
+
+def test_record_between_two_x_presses_and_save():
+    states = [raw(), raw(x=True), raw(), raw(), raw(x=True)]
+    actions = [action(0.2), action(0.2), action(0.19), action(0.18), action(0.17)]
+    env, robot, agent, recorder = make(states, actions)
+    assert demos.takeover(env, agent, recorder) == "saved"
+    assert agent.resets == 1 and recorder.started == 1 and recorder.saved == 1
+    # cycles 2-4 recorded (the X press that starts it is recorded, the stopping press saves before acting)
+    assert len(recorder.steps) == 3
+    obs, first = recorder.steps[0]
+    assert first.shape == (10,) and first.dtype == np.float32
+    assert obs["wrist_image"].shape == (180, 320, 3) and obs["wrench"].shape == (6,)
+    np.testing.assert_allclose([a[2] for _, a in recorder.steps], [0.2, 0.19, 0.18], atol=1e-6)
+    assert robot.rtde_control.servo_stops == 1
+
+
+def test_held_x_at_start_does_not_start_recording_and_y_ends():
+    states = [raw(x=True), raw(x=True), raw(), raw(y=True)]
+    env, robot, agent, recorder = make(states, [action(0.2)] * 4)
+    assert demos.takeover(env, agent, recorder) == "ended"
+    assert recorder.started == 0 and recorder.saved == 0
+
+
+def test_y_cancels_a_recording_then_ends():
+    states = [raw(), raw(x=True), raw(), raw(y=True), raw(), raw(y=True)]
+    env, robot, agent, recorder = make(states, [action(0.2)] * 6)
+    assert demos.takeover(env, agent, recorder) == "ended"
+    assert recorder.started == 1 and recorder.deleted == 1 and recorder.saved == 0
+
+
+def test_refused_targets_are_not_recorded():
+    states = [raw(), raw(x=True), raw(), raw(x=True)]
+    actions = [action(0.2), action(-0.01), action(0.19), action(0.19)]  # z < 0: refused by is_safe_pose
+    env, robot, agent, recorder = make(states, actions)
+    assert demos.takeover(env, agent, recorder) == "saved"
+    assert len(recorder.steps) == 1  # only the z = 0.19 step
+    assert all(p[2, 3] >= 0 for p in robot.servo_targets)
+
+
+def test_stale_headset_buttons_are_ignored():
+    states = [raw(), raw(x=True, enabled=False), raw(), raw(y=True)]
+    env, robot, agent, recorder = make(states, [action(0.2)] * 4)
+    assert demos.takeover(env, agent, recorder) == "ended"
+    assert recorder.started == 0
+
+
+def test_x_twice_without_steps_drops_the_empty_episode():
+    states = [raw(), raw(x=True), raw(), raw(x=True), raw(), raw(y=True)]
+    actions = [action(0.2), action(-0.01), action(-0.01), action(0.2), action(0.2), action(0.2)]  # nothing executed
+    env, robot, agent, recorder = make(states, actions)
+    assert demos.takeover(env, agent, recorder) == "ended"
+    assert recorder.saved == 0 and recorder.deleted == 1

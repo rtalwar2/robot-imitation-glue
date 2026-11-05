@@ -1,0 +1,353 @@
+"""
+Pick one plug off the plastic plate with ur_left.
+
+Only an operator at the station runs this (it moves the robot and the gripper):
+
+    python -m robot_imitation_glue.ur5station.plugs.grasp_plug                     # PLUG_TYPE below
+    python -m robot_imitation_glue.ur5station.plugs.grasp_plug --type white
+    python -m robot_imitation_glue.ur5station.plugs.grasp_plug --number 7          # plug 7 of the segmentation
+    python -m robot_imitation_glue.ur5station.plugs.grasp_plug --plan-only         # plan and show, never move
+
+1. Go to the saved plate view (capture_view.py, outputs/plugs/plate_view; joint move, asks first) and take colour +
+   depth (median of N_DEPTH_FRAMES).
+2. Segment the plugs (plug_segmentation.py) and back-project each with the depth (grasp_planning.py). Oval plugs are
+   grasped across their minor axis (PCA); round and white plugs in the direction with the most room. Without
+   --number, the plug of the requested type with the most finger clearance is taken. The plan (fingers in yellow) is
+   shown and saved; Enter executes it, q aborts.
+3. Open the gripper to the plug's width + 2 * FINGER_MARGIN_M, move above the plug, descend with the controller's
+   contact detection (moveUntilContact: the UR stops on the force/current rise of the fingertips touching the plate
+   and retracts to the contact point), check the contact is plausible (past the plug top, within
+   CONTACT_MAX_DESCENT_M), go up LIFT_BLACK_M / LIFT_WHITE_M,
+   close the gripper to the plug's width minus GRASP_SQUEEZE_*_M (the plugs are compliant: closing to 0 would
+   squash them until the force limit), and retreat RETREAT_M straight up. Fingers that stop more than
+   CONFIRM_STOP_SHORT_M before the target confirm the plug; otherwise the hold is unconfirmed (a missed plug also
+   reaches the target) and the gripper motor current is logged to find a current threshold.
+
+The lift heights are measured from the fingertips touching the plate, so they set where on the plug the fingers
+close. Tune them (and the rest of the constants) here or with --lift-black / --lift-white.
+
+VERIFY FINGER_AXIS before the first real grasp: the tool axis (x or y of ur_left's TCP frame) the fingers close
+along. Wrong, and the fingers land 90 deg off, on the plug or its neighbours: check the first plan at the pre-grasp
+pose with a hand on the e-stop.
+"""
+
+import argparse
+import json
+import time
+from pathlib import Path
+
+import cv2
+import numpy as np
+
+from robot_imitation_glue.ur5station.plugs import grasp_planning, plug_segmentation, register_holes
+
+LEFT_ROBOT_IP = "10.42.0.163"
+PLATE_VIEW_DIR = "outputs/plugs/plate_view"
+LOG_DIR = "outputs/plugs/grasps"
+PLUG_TYPE = "small_oval_black"  # one of grasp_planning.TYPE_NAMES' values; --type / --number override
+
+# --- to tune ---
+LIFT_BLACK_M = 0.0045  # fingertips above the plate when closing, black plugs
+LIFT_WHITE_M = 0.006  # same, white plugs
+FINGER_AXIS = "x"  # ur_left TCP axis the fingers close along -- VERIFY
+FINGER_WIDTH_M = 0.015  # finger footprint across the closing direction, for the clearance check
+FINGER_MARGIN_M = 0.008  # free space between each open finger and the plug
+MIN_CLEARANCE_M = 0.003  # open fingers must stay this far from every other plug
+GRASP_SQUEEZE_BLACK_M = 0.002  # close to the plug's measured width minus this (rubber, compliant)
+GRASP_SQUEEZE_WHITE_M = 0.002  # same, white plugs
+GRASP_FORCE_N = 55.0  # force limit while closing; the EGK 40's minimum (55-150 N)
+CONFIRM_STOP_SHORT_M = 0.002  # fingers stopping this far before the target width = the plug pushed back
+PREGRASP_ABOVE_TOP_M = 0.02  # fingertips above the plug top before the descent
+TOUCH_SPEED = 0.005  # m/s, the contact descent
+CONTACT_MAX_DESCENT_M = 0.06  # no contact within this descent from the pre-grasp pose: something is wrong, abort
+RETREAT_M = 0.10
+JOINT_SPEED = 0.3  # rad/s, moves to the plate view and the pre-grasp pose
+LINEAR_SPEED = 0.02  # m/s, the short vertical moves next to the plate (straight, so the fingers do not swing)
+N_DEPTH_FRAMES = 10
+PLATE_VIEW_JOINT_TOL_RAD = 0.01
+
+# ur_left's TCP lies this far past its fingertips (bottle rig, calibrate_cap_transform 2026-10-08): with the tool
+# pointing down, the fingertips are this much higher than the TCP.
+FINGERTIPS_SHORT_OF_TCP_M = 0.0211
+MAX_OPEN_WIDTH_M = 0.0829  # SCHUNK_DEFAULT_SPECS max width
+
+
+def confirm(question):
+    return input(f"{question} [y/N] ").strip().lower() == "y"
+
+
+def capture(camera, ur_left, tcp_to_camera):
+    depths = []
+    for _ in range(N_DEPTH_FRAMES):
+        image_bgr = camera.get_bgr()
+        depths.append(camera.get_depth())
+    camera_pose = ur_left.get_tcp_pose() @ tcp_to_camera
+    return image_bgr, np.median(np.stack(depths), axis=0), camera_pose
+
+
+def plan(image_bgr, depth, intrinsics, camera_pose, current_rotation, plug_type, number):  # noqa: C901
+    """Segment, back-project and plan; returns (plugs, chosen plug, its plan)."""
+    plugs = plug_segmentation.segment_plugs(image_bgr)
+    for plug in plugs:
+        plug["type"] = grasp_planning.TYPE_NAMES[plug["type_id"]]
+        try:
+            points, top_z = grasp_planning.plug_points(plug["mask"], depth, intrinsics, camera_pose)
+            plug["points"], plug["geometry"] = points, grasp_planning.plug_geometry(points)
+            plug["geometry"]["center"][2] = top_z
+        except ValueError as error:
+            print(f"[plan] plug {plug['number']}: {error}, skipped")
+    usable = [p for p in plugs if "geometry" in p]
+    candidates = [p for p in usable if (p["number"] == number if number is not None else p["type"] == plug_type)]
+    if not candidates:
+        raise SystemExit(f"no usable plug {'number ' + str(number) if number is not None else 'of type ' + plug_type}")
+    best = None
+    for plug in candidates:
+        obstacles = np.vstack([p["points"][:, :2] for p in usable if p is not plug])
+        try:
+            grasp = grasp_planning.plan_grasp(
+                plug["type"], plug["geometry"], obstacles, current_rotation, FINGER_AXIS, FINGER_WIDTH_M,
+                FINGER_MARGIN_M, MAX_OPEN_WIDTH_M,
+            )  # fmt: skip
+        except ValueError as error:
+            print(f"[plan] plug {plug['number']}: {error}")
+            continue
+        print(
+            f"[plan] plug {plug['number']} ({plug['type']}): open {grasp['open_width'] * 1000:.0f} mm, finger "
+            f"clearance {grasp['clearance'] * 1000:.0f} mm, wrist turn {np.degrees(grasp['wrist_turn_rad']):.0f} deg"
+        )
+        if best is None or grasp["clearance"] > best[1]["clearance"]:
+            best = (plug, grasp)
+    if best is None:
+        raise SystemExit("no plug can be grasped")
+    if best[1]["clearance"] < MIN_CLEARANCE_M:
+        raise SystemExit(
+            f"best candidate (plug {best[0]['number']}) leaves only {best[1]['clearance'] * 1000:.0f} mm finger "
+            f"clearance (< {MIN_CLEARANCE_M * 1000:.0f} mm): spread the plugs out a bit and rerun"
+        )
+    return plugs, best[0], best[1]
+
+
+def draw_plan(image_bgr, plugs, plug, grasp, intrinsics, camera_pose, lines):
+    vis = plug_segmentation.draw(image_bgr, plugs)
+
+    def project(xyz):
+        p = np.linalg.inv(camera_pose) @ np.append(xyz, 1.0)
+        uv = intrinsics @ p[:3]
+        return int(round(uv[0] / uv[2])), int(round(uv[1] / uv[2]))
+
+    center = plug["geometry"]["center"]
+    fingers = grasp_planning.finger_positions(center[:2], grasp["closing_xy"], grasp["open_width"], FINGER_WIDTH_M)
+    pixels = [project([*f, center[2]]) for f in fingers]
+    cv2.line(vis, pixels[0], pixels[1], (0, 255, 255), 2)
+    for px in pixels:
+        cv2.circle(vis, px, max(4, int(FINGER_WIDTH_M / 2 / 0.0003)), (0, 255, 255), 2)
+    cv2.drawContours(vis, [plug["contour"]], -1, (0, 255, 255), 4)
+    for i, line in enumerate(lines):
+        y = 60 + 30 * i
+        cv2.putText(vis, line, (10, y), cv2.FONT_HERSHEY_SIMPLEX, 0.7, (0, 0, 0), 5)
+        cv2.putText(vis, line, (10, y), cv2.FONT_HERSHEY_SIMPLEX, 0.7, (0, 255, 255), 2)
+    return vis
+
+
+def wait_for_go(vis, window_name):
+    cv2.namedWindow(window_name, cv2.WINDOW_NORMAL)
+    cv2.imshow(window_name, vis)
+    while True:
+        key = cv2.waitKey(50) & 0xFF
+        if key in register_holes.ENTER_KEYS:
+            cv2.destroyWindow(window_name)
+            return True
+        if key in (27, ord("q")):
+            cv2.destroyWindow(window_name)
+            return False
+
+
+def shifted(pose, dz):
+    out = pose.copy()
+    out[2, 3] += dz
+    return out
+
+
+def execute(ur_left, gripper, plug, grasp, lift, log):
+    """Open, pre-grasp, touch, lift, close, retreat. Returns True if the plug is held.
+
+    `gripper`: an open SchunkGripperProcess (gripper.make_gripper()), shared with the caller."""
+    from robot_imitation_glue.ur5station.plugs.gripper import move_gripper_to
+
+    center = plug["geometry"]["center"]
+    pregrasp_tcp_z = center[2] + PREGRASP_ABOVE_TOP_M - FINGERTIPS_SHORT_OF_TCP_M
+    pregrasp = grasp_planning.tcp_pose(grasp["rotation"], center[:2], pregrasp_tcp_z)
+    if not ur_left.is_tcp_pose_reachable(pregrasp):
+        raise SystemExit("pre-grasp pose outside the safety limits; not moving")
+
+    width = move_gripper_to(gripper, grasp["open_width"])
+    print(f"[grasp] gripper open at {width * 1000:.1f} mm")
+    if width < grasp["open_width"] - 0.003:
+        raise SystemExit(f"[grasp] the gripper opened only to {width * 1000:.1f} mm; not descending")
+    ur_left.move_to_tcp_pose(pregrasp, joint_speed=JOINT_SPEED).wait()
+    print("[grasp] above the plug; descending until contact -- keep a hand on the e-stop")
+
+    control, receive = ur_left.rtde_control, ur_left.rtde_receive
+    control.zeroFtSensor()
+    time.sleep(0.2)
+    direction = [0.0, 0.0, -1.0, 0.0, 0.0, 0.0]
+    control.moveUntilContact([v * TOUCH_SPEED for v in direction], direction, 0.1)
+    contact = ur_left.get_tcp_pose()
+    force = list(receive.getActualTCPForce())
+    descent = pregrasp[2, 3] - contact[2, 3]
+    # logged only (not checked): ~ the plug's height above the plate, from the camera's plug top and the touch
+    below_top = center[2] - (contact[2, 3] + FINGERTIPS_SHORT_OF_TCP_M)
+    log.update({"contact_tcp_pose": contact.tolist(), "contact_force": force, "contact_descent_m": descent,
+                "fingertips_below_top_m": below_top})  # fmt: skip
+    print(
+        f"[grasp] contact after {descent * 1000:.1f} mm descent (fingertips {below_top * 1000:.1f} mm below the "
+        f"measured plug top), force {np.round(force[:3], 1).tolist()} N"
+    )
+    # the fingertips started PREGRASP_ABOVE_TOP_M above the plug top: stopping before passing it = they hit the plug
+    if descent < PREGRASP_ABOVE_TOP_M or descent > CONTACT_MAX_DESCENT_M:
+        what = "the plug itself (fingers too close?)" if descent < PREGRASP_ABOVE_TOP_M else "something unexpected"
+        ur_left.move_linear_to_tcp_pose(pregrasp, linear_speed=LINEAR_SPEED).wait()
+        raise SystemExit(f"[grasp] contact implausible: probably hit {what}; aborted and retracted")
+
+    ur_left.move_linear_to_tcp_pose(shifted(contact, lift), linear_speed=LINEAR_SPEED).wait()
+    plug_width = grasp["open_width"] - 2 * FINGER_MARGIN_M  # the plug's measured extent along the closing direction
+    squeeze = GRASP_SQUEEZE_WHITE_M if plug["type"] == "white" else GRASP_SQUEEZE_BLACK_M
+    target = max(plug_width - squeeze, 0.0)
+    width = move_gripper_to(gripper, target, force=GRASP_FORCE_N)
+    current = gripper_current(gripper)
+    confirmed = width > target + CONFIRM_STOP_SHORT_M
+    log.update(
+        {
+            "plug_width_m": plug_width,
+            "close_target_m": target,
+            "closed_width_m": width,
+            "gripper_current": current,
+            "held_confirmed": confirmed,
+        }
+    )
+    print(
+        f"[grasp] plug {plug_width * 1000:.1f} mm wide, closed to {width * 1000:.1f} mm (target "
+        f"{target * 1000:.1f} mm), motor current {current}: "
+        + ("plug CONFIRMED (fingers stopped short)" if confirmed else "hold NOT confirmed by width -- check visually")
+    )
+    ur_left.move_linear_to_tcp_pose(shifted(ur_left.get_tcp_pose(), RETREAT_M), linear_speed=LINEAR_SPEED * 2).wait()
+    return confirmed
+
+
+def gripper_current(gripper):
+    """The gripper motor current (Schunk units), or None if it cannot be read."""
+    from airo_robots.grippers.hardware.schunk_process import GripperCommand
+
+    try:
+        return gripper._send_command_and_wait_for_result(GripperCommand(cmd_type="get_cur"))
+    except Exception as error:  # noqa: BLE001 -- diagnostics only
+        print(f"[grasp] could not read the gripper current: {error}")
+        return None
+
+
+def main():  # noqa: C901
+    parser = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
+    parser.add_argument("--type", default=PLUG_TYPE, choices=sorted(grasp_planning.TYPE_NAMES.values()))
+    parser.add_argument(
+        "--number", type=int, default=None, help="plug number from the segmentation (overrides --type)"
+    )
+    parser.add_argument("--lift-black", type=float, default=LIFT_BLACK_M)
+    parser.add_argument("--lift-white", type=float, default=LIFT_WHITE_M)
+    parser.add_argument("--plan-only", action="store_true", help="plan and show the grasp, never move")
+    parser.add_argument("--plate-view", default=PLATE_VIEW_DIR)
+    parser.add_argument("--camera-pose", default=str(register_holes.CAMERA_POSE_PATH))
+    parser.add_argument("--robot-ip", default=LEFT_ROBOT_IP)
+    args = parser.parse_args()
+
+    from airo_dataset_tools.data_parsers.pose import Pose
+    from airo_robots.manipulators.hardware.ur_rtde import URrtde
+
+    from robot_imitation_glue.ur5station.plugs import gripper as gripper_module
+
+    with open(args.camera_pose) as f:
+        tcp_to_camera = Pose.model_validate_json(f.read()).as_homogeneous_matrix()
+    with open(Path(args.plate_view) / "robot_pose.json") as f:
+        plate_view_joints = np.array(json.load(f)["joint_configuration"])
+
+    ur_left = URrtde(ip_address=args.robot_ip)
+    camera = register_holes.WristCamera(depth=True)
+    gripper = None if args.plan_only else gripper_module.make_gripper()  # --plan-only never touches the gripper
+    try:
+        held = pick(
+            ur_left, camera, gripper, tcp_to_camera, plate_view_joints, args.type, args.number, args.lift_black,
+            args.lift_white, plan_only=args.plan_only,
+        )  # fmt: skip
+    finally:
+        if gripper is not None:
+            gripper.shutdown()
+    if held is not None:
+        print("done: plug held (confirmed)" if held else "done: hold not confirmed, check the gripper")
+
+
+def pick(  # noqa: C901
+    ur_left, camera, gripper, tcp_to_camera, plate_view_joints, plug_type, number, lift_black, lift_white,
+    plan_only=False, require_type=False,
+):  # fmt: skip
+    """Plate view -> plan -> (Enter) -> grasp. Returns True/False (held confirmed or not), None if aborted/plan only.
+
+    `require_type`: refuse a --number plug that is not of `plug_type` (its target hole was chosen for that type)."""
+    off = float(np.max(np.abs(ur_left.get_joint_configuration() - plate_view_joints)))
+    if off > PLATE_VIEW_JOINT_TOL_RAD:
+        if plan_only:
+            raise SystemExit(f"ur_left is {off:.3f} rad from the plate view; --plan-only never moves, move it first")
+        if not confirm(f"ur_left is {off:.2f} rad (max joint) from the plate view; joint move there?"):
+            return None
+        ur_left.move_to_joint_configuration(plate_view_joints, joint_speed=JOINT_SPEED).wait()
+
+    intrinsics = camera.intrinsics_matrix()
+    image_bgr, depth, camera_pose = capture(camera, ur_left, tcp_to_camera)
+    current_rotation = ur_left.get_tcp_pose()[:3, :3]
+    plugs, plug, grasp = plan(image_bgr, depth, intrinsics, camera_pose, current_rotation, plug_type, number)
+    if require_type and plug["type"] != plug_type:
+        raise SystemExit(f"plug {plug['number']} is a {plug['type']}, not a {plug_type}; not moving")
+    lift = lift_white if plug["type"] == "white" else lift_black
+
+    stamp = time.strftime("%Y%m%d_%H%M%S")
+    log_dir = Path(LOG_DIR)
+    log_dir.mkdir(parents=True, exist_ok=True)
+    center = plug["geometry"]["center"]
+    lines = [
+        f"plug {plug['number']} {plug['type']} at {np.round(center * 100, 1).tolist()} cm (base)",
+        f"open {grasp['open_width'] * 1000:.0f} mm, clearance {grasp['clearance'] * 1000:.0f} mm, lift "
+        f"{lift * 1000:.1f} mm, finger axis tool {FINGER_AXIS}",
+        "Enter = execute, q = abort" if not plan_only else "plan only: any key closes",
+    ]
+    vis = draw_plan(image_bgr, plugs, plug, grasp, intrinsics, camera_pose, lines)
+    cv2.imwrite(str(log_dir / f"{stamp}_plan.png"), vis)
+    cv2.imwrite(str(log_dir / f"{stamp}_image.png"), image_bgr)
+    log = {
+        "stamp": stamp,
+        "plug_number": plug["number"],
+        "plug_type": plug["type"],
+        "plug_center_base": center.tolist(),
+        "major_axis_xy": plug["geometry"]["major_axis_xy"].tolist(),
+        "extents_m": [plug["geometry"]["major_extent"], plug["geometry"]["minor_extent"]],
+        "closing_xy": grasp["closing_xy"].tolist(),
+        "open_width_m": grasp["open_width"],
+        "clearance_m": grasp["clearance"],
+        "lift_m": lift,
+        "finger_axis": FINGER_AXIS,
+        "camera_pose_in_base": camera_pose.tolist(),
+    }
+    print(f"[plan] {lines[0]}; {lines[1]}; saved {log_dir / (stamp + '_plan.png')}")
+
+    try:
+        if plan_only:
+            wait_for_go(vis, "grasp plan")
+            return None
+        if not wait_for_go(vis, "grasp plan (Enter = execute, q = abort)"):
+            print("aborted, not moving")
+            return None
+        return execute(ur_left, gripper, plug, grasp, lift, log)
+    finally:
+        with open(log_dir / f"{stamp}.json", "w") as f:
+            json.dump(log, f, indent=2)
+
+
+if __name__ == "__main__":
+    main()

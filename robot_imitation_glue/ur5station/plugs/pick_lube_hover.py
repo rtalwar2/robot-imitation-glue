@@ -1,0 +1,259 @@
+"""
+Pick a plug, lubricate it, find the car sheet and hover the plug above its hole, with ur_left.
+
+Only an operator at the station runs this (it moves the robot and the gripper, opens the camera):
+
+    python -m robot_imitation_glue.ur5station.plugs.pick_lube_hover                       # PLUG_TYPE, TARGET_HOLE
+    python -m robot_imitation_glue.ur5station.plugs.pick_lube_hover --type white --hole 5
+    python -m robot_imitation_glue.ur5station.plugs.pick_lube_hover --type big_oval_black --number 3
+
+The target hole is checked before anything moves: the registry (sheet_holes.json) says which holes take the chosen
+plug type. If the type fits one hole, that one is used; if it fits two (white, small_oval_black), set TARGET_HOLE or
+--hole. The hover pose is only computed (and checked) in phase 4, from where the big tag is then.
+
+Phases, each waiting for Enter (q aborts) before the arm moves:
+1. Pick (grasp_plug.pick): plate view, plan window (Enter executes), grasp, retreat up. A hold the gripper width does
+   not confirm asks before going on.
+2. Lubricate: joint move to the recorded lubricant pose (save_pose.py lubricant), straight down LUBE_FAST_DESCENT_M at
+   LUBE_FAST_SPEED, zero the force sensor, descend at LUBE_TOUCH_SPEED until the controller detects contact
+   (moveUntilContact, as for the grasp), hold LUBE_DWELL_S, go straight back up to the lubricant pose. A contact
+   deeper than LUBE_MAX_DESCENT_M below the start stops the script there (after going back up).
+3. Find the sheet: joint move to LEFT_HOME_JOINTS, look for the big tag (N frames, as in register_holes); if it is
+   not seen steadily, visit the recorded viewpoints (save_pose.py viewpoint) in order until it is. If none works,
+   the hover_hole localisation window opens (g freedrive, b capture). The holes are drawn where they now are, the
+   target in yellow: Enter accepts.
+4. Hover: HOVER_HEIGHT_M above the target hole along its normal, keeping the gripper's yaw (hover_hole.plan_hover:
+   safety limits, IK, start height), after a final y/N. If the robot cannot reach it, the script does not stop: it
+   asks you to move the metal sheet closer, then (Enter) goes home, finds the big tag again and re-checks, until the
+   hover is reachable or you abort with q.
+"""
+
+import argparse
+import json
+import time
+from pathlib import Path
+
+import cv2
+import numpy as np
+
+from robot_imitation_glue.ur5station.plugs import grasp_plug, hover_hole, register_holes, save_pose, sheet_holes
+
+LEFT_ROBOT_IP = "10.42.0.163"
+REGISTRY_PATH = "outputs/plugs/sheet_holes.json"
+LOG_DIR = "outputs/plugs/runs"
+PLUG_TYPE = "small_oval_black"  # plug to pick; --type overrides (--number picks a specific segmented plug)
+TARGET_HOLE = 0  # hole for it (see hover_hole --list); needed when the type fits two holes; --hole overrides
+
+# ur_left's home from the bottle experiment (robot-imitation-glue/bottle_experiment/open_bottle_agent.py)
+LEFT_HOME_JOINTS = np.array([0.06980903, -0.46889468, -1.61281288, -1.67641511, 1.54615736, 0.0])
+TRANSIT_JOINT_SPEED = 0.2  # rad/s: plate -> lubricant -> home -> viewpoints -> hover, all with the plug in hand
+
+# --- to tune ---
+LUBE_FAST_DESCENT_M = 0.16  # straight down this far at LUBE_FAST_SPEED first (2026-11-05 run: contact at 187 mm)
+LUBE_FAST_SPEED = 0.05  # m/s
+LUBE_TOUCH_SPEED = 0.005  # m/s, then slowly until contact
+LUBE_DWELL_S = 1.0  # hold in the lubricant after contact
+LUBE_MAX_DESCENT_M = 0.22  # contact further below the lubricant pose than this: something is wrong, stop
+LUBE_RETREAT_SPEED = 0.02  # m/s, straight back up to the lubricant pose
+HOVER_HEIGHT_M = hover_hole.HOVER_HEIGHT_M
+SETTLE_S = 0.5  # wait after arriving at a viewpoint before looking for the tag
+
+
+def wait_enter(message):
+    """Enter continues, anything else (e.g. q) aborts."""
+    answer = input(f"\n=== {message} -- Enter to continue, q + Enter to abort: ").strip().lower()
+    if answer:
+        raise SystemExit("aborted by the operator")
+
+
+def lubricate(ur_left, lube_joints, log):
+    ur_left.move_to_joint_configuration(lube_joints, joint_speed=TRANSIT_JOINT_SPEED).wait()
+    start = ur_left.get_tcp_pose()
+    control, receive = ur_left.rtde_control, ur_left.rtde_receive
+    above = start.copy()
+    above[2, 3] -= LUBE_FAST_DESCENT_M
+    print(f"[lube] down {LUBE_FAST_DESCENT_M * 1000:.0f} mm at {LUBE_FAST_SPEED * 1000:.0f} mm/s")
+    ur_left.move_linear_to_tcp_pose(above, linear_speed=LUBE_FAST_SPEED).wait()
+    control.zeroFtSensor()
+    time.sleep(0.2)
+    print("[lube] descending slowly into the lubricant until contact -- keep a hand on the e-stop")
+    direction = [0.0, 0.0, -1.0, 0.0, 0.0, 0.0]
+    control.moveUntilContact([v * LUBE_TOUCH_SPEED for v in direction], direction, 0.1)
+    contact = ur_left.get_tcp_pose()
+    force = list(receive.getActualTCPForce())
+    descent = start[2, 3] - contact[2, 3]
+    log["lube"] = {"start_tcp_pose": start.tolist(), "contact_tcp_pose": contact.tolist(), "contact_force": force,
+                   "descent_m": descent}  # fmt: skip
+    print(
+        f"[lube] contact {descent * 1000:.1f} mm below the lubricant pose, force {np.round(force[:3], 1).tolist()} N"
+    )
+    if descent > LUBE_MAX_DESCENT_M:
+        ur_left.move_linear_to_tcp_pose(start, linear_speed=LUBE_RETREAT_SPEED).wait()
+        raise SystemExit(f"[lube] contact deeper than {LUBE_MAX_DESCENT_M * 1000:.0f} mm: check the setup; stopped")
+    time.sleep(LUBE_DWELL_S)
+    ur_left.move_linear_to_tcp_pose(start, linear_speed=LUBE_RETREAT_SPEED).wait()
+    print("[lube] done, back at the lubricant pose")
+
+
+def find_sheet(ur_left, camera, registry, tcp_to_camera, viewpoints, target_index):
+    """Home, then each viewpoint, until the big tag is captured steadily. Returns its base pose, or None."""
+    reader = hover_hole.make_reader(registry, camera.intrinsics_matrix())
+    window_name = "searching for the big tag"
+    cv2.namedWindow(window_name, cv2.WINDOW_NORMAL)
+    stops = [("home", LEFT_HOME_JOINTS)] + [(f"viewpoint {i}", np.asarray(v["joint_configuration"]))
+                                            for i, v in enumerate(viewpoints)]  # fmt: skip
+    big_pose = None
+    try:
+        for name, joints in stops:
+            ur_left.move_to_joint_configuration(joints, joint_speed=TRANSIT_JOINT_SPEED).wait()
+            time.sleep(SETTLE_S)
+            pose, info = register_holes.capture(camera, ur_left, reader, tcp_to_camera, "big", window_name)
+            if pose is not None:
+                print(f"[search] big tag found from {name} ({info['camera_distance_m'] * 100:.0f} cm, std "
+                      f"{info['position_std_mm']:.2f} mm)")  # fmt: skip
+                big_pose = pose
+                break
+            print(f"[search] {name}: {info}")
+    finally:
+        cv2.destroyWindow(window_name)
+    if big_pose is None:
+        print("[search] the big tag was not found from home or any viewpoint: localise it by hand (g freedrive, b)")
+    # confirm (or redo by hand) in hover_hole's window: the holes are drawn where they now are
+    return hover_hole.localize_sheet(ur_left, registry, target_index, tcp_to_camera, camera, initial_big_pose=big_pose)
+
+
+def add_arguments(parser, plug_type=PLUG_TYPE, target_hole=TARGET_HOLE):
+    """The arguments of the pick -> lubricate -> hover sequence (shared with collect_plug_demos)."""
+    parser.add_argument("--type", default=plug_type, choices=sorted(sheet_holes.PLUG_TYPES))
+    parser.add_argument("--hole", type=int, default=target_hole, help="target hole when the type fits several")
+    parser.add_argument("--number", type=int, default=None, help="segmented plug number (must be of --type)")
+    parser.add_argument("--lift-black", type=float, default=grasp_plug.LIFT_BLACK_M)
+    parser.add_argument("--lift-white", type=float, default=grasp_plug.LIFT_WHITE_M)
+    parser.add_argument("--height", type=float, default=HOVER_HEIGHT_M, help="hover height above the hole (m)")
+    parser.add_argument("--registry", default=REGISTRY_PATH)
+    parser.add_argument("--poses", default=save_pose.POSES_PATH)
+    parser.add_argument("--plate-view", default=grasp_plug.PLATE_VIEW_DIR)
+    parser.add_argument("--camera-pose", default=str(register_holes.CAMERA_POSE_PATH))
+    parser.add_argument("--robot-ip", default=LEFT_ROBOT_IP)
+
+
+def load_setup(args):
+    """Everything that can fail without hardware, checked before connecting. Returns a dict."""
+    registry = sheet_holes.load_registry(args.registry)
+    try:
+        hole_index = sheet_holes.resolve_target_hole(registry, args.type, args.hole)
+    except ValueError as error:
+        raise SystemExit(str(error))
+    if args.height < hover_hole.MIN_HOVER_HEIGHT_M:
+        raise SystemExit(f"--height {args.height} is below the minimum of {hover_hole.MIN_HOVER_HEIGHT_M} m")
+    poses = save_pose.load_poses(args.poses)
+    if not poses.get("lubricant"):
+        raise SystemExit(f"no lubricant pose in {args.poses}: run save_pose lubricant first")
+    with open(Path(args.plate_view) / "robot_pose.json") as f:
+        plate_view_joints = np.array(json.load(f)["joint_configuration"])
+    from airo_dataset_tools.data_parsers.pose import Pose
+
+    with open(args.camera_pose) as f:
+        tcp_to_camera = Pose.model_validate_json(f.read()).as_homogeneous_matrix()
+    return {
+        "registry": registry,
+        "hole": next(h for h in registry["holes"] if h["index"] == hole_index),
+        "lube_joints": np.asarray(poses["lubricant"]["joint_configuration"]),
+        "viewpoints": poses.get("tag_viewpoints", []),
+        "plate_view_joints": plate_view_joints,
+        "tcp_to_camera": tcp_to_camera,
+    }
+
+
+def run_to_hover(ur_left, camera, gripper, setup, args, log):  # noqa: C901
+    """Phases 1-4: pick a plug of args.type, lubricate it, find the sheet, hover above the target hole.
+
+    Each phase waits for Enter. Returns True when ur_left hovers above the hole holding the plug, False if the
+    operator stopped before that (the arm then stays where it is)."""
+    hole, hole_index, tcp_to_camera = setup["hole"], setup["hole"]["index"], setup["tcp_to_camera"]
+    log.update({"plug_type": args.type, "target_hole": hole_index, "hover_height_m": args.height})
+
+    # 1. pick (the plan window's Enter is this phase's confirmation)
+    wait_enter("phase 1/4: pick the plug (plate view, then the plan window)")
+    held = grasp_plug.pick(
+        ur_left, camera, gripper, tcp_to_camera, setup["plate_view_joints"], args.type, args.number,
+        args.lift_black, args.lift_white, require_type=True,
+    )  # fmt: skip
+    log["held_confirmed"] = held
+    if held is None:
+        print("aborted, not moving")
+        return False
+    if not held and not grasp_plug.confirm("the hold is not confirmed by the gripper width; is the plug held?"):
+        return False
+
+    # 2. lubricate
+    wait_enter("phase 2/4: move to the lubricant and dip the plug")
+    lubricate(ur_left, setup["lube_joints"], log)
+
+    # 3. home + look for the sheet
+    wait_enter("phase 3/4: go home and look for the big tag")
+    log["unreachable_attempts"] = []
+    while True:
+        big_pose = find_sheet(ur_left, camera, setup["registry"], tcp_to_camera, setup["viewpoints"], hole_index)
+        if big_pose is None:
+            print("aborted, not moving")
+            return False
+        log["big_marker_pose_in_base"] = big_pose.tolist()
+        hole_pose = sheet_holes.hole_pose_from_sheet(big_pose, hole)
+
+        # 4. hover, if the robot can get there; otherwise the operator moves the sheet and the tag is found again
+        try:
+            target = hover_hole.plan_hover(ur_left, hole, hole_pose, args.height, TRANSIT_JOINT_SPEED)
+            break
+        except hover_hole.HoverUnreachable as error:
+            reach = float(np.linalg.norm(hole_pose[:2, 3]))
+            log["unreachable_attempts"].append({"big_marker_pose_in_base": big_pose.tolist(), "reason": str(error)})
+            print(
+                f"\n[hover] hole {hole_index} cannot be reached: {error}. It is {reach * 100:.0f} cm from the "
+                f"robot base horizontally (a UR5e reaches ~85 cm, less for a hover above it). Move the metal "
+                "sheet so the hole is closer to ur_left (the arm stays where it is, holding the plug)."
+            )
+            wait_enter("sheet moved: go home and look for the big tag again")
+
+    if not grasp_plug.confirm("phase 4/4: move ur_left to the hover pose?"):
+        print("not moving")
+        return False
+    ur_left.move_to_tcp_pose(target, joint_speed=TRANSIT_JOINT_SPEED).wait()
+    reached = ur_left.get_tcp_pose()
+    log["hole_pose_in_base"] = hole_pose.tolist()
+    log["hover_tcp_pose"] = reached.tolist()
+    print(f"hovering above hole {hole_index}, {np.linalg.norm(reached[:3, 3] - target[:3, 3]) * 1000:.1f} mm from "
+          "the target")  # fmt: skip
+    return True
+
+
+def main():
+    parser = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
+    add_arguments(parser)
+    args = parser.parse_args()
+    setup = load_setup(args)
+    print(f"plan: pick a {args.type} plug -> lubricate -> hover {args.height * 100:.0f} cm above hole "
+          f"{setup['hole']['index']}; {len(setup['viewpoints'])} recorded tag viewpoint(s) besides home")  # fmt: skip
+
+    from airo_robots.manipulators.hardware.ur_rtde import URrtde
+
+    from robot_imitation_glue.ur5station.plugs import gripper as gripper_module
+
+    ur_left = URrtde(ip_address=args.robot_ip)
+    camera = register_holes.WristCamera(depth=True)
+    gripper = gripper_module.make_gripper()
+    stamp = time.strftime("%Y%m%d_%H%M%S")
+    log_dir = Path(LOG_DIR)
+    log_dir.mkdir(parents=True, exist_ok=True)
+    log = {"stamp": stamp}
+    try:
+        if run_to_hover(ur_left, camera, gripper, setup, args, log):
+            print("done")
+    finally:
+        gripper.shutdown()
+        with open(log_dir / f"{stamp}.json", "w") as f:
+            json.dump(log, f, indent=2)
+
+
+if __name__ == "__main__":
+    main()

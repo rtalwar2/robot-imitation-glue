@@ -9,8 +9,6 @@ from copy import deepcopy
 import cv2
 import loguru
 import numpy as np
-from airo_camera_toolkit.cameras.realsense.realsense import Realsense
-from airo_camera_toolkit.cameras.zed.zed import Zed
 from airo_robots.manipulators.hardware.ur_rtde import URrtde
 from airo_teleop_devices.gello_teleop_device import GelloTeleopDevice
 from ur_analytic_ik import ur5e
@@ -37,10 +35,16 @@ logger = loguru.logger
 
 
 class CameraFactory:
+    # camera SDKs are imported where they are used, so this module (e.g. UR5eStation's safety checks) can be imported
+    # on a machine without the ZED SDK
     def create_wrist_camera():
+        from airo_camera_toolkit.cameras.realsense.realsense import Realsense
+
         return Realsense(resolution=Realsense.RESOLUTION_480, fps=30, serial_number=WRIST_REALSENSE_SERIAL)
 
     def create_scene_camera():
+        from airo_camera_toolkit.cameras.zed.zed import Zed
+
         return Zed(
             resolution=Zed.RESOLUTION_VGA, fps=30, depth_mode=Zed.NONE_DEPTH_MODE, serial_number=SCENE_ZED_SERIAL
         )

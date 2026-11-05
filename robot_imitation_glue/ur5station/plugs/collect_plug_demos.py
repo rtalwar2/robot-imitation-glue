@@ -1,0 +1,260 @@
+"""
+Collect VR-teleoperated plug insertion demonstrations with ur_left.
+
+Only an operator at the station runs this (it moves the robot and the gripper, opens the wrist camera and the
+headset):
+
+    python -m robot_imitation_glue.ur5station.plugs.collect_plug_demos                       # PLUG_TYPE, DATASET_DIR
+    python -m robot_imitation_glue.ur5station.plugs.collect_plug_demos --dataset datasets/plugs_test
+
+Each cycle:
+1. The robot picks a PLUG_TYPE plug off the plate, lubricates it, finds the sheet and hovers above the plug's hole
+   (pick_lube_hover.run_to_hover: Enter before every phase, as there).
+2. VR takeover: you teleoperate from the hover pose with the Meta Quest. The arm and gripper start exactly where they
+   are (holding the plug); nothing moves until you hold grip.
+     right controller: GRIP = move (clutch), + TRIGGER = precision mode, B = open gripper, A = close gripper
+     left controller:  X = start recording / stop and save the episode
+                       Y = cancel the episode being recorded; when not recording: end the takeover without an episode
+     keyboard (with the wrist camera window focused): Enter = X, d = cancel, q = end the takeover
+   After a saved episode (or Y / q when not recording) the takeover ends.
+3. Enter: the arm lifts LIFT_AFTER_M straight up (release the plug first, B), then you reset the sheet (take the plug
+   out) and Enter starts the next cycle; q stops.
+
+Recorded per step (FREQUENCY Hz), as a LeRobot dataset (appended to if DATASET_DIR exists):
+  wrist_image  wrist RealSense RGB, resized to WRIST_IMAGE_SIZE (aspect kept)
+  state        [x, y, z, euler xyz, gripper width] (as UR5eStation)
+  robot_pose, gripper_state, joints, wrench (TCP force/torque, N / Nm)
+  action       10-dim absolute [xyz, rotation x-axis, rotation y-axis, gripper width] in the base frame
+               (preprocessing.abs_se3_to_policy_action_converter, the UR5 raw collection format)
+Targets go through UR5eStation's safety checks (z < 0, reach, gripper pointing up, MAX_TRANSLATION clip); a refused
+target is not executed and not recorded.
+"""
+
+import argparse
+import json
+import time
+from datetime import date
+from pathlib import Path
+
+import cv2
+import numpy as np
+
+from robot_imitation_glue.ur5station.plugs import pick_lube_hover, register_holes
+from robot_imitation_glue.ur5station.ur5_robot_env import UR5eStation
+
+PLUG_TYPE = "big_round_black"
+DATASET_DIR = f"datasets/plugs_{PLUG_TYPE}_{date.today().isoformat()}"
+LOG_DIR = "outputs/plugs/demos"
+FREQUENCY = 10  # Hz, control and recording
+WRIST_IMAGE_SIZE = (320, 180)  # (width, height): the 1280x720 wrist frame, aspect kept
+LIFT_AFTER_M = 0.10
+LIFT_SPEED = 0.02  # m/s
+
+# VR settings (airo-teleop Vr4PositionManipulator_ParallelGripper), as tuned in vr4ur_schunk_example.py
+VR_HAND = "right"
+OPERATOR_FORWARD_AXIS = "+y"  # robot base axis the headset faces after recentering
+TRANSLATION_SCALE = 1.0
+ROTATION_SCALE = 1.0
+PRECISION_SCALE = 0.25  # trigger held: motion scaled by this too
+HEADSET_IP = None  # None = USB
+
+# left-controller buttons in VrTeleopDevice's raw state
+X_INDEX, Y_INDEX, ENABLED_INDEX = 22, 23, 26
+ENTER_KEYS = register_holes.ENTER_KEYS
+
+
+class PlugStation(UR5eStation):
+    """UR5eStation's action path (safety checks, servoing) on the arm, gripper and wrist camera this script already
+    holds. Deliberately skips UR5eStation.__init__: no move to HOME_JOINTS, no ipc cameras, no second gripper
+    connection. Observations are the wrist camera only."""
+
+    def __init__(self, robot, gripper, camera):
+        self.robot = robot
+        self.gripper = gripper
+        self.camera = camera
+
+    def get_observations(self):
+        bgr = self.camera.get_bgr()
+        wrist_original = cv2.cvtColor(bgr, cv2.COLOR_BGR2RGB)
+        wrist = cv2.resize(wrist_original, WRIST_IMAGE_SIZE, interpolation=cv2.INTER_AREA)
+        robot_pose = self.get_robot_pose_euler().astype(np.float32)
+        gripper_state = self.get_gripper_opening().astype(np.float32)
+        return {
+            "wrist_image": wrist,
+            "state": np.concatenate((robot_pose, gripper_state)),
+            "robot_pose": robot_pose,
+            "gripper_state": gripper_state,
+            "joints": self.robot.get_joint_configuration().astype(np.float32),
+            "wrench": np.asarray(self.robot.rtde_receive.getActualTCPForce(), dtype=np.float32),
+        }
+
+    def close(self):
+        pass  # the robot, gripper and camera belong to the caller
+
+
+def left_buttons(raw_state):
+    """(X, Y) pressed, only while the headset stream is fresh and valid."""
+    if raw_state[ENABLED_INDEX] < 0.5:
+        return False, False
+    return bool(raw_state[X_INDEX] > 0.5), bool(raw_state[Y_INDEX] > 0.5)
+
+
+def show(window, observation, recording, n_episodes, status):
+    vis = cv2.cvtColor(observation["wrist_image"], cv2.COLOR_RGB2BGR)
+    vis = cv2.resize(vis, (vis.shape[1] * 2, vis.shape[0] * 2), interpolation=cv2.INTER_NEAREST)
+    color = (0, 0, 255) if recording else (255, 255, 255)
+    cv2.putText(vis, ("REC  " if recording else "") + status, (10, 25), cv2.FONT_HERSHEY_SIMPLEX, 0.6, color, 2)
+    cv2.putText(vis, f"episodes: {n_episodes}", (10, 50), cv2.FONT_HERSHEY_SIMPLEX, 0.6, (255, 255, 255), 2)
+    cv2.imshow(window, vis)
+    return cv2.waitKey(1) & 0xFF
+
+
+def takeover(env, agent, recorder, frequency=FREQUENCY):  # noqa: C901
+    """VR teleop from the current pose until an episode is saved or the operator ends it.
+
+    Returns "saved" or "ended" (no episode). Mirrors collect_data's EEF loop: targets via airo_teleop_se3_action_to_pose,
+    env.act, and a step is only recorded if env.act executed it."""
+    from robot_imitation_glue.agents.airo_teleop_agent import airo_teleop_se3_action_to_pose
+    from robot_imitation_glue.preprocessing import abs_se3_to_policy_action_converter
+
+    agent.reset()  # forget the previous clutch stroke and gripper target: hold the current pose and width
+    device = agent.teleop_device
+    window = "VR takeover (X / Enter: record start/stop, Y / d: cancel, q: end)"
+    cv2.namedWindow(window, cv2.WINDOW_NORMAL)
+    control_period = 1.0 / frequency
+    target_pose, target_gripper = env.get_robot_pose_se3(), env.get_gripper_opening()
+    recording, n_steps, previous_buttons = False, 0, (True, True)
+    status = "hold GRIP to move; X starts recording"
+    print(f"\n[takeover] {status}")
+    try:
+        while True:
+            cycle_end = time.time() + control_period
+            observation = env.get_observations()
+            action = agent.get_action(observation)
+            x, y = left_buttons(device.get_raw_state())
+            x_pressed, y_pressed = x and not previous_buttons[0], y and not previous_buttons[1]
+            previous_buttons = (x, y)  # starts as pressed: a button held when the takeover starts does not count
+            key = show(window, observation, recording, recorder.n_recorded_episodes, status)
+
+            if x_pressed or key in ENTER_KEYS:
+                if not recording:
+                    recorder.start_episode()
+                    recording, n_steps, status = True, 0, "recording: X saves, Y cancels"
+                elif n_steps == 0:
+                    recorder.delete_episode()  # nothing recorded yet: an empty episode cannot be saved
+                    recording, status = False, "empty episode dropped; X records again, Y ends the takeover"
+                else:
+                    recording = False
+                    recorder.save_episode()
+                    print(f"[takeover] episode saved: {n_steps} steps ({recorder.n_recorded_episodes} this session)")
+                    return "saved"
+                print(f"[takeover] {status}")
+            elif y_pressed or key == ord("d") or key == ord("q"):
+                if recording:
+                    recorder.delete_episode()
+                    recording, status = False, "episode cancelled; X records again, Y ends the takeover"
+                    print(f"[takeover] {status}")
+                    if key == ord("q"):
+                        return "ended"
+                else:
+                    return "ended"
+
+            new_pose, new_gripper = airo_teleop_se3_action_to_pose(target_pose, target_gripper, action)
+            executed = env.act(
+                robot_pose_se3=new_pose, gripper_pose=new_gripper, timestamp=time.time() + control_period
+            )
+            if executed is False:
+                # refused by the safety checks: not executed, not recorded; continue from the measured pose
+                target_pose, target_gripper = env.get_robot_pose_se3(), env.get_gripper_opening()
+            else:
+                target_pose, target_gripper = new_pose, new_gripper
+                if recording:
+                    policy_action = abs_se3_to_policy_action_converter(
+                        observation["robot_pose"], observation["gripper_state"], new_pose, float(new_gripper)
+                    )
+                    recorder.record_step(observation, policy_action)
+                    n_steps += 1
+            time.sleep(max(0.0, cycle_end - time.time()))
+    finally:
+        env.robot.rtde_control.servoStop()
+        cv2.destroyWindow(window)
+        if recording:  # left by an exception: drop the half episode
+            recorder.delete_episode()
+
+
+def lift(ur_left, height=LIFT_AFTER_M):
+    pose = ur_left.get_tcp_pose()
+    pose[2, 3] += height
+    if not ur_left.is_tcp_pose_reachable(pose):
+        print("[lift] the lift target is not reachable; move the arm up by hand (freedrive) before the next cycle")
+        return
+    ur_left.move_linear_to_tcp_pose(pose, linear_speed=LIFT_SPEED).wait()
+
+
+def main():  # noqa: C901
+    parser = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
+    pick_lube_hover.add_arguments(parser, plug_type=PLUG_TYPE, target_hole=None)
+    parser.add_argument("--dataset", default=DATASET_DIR, help="LeRobot dataset dir (appended to if it exists)")
+    parser.add_argument("--frequency", type=float, default=FREQUENCY)
+    args = parser.parse_args()
+    setup = pick_lube_hover.load_setup(args)
+    hole = setup["hole"]
+    print(f"plug demos: {args.type} -> hole {hole['index']}, dataset {args.dataset}")
+
+    from airo_robots.manipulators.hardware.ur_rtde import URrtde
+
+    from robot_imitation_glue.agents.airo_teleop_agent import make_vr_agent
+    from robot_imitation_glue.dataset_recorder import LeRobotDatasetRecorder
+    from robot_imitation_glue.ur5station.plugs import gripper as gripper_module
+
+    ur_left = URrtde(ip_address=args.robot_ip)
+    camera = register_holes.WristCamera(depth=True)
+    gripper = gripper_module.make_gripper()
+    env = PlugStation(ur_left, gripper, camera)
+    agent = make_vr_agent(
+        env, hand=VR_HAND, operator_forward_axis=OPERATOR_FORWARD_AXIS, translation_scale=TRANSLATION_SCALE,
+        rotation_scale=ROTATION_SCALE, precision_scale=PRECISION_SCALE, ip_address=HEADSET_IP,
+    )  # fmt: skip
+    recorder = LeRobotDatasetRecorder(
+        example_obs_dict=env.get_observations(),
+        example_action=np.zeros(10, dtype=np.float32),
+        root_dataset_dir=Path(args.dataset),
+        dataset_name=Path(args.dataset).name,
+        fps=int(args.frequency),
+    )
+    log_dir = Path(LOG_DIR)
+    log_dir.mkdir(parents=True, exist_ok=True)
+    try:
+        cycle = 0
+        while True:
+            cycle += 1
+            stamp = time.strftime("%Y%m%d_%H%M%S")
+            log = {"stamp": stamp, "cycle": cycle, "dataset": args.dataset}
+            print(
+                f"\n========== cycle {cycle}: {recorder.n_recorded_episodes} episode(s) saved this session =========="
+            )
+            try:
+                if not pick_lube_hover.run_to_hover(ur_left, camera, gripper, setup, args, log):
+                    break
+                result = takeover(env, agent, recorder, args.frequency)
+                log.update({"takeover": result, "episodes_this_session": recorder.n_recorded_episodes})
+            finally:
+                with open(log_dir / f"{stamp}.json", "w") as f:
+                    json.dump(log, f, indent=2)
+
+            pick_lube_hover.wait_enter(
+                f"lift the arm {LIFT_AFTER_M * 100:.0f} cm straight up (release the plug first)"
+            )
+            lift(ur_left)
+            answer = input("\nreset the sheet (take the plug out), then Enter for the next plug, q + Enter to stop: ")
+            if answer.strip().lower() == "q":
+                break
+    finally:
+        recorder.finish_recording()
+        agent.close()
+        gripper.shutdown()
+        print(f"done: {recorder.n_recorded_episodes} episode(s) saved this session in {args.dataset}")
+
+
+if __name__ == "__main__":
+    main()
