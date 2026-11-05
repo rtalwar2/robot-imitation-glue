@@ -1,8 +1,8 @@
 """
 Collect VR-teleoperated plug insertion demonstrations with ur_left.
 
-Only an operator at the station runs this (it moves the robot and the gripper, opens the wrist camera and the
-headset):
+Only an operator at the station runs this (it moves the robot and the gripper, opens the wrist and scene cameras
+and the headset). Start ~/SensorCommDDS/run_sensors.sh first (the microphone spectrogram):
 
     python -m robot_imitation_glue.ur5station.plugs.collect_plug_demos                       # PLUG_TYPE, DATASET_DIR
     python -m robot_imitation_glue.ur5station.plugs.collect_plug_demos --dataset datasets/plugs_test
@@ -25,6 +25,8 @@ Each cycle:
 
 Recorded per step (FREQUENCY Hz), as a LeRobot dataset (appended to if DATASET_DIR exists):
   wrist_image  wrist RealSense RGB, resized to WRIST_IMAGE_SIZE (aspect kept)
+  scene_image  the instrumentation RealSense (SCENE_CAMERA_SERIAL) RGB, resized to SCENE_IMAGE_SIZE; grabbed on a
+               background thread, its latest frame at each step (--no-scene-camera to collect without it)
   state        [x, y, z, euler xyz, gripper width] (as UR5eStation)
   robot_pose, gripper_state, joints
   wrench       the UR's internal TCP force/torque (N, Nm), raw; wrench_bias the reading captured at the home pose
@@ -35,8 +37,8 @@ Recorded per step (FREQUENCY Hz), as a LeRobot dataset (appended to if DATASET_D
   spectogram_values  the microphone's Kaldi spectrogram (SensorCommDDS), (time, 128 mel, 3) as (fbank + 20) / 60 --
                exactly the bottle experiment's format (an image / video key); spectrogram_age_s how old it is
   tof_distance_mm, tof_target_status, tof_nb_target  the plug puck's three 8x8 ToF frames (sensors 0x46, 0x4c,
-               0x7c, 192 values each, raw: the range calibration is applied downstream); tof_age_s per sensor
-               (--no-spectrogram / --no-tof to collect without run_sensors.sh)
+               0x7c, 192 values each, raw: the range calibration is applied downstream); tof_age_s per sensor.
+               Off by default (RECORD_TOF; --tof); --no-spectrogram to collect without run_sensors.sh
   target_pose  the absolute target sent to the robot [xyz, rot x-axis, rot y-axis], target_gripper its gripper width,
                as collect_data records them: lerobot_dataset/prepare_dataset.py turns a dataset into other action
                spaces (UMI-style relative, delta, joints) and drops the idle steps (clutch released)
@@ -48,6 +50,7 @@ target is not executed and not recorded.
 
 import argparse
 import json
+import threading
 import time
 from datetime import date
 from pathlib import Path
@@ -64,6 +67,11 @@ DATASET_DIR = f"datasets/plugs_{PLUG_TYPE}_{date.today().isoformat()}_sensors"  
 LOG_DIR = "outputs/plugs/demos"
 FREQUENCY = 10  # Hz, control and recording
 WRIST_IMAGE_SIZE = (320, 180)  # (width, height): the 1280x720 wrist frame, aspect kept
+# the instrumentation RealSense (the wrist one is register_holes.WRIST_CAMERA_SERIAL)
+RECORD_SCENE_CAMERA = True
+SCENE_CAMERA_SERIAL = "231122072220"
+SCENE_CAMERA_FPS = 30
+SCENE_IMAGE_SIZE = (320, 180)  # (width, height): the 1280x720 frame, aspect kept
 LIFT_AFTER_M = 0.10
 LIFT_SPEED = 0.02  # m/s
 # False: one Enter per cycle starts pick -> lubricant -> find sheet -> hover (an unconfirmed hold, a tag that is not
@@ -83,7 +91,7 @@ X_INDEX, Y_INDEX, ENABLED_INDEX = 22, 23, 26
 GRIPPER_COMMAND_TOL_M = 0.0005
 # SensorCommDDS (run_sensors.sh): record the microphone spectrogram and the plug puck's ToF sensors
 RECORD_SPECTROGRAM = True
-RECORD_TOF = True
+RECORD_TOF = False  # the plug puck's ToF topic is not used in these demos
 SENSOR_STARTUP_TIMEOUT_S = 15.0  # wait this long for each stream's first data at start
 SENSOR_STALE_S = 1.0  # warn when a stream's latest data is older than this during a takeover
 FT_BIAS_SAMPLES = 20
@@ -91,15 +99,47 @@ FT_BIAS_SETTLE_S = 0.5  # gripper targets closer than this to the last command a
 ENTER_KEYS = register_holes.ENTER_KEYS
 
 
+class BackgroundCamera:
+    """Grabs a camera (register_holes.WristCamera, which reconnects after a dropout) on a thread and keeps the latest
+    frame, so a second camera does not add its frame wait to the control loop."""
+
+    def __init__(self, camera):
+        self.camera = camera
+        self._lock = threading.Lock()
+        self._bgr = camera.get_bgr()
+        self._stop = threading.Event()
+        self._thread = threading.Thread(target=self._run, daemon=True)
+        self._thread.start()
+
+    def _run(self):
+        while not self._stop.is_set():
+            try:
+                bgr = self.camera.get_bgr()
+            except Exception as error:  # reconnect gave up: keep the last frame, report once
+                print(f"[{getattr(self.camera, 'name', 'camera')}] stopped: {error}")
+                return
+            with self._lock:
+                self._bgr = bgr
+
+    def get_bgr(self):
+        with self._lock:
+            return self._bgr.copy()
+
+    def close(self):
+        self._stop.set()
+        self._thread.join(timeout=2.0)
+
+
 class PlugStation(UR5eStation):
     """UR5eStation's action path (safety checks, servoing) on the arm, gripper and wrist camera this script already
     holds. Deliberately skips UR5eStation.__init__: no move to HOME_JOINTS, no ipc cameras, no second gripper
-    connection. Observations are the wrist camera only."""
+    connection. Observations: the wrist camera, the scene camera if given, the SensorCommDDS streams if given."""
 
-    def __init__(self, robot, gripper, camera, spectrogram=None, tof=None):
+    def __init__(self, robot, gripper, camera, spectrogram=None, tof=None, scene_camera=None):
         self.robot = robot
         self.gripper = gripper
         self.camera = camera
+        self.scene_camera = scene_camera  # anything with get_bgr() (BackgroundCamera), None = not recorded
         # SensorCommDDS readers (hardware/sensor_comm_dds.py), None = not recorded
         self.spectrogram = spectrogram
         self.tof = tof
@@ -135,8 +175,13 @@ class PlugStation(UR5eStation):
         robot_pose = self.get_robot_pose_euler().astype(np.float32)
         gripper_state = self.get_gripper_opening().astype(np.float32)
         wrench = np.asarray(self.robot.rtde_receive.getActualTCPForce(), dtype=np.float32)
+        scene = {}
+        if self.scene_camera is not None:
+            scene_rgb = cv2.cvtColor(self.scene_camera.get_bgr(), cv2.COLOR_BGR2RGB)
+            scene["scene_image"] = cv2.resize(scene_rgb, SCENE_IMAGE_SIZE, interpolation=cv2.INTER_AREA)
         return {
             "wrist_image": wrist,
+            **scene,
             "state": np.concatenate((robot_pose, gripper_state)),
             "robot_pose": robot_pose,
             "gripper_state": gripper_state,
@@ -218,6 +263,8 @@ def log_step(observation, recording, n_episodes, label, gripper_target=None):
     cv2.putText(vis, banner, (8, 20), cv2.FONT_HERSHEY_SIMPLEX, 0.55, color, 2)
     cv2.putText(vis, f"episodes: {n_episodes}  {label}", (8, 40), cv2.FONT_HERSHEY_SIMPLEX, 0.4, (255, 255, 0), 1)
     rr.log("wrist_image", rr.Image(vis, rr.ColorModel.RGB))
+    if "scene_image" in observation:
+        rr.log("scene_image", rr.Image(np.ascontiguousarray(observation["scene_image"]), rr.ColorModel.RGB))
     wrench = observation["wrench_corrected"]
     for i, axis in enumerate("xyz"):
         rr.log(f"force_N/{axis}", rr.Scalars(float(wrench[i])))
@@ -270,6 +317,10 @@ def left_buttons(raw_state):
 
 def show(window, observation, recording, n_episodes, status):
     vis = cv2.cvtColor(observation["wrist_image"], cv2.COLOR_RGB2BGR)
+    if "scene_image" in observation:
+        scene = cv2.cvtColor(observation["scene_image"], cv2.COLOR_RGB2BGR)
+        scene = cv2.resize(scene, (int(scene.shape[1] * vis.shape[0] / scene.shape[0]), vis.shape[0]))
+        vis = np.hstack((vis, scene))
     vis = cv2.resize(vis, (vis.shape[1] * 2, vis.shape[0] * 2), interpolation=cv2.INTER_NEAREST)
     color = (0, 0, 255) if recording else (255, 255, 255)
     cv2.putText(vis, ("REC  " if recording else "") + status, (10, 25), cv2.FONT_HERSHEY_SIMPLEX, 0.6, color, 2)
@@ -387,6 +438,7 @@ def main():  # noqa: C901
     parser.add_argument("--frequency", type=float, default=FREQUENCY)
     parser.add_argument("--spectrogram", action=argparse.BooleanOptionalAction, default=RECORD_SPECTROGRAM)
     parser.add_argument("--tof", action=argparse.BooleanOptionalAction, default=RECORD_TOF)
+    parser.add_argument("--scene-camera", action=argparse.BooleanOptionalAction, default=RECORD_SCENE_CAMERA)
     parser.add_argument(
         "--confirm-each-phase", action="store_true", default=CONFIRM_EACH_PHASE,
         help="ask before every phase (pick, lubricant, tag search, hover) instead of once per cycle",
@@ -406,9 +458,14 @@ def main():  # noqa: C901
     start_rerun()
     ur_left = URrtde(ip_address=args.robot_ip)
     camera = register_holes.WristCamera(depth=True)
+    scene_camera = None
+    if args.scene_camera:
+        scene_camera = BackgroundCamera(
+            register_holes.WristCamera(serial=SCENE_CAMERA_SERIAL, fps=SCENE_CAMERA_FPS, name="scene camera")
+        )
     gripper = gripper_module.make_gripper()
     spectrogram, tof = start_sensors(args.spectrogram, args.tof)
-    env = PlugStation(ur_left, gripper, camera, spectrogram=spectrogram, tof=tof)
+    env = PlugStation(ur_left, gripper, camera, spectrogram=spectrogram, tof=tof, scene_camera=scene_camera)
     agent = make_vr_agent(
         env, hand=VR_HAND, operator_forward_axis=OPERATOR_FORWARD_AXIS, translation_scale=TRANSLATION_SCALE,
         rotation_scale=ROTATION_SCALE, precision_scale=PRECISION_SCALE, ip_address=HEADSET_IP,
@@ -428,7 +485,7 @@ def main():  # noqa: C901
         recorder.finish_recording()
         raise SystemExit(
             f"{args.dataset} has no {dropped} features, they would not be recorded: use a new --dataset "
-            f"(e.g. {args.dataset}_v2), or --no-spectrogram / --no-tof to match the old one"
+            f"(e.g. {args.dataset}_v2), or --no-spectrogram / --no-tof / --no-scene-camera to match the old one"
         )
     log_dir = Path(LOG_DIR)
     log_dir.mkdir(parents=True, exist_ok=True)
@@ -473,6 +530,8 @@ def main():  # noqa: C901
     finally:
         recorder.finish_recording()
         agent.close()
+        if scene_camera is not None:
+            scene_camera.close()
         gripper.shutdown()
         print(f"done: {recorder.n_recorded_episodes} episode(s) saved this session in {args.dataset}")
 

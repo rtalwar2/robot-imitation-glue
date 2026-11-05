@@ -340,3 +340,26 @@ def test_no_sensor_keys_without_sensors():
     assert demos.takeover(env, agent, recorder, HOLE) == "saved"
     obs, _ = recorder.steps[0]
     assert not {"spectogram_values", "tof_distance_mm", "spectrogram_age_s"} & set(obs)
+
+
+def test_scene_camera_recorded_from_its_background_thread():
+    class CountingCamera:
+        def __init__(self):
+            self.n = 0
+
+        def get_bgr(self):
+            self.n += 1
+            return np.full((720, 1280, 3), min(self.n, 255), np.uint8)
+
+    scene = demos.BackgroundCamera(CountingCamera())
+    try:
+        robot = make([raw()], [action(0.2)])[1]
+        env = demos.PlugStation(robot, FakeGripper(), FakeCamera(), scene_camera=scene)
+        obs = env.get_observations()
+        assert obs["scene_image"].shape == (demos.SCENE_IMAGE_SIZE[1], demos.SCENE_IMAGE_SIZE[0], 3)
+        assert obs["scene_image"].dtype == np.uint8
+    finally:
+        scene.close()
+    assert not scene._thread.is_alive()
+    no_scene = demos.PlugStation(robot, FakeGripper(), FakeCamera()).get_observations()
+    assert "scene_image" not in no_scene

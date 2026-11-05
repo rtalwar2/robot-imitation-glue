@@ -39,6 +39,8 @@ LEFT_ROBOT_IP = "10.42.0.163"  # arm with the gripper and the wrist camera
 # Older: camera_pose_left_wrist_2026-10-09.json (bottle rig). Redo it if the camera mount changes, never record the same
 # pose twice, and run airo-camera-toolkit with --mode eye_in_hand.
 CAMERA_POSE_PATH = Path(__file__).parent / "camera_pose_left_wrist.json"
+# the wrist RealSense by serial: another RealSense (the instrumentation scene camera) may be connected too
+WRIST_CAMERA_SERIAL = "817612070315"
 REGISTRY_PATH = "outputs/plugs/sheet_holes.json"
 DEBUG_FRAME_PATH = "outputs/plugs/last_rejected_capture.png"
 SMALL_MARKER_SIZE = 0.031  # m, the bottle-cap tag
@@ -64,10 +66,14 @@ class WristCamera:
     """The wrist RealSense, reopened after a USB dropout (freedriving the arm can tug the cable) instead of
     crashing. Exposure is locked once (as bottle_experiment/camera_utils.py does) and the same values are
     reapplied after a reconnect, so captures stay comparable. With depth=True the depth stream is aligned to the
-    colour frame (airo's Realsense does the alignment) and get_depth() returns metres."""
+    colour frame (airo's Realsense does the alignment) and get_depth() returns metres. `serial` picks the camera
+    (default the wrist one); the class also serves other RealSenses (`name` is used in messages)."""
 
-    def __init__(self, depth=False):
+    def __init__(self, depth=False, serial=WRIST_CAMERA_SERIAL, fps=15, name="wrist camera"):
         self.depth = depth
+        self.serial = serial
+        self.fps = fps
+        self.name = name
         self.exposure_gain = None
         self._open()
 
@@ -76,7 +82,11 @@ class WristCamera:
         from airo_camera_toolkit.cameras.realsense.realsense import Realsense
 
         self.camera = Realsense(
-            resolution=Realsense.RESOLUTION_720, fps=15, enable_depth=self.depth, enable_pointcloud=False
+            resolution=Realsense.RESOLUTION_720,
+            fps=self.fps,
+            enable_depth=self.depth,
+            enable_pointcloud=False,
+            serial_number=self.serial,
         )
         color_sensor = self.camera.pipeline.get_active_profile().get_device().first_color_sensor()
         if self.exposure_gain is None:
@@ -86,7 +96,7 @@ class WristCamera:
         color_sensor.set_option(rs.option.enable_auto_exposure, 0)
         color_sensor.set_option(rs.option.exposure, self.exposure_gain[0])
         color_sensor.set_option(rs.option.gain, self.exposure_gain[1])
-        print(f"[camera] auto-exposure locked at exposure={self.exposure_gain[0]} gain={self.exposure_gain[1]}")
+        print(f"[{self.name}] auto-exposure locked at exposure={self.exposure_gain[0]} gain={self.exposure_gain[1]}")
 
     def _grab(self):
         from airo_camera_toolkit.utils.image_converter import ImageConverter
@@ -106,7 +116,7 @@ class WristCamera:
             return self._grab()
         except RuntimeError as error:
             print(
-                f"[camera] lost: {error} -- check the wrist camera's USB cable; reconnecting for up to "
+                f"[{self.name}] lost: {error} -- check its USB cable; reconnecting for up to "
                 f"{CAMERA_RECONNECT_TIMEOUT_S} s"
             )
         try:
@@ -118,7 +128,7 @@ class WristCamera:
             time.sleep(1.0)
             try:
                 self._open()
-                print("[camera] reconnected")
+                print(f"[{self.name}] reconnected")
                 return self._grab()
             except RuntimeError:
                 if time.monotonic() > deadline:
