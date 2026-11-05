@@ -9,7 +9,8 @@ headset):
 
 Each cycle:
 1. Enter starts the cycle; the robot picks a PLUG_TYPE plug off the plate (the plan window shows for a moment, q
-   aborts), lubricates it, finds the sheet and hovers above the plug's hole (pick_lube_hover.run_to_hover) without
+   aborts), lubricates it only if LUBRICATE / --lubricate (by default the plugs are lubricated beforehand), finds the
+   sheet and hovers above the plug's hole (pick_lube_hover.run_to_hover) without
    further prompts. It still asks if the hold is not confirmed, the big tag is not found (manual window) or the hover
    is unreachable. CONFIRM_EACH_PHASE / --confirm-each-phase: Enter before every phase instead.
 2. VR takeover: you teleoperate from the hover pose with the Meta Quest. The arm and gripper start exactly where they
@@ -53,6 +54,7 @@ from robot_imitation_glue.ur5station.plugs import pick_lube_hover, register_hole
 from robot_imitation_glue.ur5station.ur5_robot_env import UR5eStation
 
 PLUG_TYPE = "big_round_black"
+LUBRICATE = False  # the plugs are dipped in the soapy solution beforehand; --lubricate adds the dip after the pick
 DATASET_DIR = f"datasets/plugs_{PLUG_TYPE}_{date.today().isoformat()}"
 LOG_DIR = "outputs/plugs/demos"
 FREQUENCY = 10  # Hz, control and recording
@@ -317,7 +319,7 @@ def lift(ur_left, height=LIFT_AFTER_M):
 
 def main():  # noqa: C901
     parser = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
-    pick_lube_hover.add_arguments(parser, plug_type=PLUG_TYPE, target_hole=None)
+    pick_lube_hover.add_arguments(parser, plug_type=PLUG_TYPE, target_hole=None, lubricate=LUBRICATE)
     parser.add_argument("--dataset", default=DATASET_DIR, help="LeRobot dataset dir (appended to if it exists)")
     parser.add_argument("--frequency", type=float, default=FREQUENCY)
     parser.add_argument(

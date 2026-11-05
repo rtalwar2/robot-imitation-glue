@@ -44,6 +44,7 @@ LEFT_ROBOT_IP = "10.42.0.163"
 REGISTRY_PATH = "outputs/plugs/sheet_holes.json"
 LOG_DIR = "outputs/plugs/runs"
 PLUG_TYPE = "small_oval_black"  # plug to pick; --type overrides (--number picks a specific segmented plug)
+LUBRICATE = True  # dip the plug after the pick; --no-lubricate skips it (plug lubricated beforehand)
 TARGET_HOLE = 0  # hole for it (see hover_hole --list); needed when the type fits two holes; --hole overrides
 
 # ur_left's home from the bottle experiment (robot-imitation-glue/bottle_experiment/open_bottle_agent.py)
@@ -136,7 +137,7 @@ def find_sheet(ur_left, camera, registry, tcp_to_camera, viewpoints, target_inde
     return hover_hole.localize_sheet(ur_left, registry, target_index, tcp_to_camera, camera, initial_big_pose=big_pose)
 
 
-def add_arguments(parser, plug_type=PLUG_TYPE, target_hole=TARGET_HOLE):
+def add_arguments(parser, plug_type=PLUG_TYPE, target_hole=TARGET_HOLE, lubricate=LUBRICATE):
     """The arguments of the pick -> lubricate -> hover sequence (shared with collect_plug_demos)."""
     parser.add_argument("--type", default=plug_type, choices=sorted(sheet_holes.PLUG_TYPES))
     parser.add_argument("--hole", type=int, default=target_hole, help="target hole when the type fits several")
@@ -149,6 +150,10 @@ def add_arguments(parser, plug_type=PLUG_TYPE, target_hole=TARGET_HOLE):
     parser.add_argument("--plate-view", default=grasp_plug.PLATE_VIEW_DIR)
     parser.add_argument("--camera-pose", default=str(register_holes.CAMERA_POSE_PATH))
     parser.add_argument("--robot-ip", default=LEFT_ROBOT_IP)
+    parser.add_argument(
+        "--lubricate", action=argparse.BooleanOptionalAction, default=lubricate,
+        help="dip the plug in the lubricant after the pick (--no-lubricate: the plug is already lubricated)",
+    )  # fmt: skip
 
 
 def load_setup(args):
@@ -161,8 +166,8 @@ def load_setup(args):
     if args.height < hover_hole.MIN_HOVER_HEIGHT_M:
         raise SystemExit(f"--height {args.height} is below the minimum of {hover_hole.MIN_HOVER_HEIGHT_M} m")
     poses = save_pose.load_poses(args.poses)
-    if not poses.get("lubricant"):
-        raise SystemExit(f"no lubricant pose in {args.poses}: run save_pose lubricant first")
+    if args.lubricate and not poses.get("lubricant"):
+        raise SystemExit(f"no lubricant pose in {args.poses}: run save_pose lubricant first (or --no-lubricate)")
     with open(Path(args.plate_view) / "robot_pose.json") as f:
         plate_view_joints = np.array(json.load(f)["joint_configuration"])
     from airo_dataset_tools.data_parsers.pose import Pose
@@ -172,7 +177,7 @@ def load_setup(args):
     return {
         "registry": registry,
         "hole": next(h for h in registry["holes"] if h["index"] == hole_index),
-        "lube_joints": np.asarray(poses["lubricant"]["joint_configuration"]),
+        "lube_joints": np.asarray(poses["lubricant"]["joint_configuration"]) if poses.get("lubricant") else None,
         "viewpoints": poses.get("tag_viewpoints", []),
         "plate_view_joints": plate_view_joints,
         "tcp_to_camera": tcp_to_camera,
@@ -203,10 +208,14 @@ def run_to_hover(ur_left, camera, gripper, setup, args, log, at_home=None, confi
     if not held and not grasp_plug.confirm("the hold is not confirmed by the gripper width; is the plug held?"):
         return False
 
-    # 2. lubricate
-    if confirm_phases:
-        wait_enter("phase 2/4: move to the lubricant and dip the plug")
-    lubricate(ur_left, setup["lube_joints"], log)
+    # 2. lubricate (skipped when the plug was lubricated beforehand)
+    log["lubricated"] = bool(args.lubricate)
+    if args.lubricate:
+        if confirm_phases:
+            wait_enter("phase 2/4: move to the lubricant and dip the plug")
+        lubricate(ur_left, setup["lube_joints"], log)
+    else:
+        print("[lube] skipped (--no-lubricate): straight to home and the tag search")
 
     # 3. home + look for the sheet
     if confirm_phases:
