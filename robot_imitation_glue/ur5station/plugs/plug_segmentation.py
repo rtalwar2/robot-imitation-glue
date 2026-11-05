@@ -22,7 +22,7 @@ import cv2
 import numpy as np
 
 # plate region in the 1280x720 frame from the saved plate pose (outputs/plugs/plate_view): x0, y0, x1, y1
-PLATE_ROI = (360, 0, 1030, 540)
+PLATE_ROI = (300, 40, 960, 585)  # 2026-11-05 plate view (was (360, 0, 1030, 540) for the 2026-10-28 one)
 DARK_V_MAX = 80
 MIN_PLUG_AREA_PX = 1500
 SHADOW_OPEN_PX = 21  # opening that cuts off thin shadow tails (plugs are >= ~65 px wide)
