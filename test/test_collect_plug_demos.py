@@ -293,3 +293,50 @@ def test_rerun_logging_of_a_takeover(monkeypatch):
     assert sum(path == "wrist_image" for path, _ in logged) == 4
     hole_z = [value for path, (_, value) in logged if path == "hole_in_tcp_cm/z"]
     assert hole_z[0] == pytest.approx(15.0, abs=1e-3)  # 15 cm below the TCP
+
+
+class FakeSpectrogram:
+    def __init__(self):
+        self.fbank = np.full((298, 128), 10.0, dtype=np.float32)
+        self.age = 0.05
+
+    def poll(self):
+        return True
+
+    def age_s(self):
+        return self.age
+
+
+class FakeTof:
+    def __init__(self):
+        self.frames = {a: (np.full(64, 120.0), np.full(64, 5.0), np.ones(64)) for a in (0x46, 0x4C, 0x7C)}
+        self.ages = np.array([0.02, 0.03, 0.04], dtype=np.float32)
+
+    def poll(self):
+        return True
+
+    def ages_s(self):
+        return self.ages
+
+
+def test_sensor_streams_recorded_with_every_step(capsys):
+    states = [raw(), raw(x=True), raw(), raw(x=True)]
+    robot = FakeRobot()
+    spectrogram, tof = FakeSpectrogram(), FakeTof()
+    env = demos.PlugStation(robot, FakeGripper(), FakeCamera(), spectrogram=spectrogram, tof=tof)
+    agent, recorder = FakeAgent(FakeDevice(states), [action(0.2)] * 4), FakeRecorder()
+    tof.ages = np.array([0.02, 5.0, 0.04], dtype=np.float32)  # one ToF sensor went quiet
+    assert demos.takeover(env, agent, recorder, HOLE) == "saved"
+    obs, _ = recorder.steps[0]
+    assert obs["spectogram_values"].shape == (298, 128, 3)
+    np.testing.assert_allclose(obs["spectogram_values"][0, 0], 0.5)  # (10 + 20) / 60
+    assert obs["tof_distance_mm"].shape == (192,) and obs["tof_age_s"][1] == 5.0
+    assert obs["spectrogram_age_s"][0] == pytest.approx(0.05)
+    assert "ToF data older than" in capsys.readouterr().out  # warned (once)
+
+
+def test_no_sensor_keys_without_sensors():
+    env, robot, agent, recorder = make([raw(), raw(x=True), raw(), raw(x=True)], [action(0.2)] * 4)
+    assert demos.takeover(env, agent, recorder, HOLE) == "saved"
+    obs, _ = recorder.steps[0]
+    assert not {"spectogram_values", "tof_distance_mm", "spectrogram_age_s"} & set(obs)

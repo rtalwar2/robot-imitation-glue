@@ -32,6 +32,11 @@ Recorded per step (FREQUENCY Hz), as a LeRobot dataset (appended to if DATASET_D
                drift-corrected value to train on (e.g. prepare_dataset --state-extras wrench_corrected hole_in_tcp)
   hole         the target hole [x, y, z, normal x, y, z] in the robot base frame (from the big tag, localised just
                before the takeover; constant within an episode), hole_in_tcp the same in the TCP frame of each step
+  spectogram_values  the microphone's Kaldi spectrogram (SensorCommDDS), (time, 128 mel, 3) as (fbank + 20) / 60 --
+               exactly the bottle experiment's format (an image / video key); spectrogram_age_s how old it is
+  tof_distance_mm, tof_target_status, tof_nb_target  the plug puck's three 8x8 ToF frames (sensors 0x46, 0x4c,
+               0x7c, 192 values each, raw: the range calibration is applied downstream); tof_age_s per sensor
+               (--no-spectrogram / --no-tof to collect without run_sensors.sh)
   target_pose  the absolute target sent to the robot [xyz, rot x-axis, rot y-axis], target_gripper its gripper width,
                as collect_data records them: lerobot_dataset/prepare_dataset.py turns a dataset into other action
                spaces (UMI-style relative, delta, joints) and drops the idle steps (clutch released)
@@ -76,6 +81,11 @@ HEADSET_IP = None  # None = USB
 # left-controller buttons in VrTeleopDevice's raw state
 X_INDEX, Y_INDEX, ENABLED_INDEX = 22, 23, 26
 GRIPPER_COMMAND_TOL_M = 0.0005
+# SensorCommDDS (run_sensors.sh): record the microphone spectrogram and the plug puck's ToF sensors
+RECORD_SPECTROGRAM = True
+RECORD_TOF = True
+SENSOR_STARTUP_TIMEOUT_S = 15.0  # wait this long for each stream's first data at start
+SENSOR_STALE_S = 1.0  # warn when a stream's latest data is older than this during a takeover
 FT_BIAS_SAMPLES = 20
 FT_BIAS_SETTLE_S = 0.5  # gripper targets closer than this to the last command are not sent
 ENTER_KEYS = register_holes.ENTER_KEYS
@@ -86,10 +96,13 @@ class PlugStation(UR5eStation):
     holds. Deliberately skips UR5eStation.__init__: no move to HOME_JOINTS, no ipc cameras, no second gripper
     connection. Observations are the wrist camera only."""
 
-    def __init__(self, robot, gripper, camera):
+    def __init__(self, robot, gripper, camera, spectrogram=None, tof=None):
         self.robot = robot
         self.gripper = gripper
         self.camera = camera
+        # SensorCommDDS readers (hardware/sensor_comm_dds.py), None = not recorded
+        self.spectrogram = spectrogram
+        self.tof = tof
         self.wrench_bias = np.zeros(6, dtype=np.float32)
         self.wrench_bias_captured = False
 
@@ -131,7 +144,22 @@ class PlugStation(UR5eStation):
             "wrench": wrench,
             "wrench_bias": self.wrench_bias.copy(),
             "wrench_corrected": wrench - self.wrench_bias,
+            **self.sensor_observations(),
         }
+
+    def sensor_observations(self):
+        """The latest SensorCommDDS data: spectrogram (as stored in the bottle experiment) and the ToF puck."""
+        from robot_imitation_glue.hardware.sensor_comm_dds import spectrogram_to_stored, tof_observation
+
+        out = {}
+        if self.spectrogram is not None:
+            self.spectrogram.poll()
+            out["spectogram_values"] = spectrogram_to_stored(self.spectrogram.fbank)
+            out["spectrogram_age_s"] = np.array([min(self.spectrogram.age_s(), 1e3)], dtype=np.float32)
+        if self.tof is not None:
+            self.tof.poll()
+            out.update(tof_observation(self.tof.frames, self.tof.ages_s()))
+        return out
 
     def servo_gripper(self, width):
         """Only command the gripper when its target changes: re-sending MOVE_POS to the width it is already at
@@ -200,6 +228,37 @@ def log_step(observation, recording, n_episodes, label, gripper_target=None):
     if gripper_target is not None:
         rr.log("gripper_mm/target", rr.Scalars(float(np.asarray(gripper_target).ravel()[0]) * 1000))
     rr.log("recording", rr.Scalars(float(recording)))
+    if "spectogram_values" in observation:
+        rr.log("spectrogram", rr.Image(np.ascontiguousarray(observation["spectogram_values"][:, :, 0].T[::-1])))
+    if "tof_distance_mm" in observation:
+        for i, grid in enumerate(observation["tof_distance_mm"].reshape(-1, 8, 8)):
+            rr.log(f"tof/sensor{i}_mm", rr.Image(np.ascontiguousarray(np.nan_to_num(grid).astype(np.float32))))
+
+
+def start_sensors(record_spectrogram, record_tof):
+    """The SensorCommDDS readers, after their first data (raises if run_sensors.sh is not publishing)."""
+    from robot_imitation_glue.hardware import sensor_comm_dds as dds
+
+    spectrogram = tof = None
+    if record_spectrogram:
+        spectrogram = dds.SpectrogramSubscriber()
+        dds.wait_for_first(spectrogram, lambda: spectrogram.fbank is not None, SENSOR_STARTUP_TIMEOUT_S, "spectrogram")
+        print(f"[sensors] spectrogram {spectrogram.fbank.shape} (time x mel)")
+    if record_tof:
+        tof = dds.TofPuckSubscriber()
+        dds.wait_for_first(tof, tof.complete, SENSOR_STARTUP_TIMEOUT_S, "frames of all three ToF sensors")
+        print(f"[sensors] ToF puck: sensors {[hex(a) for a in sorted(tof.frames)]}")
+    return spectrogram, tof
+
+
+def stale_sensors(observation):
+    """Names of the SensorCommDDS streams whose latest data is older than SENSOR_STALE_S."""
+    stale = []
+    if "spectrogram_age_s" in observation and observation["spectrogram_age_s"][0] > SENSOR_STALE_S:
+        stale.append("spectrogram")
+    if "tof_age_s" in observation and np.any(observation["tof_age_s"] > SENSOR_STALE_S):
+        stale.append("ToF")
+    return stale
 
 
 def left_buttons(raw_state):
@@ -238,7 +297,7 @@ def takeover(env, agent, recorder, hole_pose, frequency=FREQUENCY):  # noqa: C90
     cv2.namedWindow(window, cv2.WINDOW_NORMAL)
     control_period = 1.0 / frequency
     target_pose, target_gripper = env.get_robot_pose_se3(), env.get_gripper_opening()
-    recording, n_steps, previous_buttons = False, 0, (True, True)
+    recording, n_steps, previous_buttons, warned_stale = False, 0, (True, True), False
     status = "hold GRIP to move; X starts recording"
     print(f"\n[takeover] {status}")
     try:
@@ -250,6 +309,10 @@ def takeover(env, agent, recorder, hole_pose, frequency=FREQUENCY):  # noqa: C90
             x_pressed, y_pressed = x and not previous_buttons[0], y and not previous_buttons[1]
             previous_buttons = (x, y)  # starts as pressed: a button held when the takeover starts does not count
             key = show(window, observation, recording, recorder.n_recorded_episodes, status)
+            stale = stale_sensors(observation)
+            if stale and not warned_stale:
+                log_status(f"WARNING: {', '.join(stale)} data older than {SENSOR_STALE_S:.0f} s (run_sensors.sh?)")
+            warned_stale = bool(stale)
             if _rerun is not None:
                 view = {**observation, **hole_observation(hole_pose, euler_state_to_se3(observation["robot_pose"]))}
                 log_step(view, recording, recorder.n_recorded_episodes, status, gripper_target=action[-1])
@@ -322,6 +385,8 @@ def main():  # noqa: C901
     pick_lube_hover.add_arguments(parser, plug_type=PLUG_TYPE, target_hole=None, lubricate=LUBRICATE)
     parser.add_argument("--dataset", default=DATASET_DIR, help="LeRobot dataset dir (appended to if it exists)")
     parser.add_argument("--frequency", type=float, default=FREQUENCY)
+    parser.add_argument("--spectrogram", action=argparse.BooleanOptionalAction, default=RECORD_SPECTROGRAM)
+    parser.add_argument("--tof", action=argparse.BooleanOptionalAction, default=RECORD_TOF)
     parser.add_argument(
         "--confirm-each-phase", action="store_true", default=CONFIRM_EACH_PHASE,
         help="ask before every phase (pick, lubricant, tag search, hover) instead of once per cycle",
@@ -342,7 +407,8 @@ def main():  # noqa: C901
     ur_left = URrtde(ip_address=args.robot_ip)
     camera = register_holes.WristCamera(depth=True)
     gripper = gripper_module.make_gripper()
-    env = PlugStation(ur_left, gripper, camera)
+    spectrogram, tof = start_sensors(args.spectrogram, args.tof)
+    env = PlugStation(ur_left, gripper, camera, spectrogram=spectrogram, tof=tof)
     agent = make_vr_agent(
         env, hand=VR_HAND, operator_forward_axis=OPERATOR_FORWARD_AXIS, translation_scale=TRANSLATION_SCALE,
         rotation_scale=ROTATION_SCALE, precision_scale=PRECISION_SCALE, ip_address=HEADSET_IP,
