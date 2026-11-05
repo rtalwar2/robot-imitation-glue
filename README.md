@@ -46,7 +46,7 @@ Both stations are a small subclass of `ManipulatorStation` ([`robot_imitation_gl
 which works with any airo-robots `PositionManipulator` + parallel gripper and a wrist and scene camera. To add a
 station (e.g. a RealMan arm), create the robot and the camera factories in a new station file and override
 `preprocess_images`, `is_safe_pose` or `servo_gripper` where it differs. The teleop devices
-(`make_gello_agent`, `make_spacemouse_agent`, `make_phone_agent` in
+(`make_gello_agent`, `make_spacemouse_agent`, `make_phone_agent`, `make_vr_agent` in
 [`agents/airo_teleop_agent.py`](robot_imitation_glue/agents/airo_teleop_agent.py)) work with any station.
 
 ### UR5station

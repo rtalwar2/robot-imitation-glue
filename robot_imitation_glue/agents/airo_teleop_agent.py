@@ -224,3 +224,22 @@ def make_phone_agent(env, phone_config) -> AiroTeleopAgent:
     from airo_teleop_agents.phone_teleop_agents import Phone4PositionManipulator
 
     return AiroTeleopAgent(Phone4PositionManipulator(env.robot, phone_config))
+
+
+def make_vr_agent(env, hand: str = "right", operator_forward_axis="+x", **kwargs) -> AiroTeleopAgent:
+    """a Meta Quest hand controller (airo-teleop VrTeleopDevice, over adb) for the robot and gripper of `env`.
+
+    Hold GRIP to move the arm, release it to reposition the hand; also holding the TRIGGER scales the motion down by
+    `precision_scale` (default 0.25) for precise positioning. The gripper keeps the width it holds and steps open
+    while B is held, closed while A is held (X/Y for the left hand; gripper_mode="analog"/"binary" use the trigger). Recenter the headset while facing the robot base axis `operator_forward_axis` ("+x", "-x", "+y",
+    "-y" or a yaw in radians). Returns the new TCP pose and gripper width, use it with
+    `airo_teleop_se3_action_to_pose`. Other keyword arguments go to airo-teleop's
+    `Vr4PositionManipulator_ParallelGripper` (scales, step limits, gripper_mode, vr_device, ip_address, ...).
+    """
+    from airo_teleop_agents.vr_teleop_agents import Vr4PositionManipulator_ParallelGripper
+
+    return AiroTeleopAgent(
+        Vr4PositionManipulator_ParallelGripper(
+            env.robot, env.gripper, hand=hand, operator_forward_axis=operator_forward_axis, **kwargs
+        )
+    )

@@ -60,7 +60,7 @@ robot_imitation_glue/
   station_env.py       ManipulatorStation: the shared env of the robot stations (airo-robots arm + gripper,
                        wrist/scene camera over ipc); stations override preprocess_images/is_safe_pose/servo_gripper
   mock.py              MockEnv / MockAgent / mock_agent_to_pose_converter (no hardware)
-  agents/              airo_teleop_agent (adapter + make_gello/spacemouse/phone_agent(env, ...) for any station),
+  agents/              airo_teleop_agent (adapter + make_gello/spacemouse/phone/vr_agent(env, ...) for any station),
                        lerobot_agent, openvla_agent, openpi_agent
   baseline/            plain-pytorch policies: BC (policy/train/agent) and DiT flow matching
                        (dit_policy/train_dit/dit_agent); read datasets through lerobot only

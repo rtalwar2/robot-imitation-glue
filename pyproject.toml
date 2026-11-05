@@ -35,8 +35,8 @@ airo = [
 ]
 # vendored lerobot (huggingface/lerobot, pinned release): dataset recording/replay, training and the lerobot agents
 lerobot = ["lerobot[dataset,training,diffusion]"]
-# vendored airo-teleop packages: teleop devices (Gello, SpaceMouse, phone) and their agents
-teleop = ["airo-teleop-devices", "airo-teleop-agents"]
+# vendored airo-teleop packages: teleop devices (Gello, SpaceMouse, phone, Meta Quest VR) and their agents
+teleop = ["airo-teleop-devices", "airo-teleop-agents", "pure-python-adb"]  # pure-python-adb: the Quest reader
 # learned policies that run in-process (baseline policy, eval_lerobot.py)
 baseline = ["torch", "torchvision"]
 # vendor SDKs for the concrete hardware of the UR3/UR5 stations

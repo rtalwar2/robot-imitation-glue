@@ -139,3 +139,52 @@ def test_invalid_action_shape_raises():
 
     with pytest.raises(ValueError):
         agent.get_action()
+
+
+def test_make_vr_agent_returns_pose_and_gripper_action():
+    """make_vr_agent wires the airo-teleop VR agent to env.robot / env.gripper; the action is pose + gripper width."""
+    pytest.importorskip("airo_teleop_agents.vr_teleop_agents")
+    from robot_imitation_glue.agents.airo_teleop_agent import make_vr_agent
+
+    tcp = np.eye(4)
+    tcp[:3, 3] = [0.4, 0.0, 0.3]
+
+    class Robot:
+        def get_tcp_pose(self):
+            return tcp.copy()
+
+    class Gripper:
+        class gripper_specs:
+            min_width, max_width = 0.0, 0.08
+
+        def get_current_width(self):
+            return 0.05
+
+    class Env:
+        robot, gripper = Robot(), Gripper()
+
+    class Device:
+        state = np.zeros(27)
+
+        def get_raw_state(self):
+            return self.state
+
+        def close(self):
+            pass
+
+    device = Device()
+    agent = make_vr_agent(Env(), vr_device=device, enable_settle_time_s=0.0)
+    action = agent.get_action()
+    assert action.shape == (SE3_ACTION_DIM + 1,)
+    pose, gripper = airo_teleop_se3_action_to_pose(None, None, action)
+    np.testing.assert_allclose(pose, tcp, atol=1e-12)
+    assert gripper == 0.05  # no grip pressed yet: the gripper stays where it is
+
+    device.state = np.zeros(27)
+    device.state[0:3] = [0.0, 0.0, 1.0]
+    device.state[13] = 1.0  # right grip
+    device.state[26] = 1.0  # enabled
+    agent.get_action()  # engage
+    device.state[0] = 0.02  # controller 2 cm forward
+    pose, _ = airo_teleop_se3_action_to_pose(None, None, agent.get_action())
+    np.testing.assert_allclose(pose[:3, 3], tcp[:3, 3] + [0.02, 0.0, 0.0], atol=1e-12)
