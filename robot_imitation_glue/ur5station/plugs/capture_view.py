@@ -71,7 +71,7 @@ def main():
                 "joint_configuration": joints,
                 "camera_pose_in_base": (tcp_pose @ tcp_to_camera).tolist(),
                 "camera_pose_path": args.camera_pose,
-                "exposure_gain": list(camera.exposure_gain),
+                "exposure_gain": None if camera.exposure_gain is None else list(camera.exposure_gain),
             },
             f,
             indent=2,

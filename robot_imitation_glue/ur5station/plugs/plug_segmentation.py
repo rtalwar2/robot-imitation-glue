@@ -25,7 +25,7 @@ import numpy as np
 PLATE_ROI = (300, 40, 960, 585)  # 2026-11-05 plate view (was (360, 0, 1030, 540) for the 2026-10-28 one)
 DARK_V_MAX = 80
 MIN_PLUG_AREA_PX = 1500
-SHADOW_OPEN_PX = 21  # opening that cuts off thin shadow tails (plugs are >= ~65 px wide)
+SHADOW_OPEN_PX = 31  # opening that cuts off thin shadow tails and rail grooves (~20-25 px; plugs are >= ~65 px wide)
 WHITE_RADIUS_PX = (28, 45)
 WHITE_L_RANGE = (150, 215)
 WHITE_L_STD_MAX = 10
@@ -72,6 +72,15 @@ def segment_black(image_bgr, roi=PLATE_ROI):
         mask = cv2.morphologyEx(
             mask, cv2.MORPH_OPEN, cv2.getStructuringElement(cv2.MORPH_ELLIPSE, (SHADOW_OPEN_PX,) * 2)
         )
+        # the opening removes thin dark things entirely (rail grooves, edges) and can split off a tail: keep the
+        # largest remaining piece if it is still plug-sized
+        n_pieces, pieces, piece_stats, _ = cv2.connectedComponentsWithStats(mask)
+        if n_pieces < 2:
+            continue
+        largest = 1 + int(np.argmax(piece_stats[1:, cv2.CC_STAT_AREA]))
+        if piece_stats[largest, cv2.CC_STAT_AREA] < MIN_PLUG_AREA_PX:
+            continue
+        mask = (pieces == largest).astype(np.uint8) * 255
         plugs.append({"color": "black", "mask": mask, **describe(mask)})
     return plugs
 

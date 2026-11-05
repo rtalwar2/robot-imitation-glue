@@ -103,7 +103,7 @@ ENTER_KEYS = register_holes.ENTER_KEYS
 
 
 def create_scene_camera():
-    """The instrumentation RealSense with aligned depth and locked exposure; runs in the ipc publisher's process (a
+    """The instrumentation RealSense with aligned depth (exposure: register_holes.configure_exposure); runs in the ipc publisher's process (a
     module-level function so it can be handed to that process)."""
     from airo_camera_toolkit.cameras.realsense.realsense import Realsense
 
@@ -114,7 +114,7 @@ def create_scene_camera():
         enable_pointcloud=False,
         serial_number=SCENE_CAMERA_SERIAL,
     )
-    register_holes.lock_exposure(camera, name="scene camera")
+    register_holes.configure_exposure(camera, name="scene camera")
     return camera
 
 

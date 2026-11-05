@@ -58,16 +58,32 @@ MAX_POSITION_STD_MM = 1.5
 MAX_ROTATION_SPREAD_DEG = 3.0
 
 CAMERA_RECONNECT_TIMEOUT_S = 60
+LOCK_EXPOSURE = False  # see configure_exposure: a locked exposure flickers under the lab lights
+POWER_LINE_HZ = 50
+POWER_LINE_OPTION = {50: 1, 60: 2}  # librealsense's power_line_frequency values
 
 ENTER_KEYS = (10, 13)
 
 
-def lock_exposure(realsense, exposure_gain=None, warmup_frames=30, name="camera"):
-    """Turn off auto-exposure on an opened airo Realsense, at `exposure_gain` = (exposure, gain), or at the values
-    auto-exposure settles on over `warmup_frames` if None (as bottle_experiment/camera_utils.py does). Returns them."""
+def configure_exposure(realsense, lock=None, exposure_gain=None, warmup_frames=30, name="camera"):
+    """Exposure of an opened airo Realsense. Anti-flicker is set to POWER_LINE_HZ either way.
+
+    lock=False (LOCK_EXPOSURE, the default): auto-exposure. lock=True: auto-exposure off at `exposure_gain` =
+    (exposure, gain), or at the values auto-exposure settles on over `warmup_frames` if None. Returns the locked
+    values, or None with auto-exposure.
+
+    2026-11-05: locked at 16.6 ms the wrist frames beat against the lab's mains-powered lights (mean brightness
+    117..171 over 45 frames, auto-exposure 115..116), so locking is off by default."""
     import pyrealsense2 as rs
 
+    lock = LOCK_EXPOSURE if lock is None else lock
     color_sensor = realsense.pipeline.get_active_profile().get_device().first_color_sensor()
+    if color_sensor.supports(rs.option.power_line_frequency):
+        color_sensor.set_option(rs.option.power_line_frequency, POWER_LINE_OPTION[POWER_LINE_HZ])
+    if not lock:
+        color_sensor.set_option(rs.option.enable_auto_exposure, 1)
+        print(f"[{name}] auto-exposure, anti-flicker {POWER_LINE_HZ} Hz")
+        return None
     if exposure_gain is None:
         for _ in range(warmup_frames):
             realsense.grab_images()
@@ -81,8 +97,8 @@ def lock_exposure(realsense, exposure_gain=None, warmup_frames=30, name="camera"
 
 class WristCamera:
     """The wrist RealSense, reopened after a USB dropout (freedriving the arm can tug the cable) instead of
-    crashing. Exposure is locked once (as bottle_experiment/camera_utils.py does) and the same values are
-    reapplied after a reconnect, so captures stay comparable. With depth=True the depth stream is aligned to the
+    crashing. Exposure: configure_exposure (auto-exposure by default; with LOCK_EXPOSURE the values locked at
+    the first open are reapplied after a reconnect). With depth=True the depth stream is aligned to the
     colour frame (airo's Realsense does the alignment) and get_depth() returns metres. `serial` picks the camera
     (default the wrist one); the class also serves other RealSenses (`name` is used in messages)."""
 
@@ -104,7 +120,9 @@ class WristCamera:
             enable_pointcloud=False,
             serial_number=self.serial,
         )
-        self.exposure_gain = lock_exposure(self.camera, self.exposure_gain, warmup_frames, self.name)
+        self.exposure_gain = configure_exposure(
+            self.camera, exposure_gain=self.exposure_gain, warmup_frames=warmup_frames, name=self.name
+        )
 
     def _grab(self):
         from airo_camera_toolkit.utils.image_converter import ImageConverter
