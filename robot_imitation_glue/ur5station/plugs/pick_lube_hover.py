@@ -102,10 +102,11 @@ def lubricate(ur_left, lube_joints, log):
     print("[lube] done, back at the lubricant pose")
 
 
-def find_sheet(ur_left, camera, registry, tcp_to_camera, viewpoints, target_index, at_home=None):
+def find_sheet(ur_left, camera, registry, tcp_to_camera, viewpoints, target_index, at_home=None, accept_found=False):
     """Home, then each viewpoint, until the big tag is captured steadily. Returns its base pose, or None.
 
-    `at_home()` is called once the arm stands at LEFT_HOME_JOINTS (e.g. to capture the FT bias there)."""
+    `at_home()` is called once the arm stands at LEFT_HOME_JOINTS (e.g. to capture the FT bias there).
+    `accept_found`: a steadily captured tag is used without the confirmation window (only shown if none was found)."""
     reader = hover_hole.make_reader(registry, camera.intrinsics_matrix())
     window_name = "searching for the big tag"
     cv2.namedWindow(window_name, cv2.WINDOW_NORMAL)
@@ -127,6 +128,8 @@ def find_sheet(ur_left, camera, registry, tcp_to_camera, viewpoints, target_inde
             print(f"[search] {name}: {info}")
     finally:
         cv2.destroyWindow(window_name)
+    if big_pose is not None and accept_found:
+        return big_pose
     if big_pose is None:
         print("[search] the big tag was not found from home or any viewpoint: localise it by hand (g freedrive, b)")
     # confirm (or redo by hand) in hover_hole's window: the holes are drawn where they now are
@@ -176,19 +179,22 @@ def load_setup(args):
     }
 
 
-def run_to_hover(ur_left, camera, gripper, setup, args, log, at_home=None):  # noqa: C901
+def run_to_hover(ur_left, camera, gripper, setup, args, log, at_home=None, confirm_phases=True):  # noqa: C901
     """Phases 1-4: pick a plug of args.type, lubricate it, find the sheet, hover above the target hole.
 
-    Each phase waits for Enter. Returns True when ur_left hovers above the hole holding the plug, False if the
+    Each phase waits for Enter; with confirm_phases=False (the caller confirmed the whole cycle) none does, the grasp
+    plan goes ahead after a short look, a steadily found tag is accepted and the hover move is not asked for. An
+    unconfirmed hold, a tag that is not found and an unreachable hover still ask. Returns True when ur_left hovers above the hole holding the plug, False if the
     operator stopped before that (the arm then stays where it is)."""
     hole, hole_index, tcp_to_camera = setup["hole"], setup["hole"]["index"], setup["tcp_to_camera"]
     log.update({"plug_type": args.type, "target_hole": hole_index, "hover_height_m": args.height})
 
     # 1. pick (the plan window's Enter is this phase's confirmation)
-    wait_enter("phase 1/4: pick the plug (plate view, then the plan window)")
+    if confirm_phases:
+        wait_enter("phase 1/4: pick the plug (plate view, then the plan window)")
     held = grasp_plug.pick(
         ur_left, camera, gripper, tcp_to_camera, setup["plate_view_joints"], args.type, args.number,
-        args.lift_black, args.lift_white, require_type=True,
+        args.lift_black, args.lift_white, require_type=True, auto=not confirm_phases,
     )  # fmt: skip
     log["held_confirmed"] = held
     if held is None:
@@ -198,16 +204,19 @@ def run_to_hover(ur_left, camera, gripper, setup, args, log, at_home=None):  # n
         return False
 
     # 2. lubricate
-    wait_enter("phase 2/4: move to the lubricant and dip the plug")
+    if confirm_phases:
+        wait_enter("phase 2/4: move to the lubricant and dip the plug")
     lubricate(ur_left, setup["lube_joints"], log)
 
     # 3. home + look for the sheet
-    wait_enter("phase 3/4: go home and look for the big tag")
+    if confirm_phases:
+        wait_enter("phase 3/4: go home and look for the big tag")
     log["unreachable_attempts"] = []
     while True:
         big_pose = find_sheet(
-            ur_left, camera, setup["registry"], tcp_to_camera, setup["viewpoints"], hole_index, at_home=at_home
-        )
+            ur_left, camera, setup["registry"], tcp_to_camera, setup["viewpoints"], hole_index, at_home=at_home,
+            accept_found=not confirm_phases,
+        )  # fmt: skip
         if big_pose is None:
             print("aborted, not moving")
             return False
@@ -228,7 +237,7 @@ def run_to_hover(ur_left, camera, gripper, setup, args, log, at_home=None):  # n
             )
             wait_enter("sheet moved: go home and look for the big tag again")
 
-    if not grasp_plug.confirm("phase 4/4: move ur_left to the hover pose?"):
+    if confirm_phases and not grasp_plug.confirm("phase 4/4: move ur_left to the hover pose?"):
         print("not moving")
         return False
     ur_left.move_to_tcp_pose(target, joint_speed=TRANSIT_JOINT_SPEED).wait()

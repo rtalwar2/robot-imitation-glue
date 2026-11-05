@@ -54,7 +54,7 @@ FINGER_AXIS = "x"  # ur_left TCP axis the fingers close along -- VERIFY
 FINGER_WIDTH_M = 0.015  # finger footprint across the closing direction, for the clearance check
 FINGER_MARGIN_M = 0.008  # free space between each open finger and the plug
 MIN_CLEARANCE_M = 0.003  # open fingers must stay this far from every other plug
-GRASP_SQUEEZE_BLACK_M = 0.002  # close to the plug's measured width minus this (rubber, compliant)
+GRASP_SQUEEZE_BLACK_M = 0.005  # close to the plug's measured width minus this (rubber, compliant)
 GRASP_SQUEEZE_WHITE_M = 0.002  # same, white plugs
 GRASP_FORCE_N = 55.0  # force limit while closing; the EGK 40's minimum (55-150 N)
 CONFIRM_STOP_SHORT_M = 0.002  # fingers stopping this far before the target width = the plug pushed back
@@ -66,6 +66,7 @@ JOINT_SPEED = 0.3  # rad/s, moves to the plate view and the pre-grasp pose
 LINEAR_SPEED = 0.02  # m/s, the short vertical moves next to the plate (straight, so the fingers do not swing)
 N_DEPTH_FRAMES = 10
 PLATE_VIEW_JOINT_TOL_RAD = 0.01
+AUTO_PLAN_SHOW_S = 1.5  # pick(auto=True): how long the plan is shown (q aborts) before the grasp starts
 
 # ur_left's TCP lies this far past its fingertips (bottle rig, calibrate_cap_transform 2026-10-08): with the tool
 # pointing down, the fingertips are this much higher than the TCP.
@@ -169,6 +170,20 @@ def wait_for_go(vis, window_name):
         if key in (27, ord("q")):
             cv2.destroyWindow(window_name)
             return False
+
+
+def show_plan_briefly(vis, window_name, seconds):
+    """Show the plan for `seconds`; False if q / Esc was pressed meanwhile (abort), True otherwise."""
+    cv2.namedWindow(window_name, cv2.WINDOW_NORMAL)
+    cv2.imshow(window_name, vis)
+    deadline = time.monotonic() + seconds
+    try:
+        while time.monotonic() < deadline:
+            if (cv2.waitKey(50) & 0xFF) in (27, ord("q")):
+                return False
+        return True
+    finally:
+        cv2.destroyWindow(window_name)
 
 
 def shifted(pose, dz):
@@ -301,16 +316,18 @@ def main():  # noqa: C901
 
 def pick(  # noqa: C901
     ur_left, camera, gripper, tcp_to_camera, plate_view_joints, plug_type, number, lift_black, lift_white,
-    plan_only=False, require_type=False,
+    plan_only=False, require_type=False, auto=False,
 ):  # fmt: skip
     """Plate view -> plan -> (Enter) -> grasp. Returns True/False (held confirmed or not), None if aborted/plan only.
 
-    `require_type`: refuse a --number plug that is not of `plug_type` (its target hole was chosen for that type)."""
+    `require_type`: refuse a --number plug that is not of `plug_type` (its target hole was chosen for that type).
+    `auto`: no y/N for the move to the plate view, and the plan window goes ahead after AUTO_PLAN_SHOW_S unless q
+    is pressed (the caller confirmed the whole cycle)."""
     off = float(np.max(np.abs(ur_left.get_joint_configuration() - plate_view_joints)))
     if off > PLATE_VIEW_JOINT_TOL_RAD:
         if plan_only:
             raise SystemExit(f"ur_left is {off:.3f} rad from the plate view; --plan-only never moves, move it first")
-        if not confirm(f"ur_left is {off:.2f} rad (max joint) from the plate view; joint move there?"):
+        if not auto and not confirm(f"ur_left is {off:.2f} rad (max joint) from the plate view; joint move there?"):
             return None
         ur_left.move_to_joint_configuration(plate_view_joints, joint_speed=JOINT_SPEED).wait()
 
@@ -355,7 +372,12 @@ def pick(  # noqa: C901
         if plan_only:
             wait_for_go(vis, "grasp plan")
             return None
-        if not wait_for_go(vis, "grasp plan (Enter = execute, q = abort)"):
+        go = (
+            show_plan_briefly(vis, "grasp plan (q = abort)", AUTO_PLAN_SHOW_S)
+            if auto
+            else wait_for_go(vis, "grasp plan (Enter = execute, q = abort)")
+        )
+        if not go:
             print("aborted, not moving")
             return None
         return execute(ur_left, gripper, plug, grasp, lift, log)

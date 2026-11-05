@@ -8,8 +8,10 @@ headset):
     python -m robot_imitation_glue.ur5station.plugs.collect_plug_demos --dataset datasets/plugs_test
 
 Each cycle:
-1. The robot picks a PLUG_TYPE plug off the plate, lubricates it, finds the sheet and hovers above the plug's hole
-   (pick_lube_hover.run_to_hover: Enter before every phase, as there).
+1. Enter starts the cycle; the robot picks a PLUG_TYPE plug off the plate (the plan window shows for a moment, q
+   aborts), lubricates it, finds the sheet and hovers above the plug's hole (pick_lube_hover.run_to_hover) without
+   further prompts. It still asks if the hold is not confirmed, the big tag is not found (manual window) or the hover
+   is unreachable. CONFIRM_EACH_PHASE / --confirm-each-phase: Enter before every phase instead.
 2. VR takeover: you teleoperate from the hover pose with the Meta Quest. The arm and gripper start exactly where they
    are (holding the plug); nothing moves until you hold grip.
      right controller: GRIP = move (clutch), + TRIGGER = precision mode, B = open gripper, A = close gripper
@@ -17,8 +19,8 @@ Each cycle:
                        Y = cancel the episode being recorded; when not recording: end the takeover without an episode
      keyboard (with the wrist camera window focused): Enter = X, d = cancel, q = end the takeover
    After a saved episode (or Y / q when not recording) the takeover ends.
-3. Enter: the arm lifts LIFT_AFTER_M straight up (release the plug first, B), then you reset the sheet (take the plug
-   out) and Enter starts the next cycle; q stops.
+3. Enter: the arm lifts LIFT_AFTER_M straight up (release the plug first, B). Then reset the sheet (take the plug
+   out): the next cycle's Enter starts it, q stops.
 
 Recorded per step (FREQUENCY Hz), as a LeRobot dataset (appended to if DATASET_DIR exists):
   wrist_image  wrist RealSense RGB, resized to WRIST_IMAGE_SIZE (aspect kept)
@@ -57,6 +59,9 @@ FREQUENCY = 10  # Hz, control and recording
 WRIST_IMAGE_SIZE = (320, 180)  # (width, height): the 1280x720 wrist frame, aspect kept
 LIFT_AFTER_M = 0.10
 LIFT_SPEED = 0.02  # m/s
+# False: one Enter per cycle starts pick -> lubricant -> find sheet -> hover (an unconfirmed hold, a tag that is not
+# found and an unreachable hover still ask); True / --confirm-each-phase: Enter before every phase, as pick_lube_hover
+CONFIRM_EACH_PHASE = False
 
 # VR settings (airo-teleop Vr4PositionManipulator_ParallelGripper), as tuned in vr4ur_schunk_example.py
 VR_HAND = "right"
@@ -315,6 +320,10 @@ def main():  # noqa: C901
     pick_lube_hover.add_arguments(parser, plug_type=PLUG_TYPE, target_hole=None)
     parser.add_argument("--dataset", default=DATASET_DIR, help="LeRobot dataset dir (appended to if it exists)")
     parser.add_argument("--frequency", type=float, default=FREQUENCY)
+    parser.add_argument(
+        "--confirm-each-phase", action="store_true", default=CONFIRM_EACH_PHASE,
+        help="ask before every phase (pick, lubricant, tag search, hover) instead of once per cycle",
+    )  # fmt: skip
     args = parser.parse_args()
     setup = pick_lube_hover.load_setup(args)
     hole = setup["hole"]
@@ -358,11 +367,15 @@ def main():  # noqa: C901
             log_status(
                 f"cycle {cycle}: pick -> lubricant -> find sheet -> hover ({recorder.n_recorded_episodes} saved)"
             )
+            prompt = "plate and sheet ready (plug out of the hole)? Enter starts the cycle, q + Enter stops: "
+            if input(f"\n=== cycle {cycle}: {prompt}").strip().lower() == "q":
+                break
             try:
                 env.wrench_bias_captured = False  # captured again at home this cycle
                 if not pick_lube_hover.run_to_hover(
-                    ur_left, camera, gripper, setup, args, log, at_home=env.capture_wrench_bias
-                ):
+                    ur_left, camera, gripper, setup, args, log, at_home=env.capture_wrench_bias,
+                    confirm_phases=args.confirm_each_phase,
+                ):  # fmt: skip
                     break
                 if not env.wrench_bias_captured:
                     raise SystemExit("[ft] no F/T bias captured at home this cycle; not recording uncorrected F/T")
@@ -380,9 +393,6 @@ def main():  # noqa: C901
                 f"lift the arm {LIFT_AFTER_M * 100:.0f} cm straight up (release the plug first)"
             )
             lift(ur_left)
-            answer = input("\nreset the sheet (take the plug out), then Enter for the next plug, q + Enter to stop: ")
-            if answer.strip().lower() == "q":
-                break
     finally:
         recorder.finish_recording()
         agent.close()
