@@ -24,6 +24,8 @@ Recorded per step (FREQUENCY Hz), as a LeRobot dataset (appended to if DATASET_D
   wrist_image  wrist RealSense RGB, resized to WRIST_IMAGE_SIZE (aspect kept)
   state        [x, y, z, euler xyz, gripper width] (as UR5eStation)
   robot_pose, gripper_state, joints, wrench (TCP force/torque, N / Nm)
+  hole         the target hole [x, y, z, normal x, y, z] in the robot base frame (from the big tag, localised just
+               before the takeover; constant within an episode), hole_in_tcp the same in the TCP frame of each step
   target_pose  the absolute target sent to the robot [xyz, rot x-axis, rot y-axis], target_gripper its gripper width,
                as collect_data records them: lerobot_dataset/prepare_dataset.py turns a dataset into other action
                spaces (UMI-style relative, delta, joints) and drops the idle steps (clutch released)
@@ -105,6 +107,18 @@ class PlugStation(UR5eStation):
         pass  # the robot, gripper and camera belong to the caller
 
 
+def hole_observation(hole_pose, tcp_pose):
+    """The target hole as [x, y, z, normal x, y, z]: `hole` in the robot base frame, `hole_in_tcp` in the TCP frame.
+
+    The hole frame's z axis is the sheet normal at the hole (sheet_holes: the plug goes in along -normal)."""
+    hole_pose, tcp_pose = np.asarray(hole_pose, float), np.asarray(tcp_pose, float)
+    in_tcp = np.linalg.inv(tcp_pose) @ hole_pose
+    return {
+        "hole": np.concatenate([hole_pose[:3, 3], hole_pose[:3, 2]]).astype(np.float32),
+        "hole_in_tcp": np.concatenate([in_tcp[:3, 3], in_tcp[:3, 2]]).astype(np.float32),
+    }
+
+
 def left_buttons(raw_state):
     """(X, Y) pressed, only while the headset stream is fresh and valid."""
     if raw_state[ENABLED_INDEX] < 0.5:
@@ -122,14 +136,16 @@ def show(window, observation, recording, n_episodes, status):
     return cv2.waitKey(1) & 0xFF
 
 
-def takeover(env, agent, recorder, frequency=FREQUENCY):  # noqa: C901
+def takeover(env, agent, recorder, hole_pose, frequency=FREQUENCY):  # noqa: C901
     """VR teleop from the current pose until an episode is saved or the operator ends it.
+
+    `hole_pose`: the target hole (4x4, base frame, z = sheet normal), recorded with every step (hole_observation).
 
     Returns "saved" or "ended" (no episode). Mirrors collect_data's EEF loop: targets via airo_teleop_se3_action_to_pose,
     env.act, and a step is only recorded if env.act executed it."""
     from robot_imitation_glue.agents.airo_teleop_agent import airo_teleop_se3_action_to_pose
     from robot_imitation_glue.collect_data import target_observation
-    from robot_imitation_glue.preprocessing import abs_se3_to_policy_action_converter
+    from robot_imitation_glue.preprocessing import abs_se3_to_policy_action_converter, euler_state_to_se3
 
     agent.reset()  # forget the previous clutch stroke and gripper target: hold the current pose and width
     # the gripper already holds the plug at this width (force-limited grip): do not re-send it as a position target
@@ -192,7 +208,9 @@ def takeover(env, agent, recorder, frequency=FREQUENCY):  # noqa: C901
                     )
                     # the absolute target next to the action, as collect_data (lerobot_dataset/prepare_dataset.py)
                     targets = target_observation(new_gripper, target_pose=new_pose)
-                    recorder.record_step({**observation, **targets}, policy_action)
+                    # the hole relative to the TCP pose of this observation (its `robot_pose`)
+                    hole = hole_observation(hole_pose, euler_state_to_se3(observation["robot_pose"]))
+                    recorder.record_step({**observation, **targets, **hole}, policy_action)
                     n_steps += 1
             time.sleep(max(0.0, cycle_end - time.time()))
     finally:
@@ -237,7 +255,8 @@ def main():  # noqa: C901
         rotation_scale=ROTATION_SCALE, precision_scale=PRECISION_SCALE, ip_address=HEADSET_IP,
     )  # fmt: skip
     recorder = LeRobotDatasetRecorder(
-        example_obs_dict=example_recording_observation(env, agent),  # + target_pose / target_gripper
+        # + target_pose / target_gripper (collect_data) and hole / hole_in_tcp
+        example_obs_dict={**example_recording_observation(env, agent), **hole_observation(np.eye(4), np.eye(4))},
         example_action=np.zeros(10, dtype=np.float32),
         root_dataset_dir=Path(args.dataset),
         dataset_name=Path(args.dataset).name,
@@ -257,7 +276,8 @@ def main():  # noqa: C901
             try:
                 if not pick_lube_hover.run_to_hover(ur_left, camera, gripper, setup, args, log):
                     break
-                result = takeover(env, agent, recorder, args.frequency)
+                hole_pose = np.asarray(log["hole_pose_in_base"])
+                result = takeover(env, agent, recorder, hole_pose, args.frequency)
                 log.update({"takeover": result, "episodes_this_session": recorder.n_recorded_episodes})
             finally:
                 with open(log_dir / f"{stamp}.json", "w") as f:

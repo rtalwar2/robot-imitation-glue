@@ -2,6 +2,7 @@
 
 import numpy as np
 import pytest
+from scipy.spatial.transform import Rotation
 
 pytest.importorskip("airo_robots")
 pytest.importorskip("ur_analytic_ik")
@@ -102,6 +103,12 @@ class FakeRecorder:
         return self.saved
 
 
+# a hole 30 cm in front of the robot, tilted 10 deg about x (normal = its z axis)
+HOLE = np.eye(4)
+HOLE[:3, :3] = Rotation.from_euler("x", 10, degrees=True).as_matrix()
+HOLE[:3, 3] = [0.45, 0.35, 0.05]
+
+
 def raw(x=False, y=False, enabled=True):
     state = np.zeros(27)
     state[demos.X_INDEX], state[demos.Y_INDEX], state[demos.ENABLED_INDEX] = float(x), float(y), float(enabled)
@@ -134,7 +141,7 @@ def test_record_between_two_x_presses_and_save():
     states = [raw(), raw(x=True), raw(), raw(), raw(x=True)]
     actions = [action(0.2), action(0.2), action(0.19), action(0.18), action(0.17)]
     env, robot, agent, recorder = make(states, actions)
-    assert demos.takeover(env, agent, recorder) == "saved"
+    assert demos.takeover(env, agent, recorder, HOLE) == "saved"
     assert agent.resets == 1 and recorder.started == 1 and recorder.saved == 1
     # cycles 2-4 recorded (the X press that starts it is recorded, the stopping press saves before acting)
     assert len(recorder.steps) == 3
@@ -152,14 +159,14 @@ def test_record_between_two_x_presses_and_save():
 def test_held_x_at_start_does_not_start_recording_and_y_ends():
     states = [raw(x=True), raw(x=True), raw(), raw(y=True)]
     env, robot, agent, recorder = make(states, [action(0.2)] * 4)
-    assert demos.takeover(env, agent, recorder) == "ended"
+    assert demos.takeover(env, agent, recorder, HOLE) == "ended"
     assert recorder.started == 0 and recorder.saved == 0
 
 
 def test_y_cancels_a_recording_then_ends():
     states = [raw(), raw(x=True), raw(), raw(y=True), raw(), raw(y=True)]
     env, robot, agent, recorder = make(states, [action(0.2)] * 6)
-    assert demos.takeover(env, agent, recorder) == "ended"
+    assert demos.takeover(env, agent, recorder, HOLE) == "ended"
     assert recorder.started == 1 and recorder.deleted == 1 and recorder.saved == 0
 
 
@@ -167,7 +174,7 @@ def test_refused_targets_are_not_recorded():
     states = [raw(), raw(x=True), raw(), raw(x=True)]
     actions = [action(0.2), action(-0.01), action(0.19), action(0.19)]  # z < 0: refused by is_safe_pose
     env, robot, agent, recorder = make(states, actions)
-    assert demos.takeover(env, agent, recorder) == "saved"
+    assert demos.takeover(env, agent, recorder, HOLE) == "saved"
     assert len(recorder.steps) == 1  # only the z = 0.19 step
     assert all(p[2, 3] >= 0 for p in robot.servo_targets)
 
@@ -175,7 +182,7 @@ def test_refused_targets_are_not_recorded():
 def test_stale_headset_buttons_are_ignored():
     states = [raw(), raw(x=True, enabled=False), raw(), raw(y=True)]
     env, robot, agent, recorder = make(states, [action(0.2)] * 4)
-    assert demos.takeover(env, agent, recorder) == "ended"
+    assert demos.takeover(env, agent, recorder, HOLE) == "ended"
     assert recorder.started == 0
 
 
@@ -183,7 +190,7 @@ def test_x_twice_without_steps_drops_the_empty_episode():
     states = [raw(), raw(x=True), raw(), raw(x=True), raw(), raw(y=True)]
     actions = [action(0.2), action(-0.01), action(-0.01), action(0.2), action(0.2), action(0.2)]  # nothing executed
     env, robot, agent, recorder = make(states, actions)
-    assert demos.takeover(env, agent, recorder) == "ended"
+    assert demos.takeover(env, agent, recorder, HOLE) == "ended"
     assert recorder.saved == 0 and recorder.deleted == 1
 
 
@@ -204,12 +211,27 @@ def test_gripper_only_commanded_when_its_target_changes():
     gripper = CountingGripper()
     env = demos.PlugStation(robot, gripper, FakeCamera())
     agent, recorder = FakeAgent(FakeDevice(states), actions), FakeRecorder()
-    assert demos.takeover(env, agent, recorder) == "ended"
+    assert demos.takeover(env, agent, recorder, HOLE) == "ended"
     assert gripper.commands == [pytest.approx(0.028)]  # never the held width, once the new one
 
 
 def test_recorded_action_is_unchanged_by_the_converter_arguments():
     states = [raw(), raw(x=True), raw(), raw(x=True)]
     env, robot, agent, recorder = make(states, [action(0.2), action(0.2), action(0.19), action(0.19)])
-    assert demos.takeover(env, agent, recorder) == "saved"
+    assert demos.takeover(env, agent, recorder, HOLE) == "saved"
     np.testing.assert_allclose([a[2] for _, a in recorder.steps], [0.2, 0.19], atol=1e-6)
+
+
+def test_hole_position_and_normal_recorded_absolute_and_relative_to_the_tcp():
+    states = [raw(), raw(x=True), raw(), raw(x=True)]
+    env, robot, agent, recorder = make(states, [action(0.2)] * 4)
+    assert demos.takeover(env, agent, recorder, HOLE) == "saved"
+    obs, _ = recorder.steps[0]
+    normal = HOLE[:3, 2]
+    np.testing.assert_allclose(obs["hole"], np.concatenate([HOLE[:3, 3], normal]), atol=1e-6)
+    # relative: the TCP points down (tool z = -base z) at (0.45, 0.35, 0.2), the hole is 15 cm below it
+    tcp = robot.get_tcp_pose()
+    np.testing.assert_allclose(obs["hole_in_tcp"][:3], tcp[:3, :3].T @ (HOLE[:3, 3] - tcp[:3, 3]), atol=1e-5)
+    np.testing.assert_allclose(obs["hole_in_tcp"][:3], [0.0, 0.0, 0.15], atol=1e-5)
+    np.testing.assert_allclose(obs["hole_in_tcp"][3:], tcp[:3, :3].T @ normal, atol=1e-5)
+    assert obs["hole"].dtype == np.float32 and obs["hole_in_tcp"].shape == (6,)

@@ -14,6 +14,9 @@ collect_data records the absolute target of every step (`target_pose` [xyz, rot6
     delta_joints  [d-joints, d-gripper] w.r.t. the previous target
 `--state`: eef (the recorded `state`) or joints ([joints, gripper width]), as `observation.state`
 `--cameras`: the images to keep, as `observation.images.<name>`; all other images are dropped
+`--state-extras`: recorded vectors appended to `observation.state`, after the state (e.g. `hole_in_tcp`, the target
+    hole's position and normal in the TCP frame, recorded by ur5station/plugs/collect_plug_demos.py); the eef state
+    stays first, so the UMI relative actions are unaffected
 
 Frames whose target equals the previous one (e.g. the phone's "hold to move" released) are dropped, so a policy does
 not learn to stand still; --keep-idle keeps them. For the delta actions the first frame of an episode is relative to
@@ -54,6 +57,7 @@ NEW_DATASET_ROOT = None  # None: <root>_<action>
 ACTION = "umi"
 STATE = "eef"
 CAMERAS = ["wrist_image"]
+STATE_EXTRAS = []
 KEEP_IDLE = False
 IK = None  # for abs_joints / delta_joints from EEF targets, see IK_SOLVERS
 # for --action umi: the values of the policy config
@@ -147,7 +151,7 @@ def actions_lookup(root: Path, action: str, keep_idle: bool, ik=None) -> dict[tu
     return lookup
 
 
-def prepare_dataset(
+def prepare_dataset(  # noqa: C901
     root: Path,
     new_root: Path,
     action: str = ACTION,
@@ -158,6 +162,7 @@ def prepare_dataset(
     umi_horizon: int = UMI_HORIZON,
     umi_n_obs_steps: int = UMI_N_OBS_STEPS,
     umi_drop_n_last_frames: int = UMI_DROP_N_LAST_FRAMES,
+    state_extras: list[str] = STATE_EXTRAS,
 ):
     if action == "umi" and state != "eef":
         raise ValueError(
@@ -176,6 +181,17 @@ def prepare_dataset(
         kept["action"] = {**features["action"], "shape": (action_dim,)}
         if state == "joints":
             kept["observation.state"] = {**features["state"], "shape": (features["joints"]["shape"][0] + 1,)}
+        for key in state_extras:
+            if key not in features or len(features[key]["shape"]) != 1:
+                raise ValueError(f"--state-extras {key}: not a recorded vector feature of {root}")
+        if state_extras:
+            extra_dim = sum(features[key]["shape"][0] for key in state_extras)
+            state_feature = kept["observation.state"]
+            kept["observation.state"] = {
+                **state_feature,
+                "shape": (state_feature["shape"][0] + extra_dim,),
+                "names": None,
+            }
         return kept
 
     def frame_transform(frame):
@@ -186,6 +202,10 @@ def prepare_dataset(
         new_frame.update({key: frame[key] for key in ("task", *PASSED_THROUGH) if key in frame})
         if state == "joints":
             new_frame["observation.state"] = concatenate_state(frame["joints"].numpy(), frame["gripper_state"].numpy())
+        if state_extras:
+            parts = [np.asarray(new_frame["observation.state"], dtype=np.float32).reshape(-1)]
+            parts += [np.asarray(frame[key], dtype=np.float32).reshape(-1) for key in state_extras]
+            new_frame["observation.state"] = np.concatenate(parts)
         new_frame["action"] = frame_action
         return new_frame
 
@@ -211,6 +231,7 @@ def main():
     parser.add_argument("--state", default=STATE, choices=STATES)
     parser.add_argument("--cameras", nargs="+", default=CAMERAS, help="image keys of the recorded dataset to keep")
     parser.add_argument("--keep-idle", action="store_true", default=KEEP_IDLE, help="keep frames without motion")
+    parser.add_argument("--state-extras", nargs="*", default=STATE_EXTRAS, help="vectors appended to the state")
     parser.add_argument("--ik", default=IK, choices=list(IK_SOLVERS), help="EEF target -> joints, for joint actions")
     parser.add_argument("--horizon", type=int, default=UMI_HORIZON, help="umi: policy.horizon")
     parser.add_argument("--n-obs-steps", type=int, default=UMI_N_OBS_STEPS, help="umi: policy.n_obs_steps")
@@ -228,6 +249,7 @@ def main():
         args.horizon,
         args.n_obs_steps,
         args.drop_n_last_frames,
+        state_extras=args.state_extras,
     )
 
 

@@ -7,9 +7,8 @@ import pytest
 
 pytest.importorskip("lerobot.datasets.lerobot_dataset")
 
-from lerobot.datasets.lerobot_dataset import LeRobotDataset  # noqa: E402
-
 import robot_imitation_glue.lerobot_dataset.prepare_dataset as prepare  # noqa: E402
+from lerobot.datasets.lerobot_dataset import LeRobotDataset  # noqa: E402
 from robot_imitation_glue.collect_data import target_observation  # noqa: E402
 from robot_imitation_glue.dataset_recorder import LeRobotDatasetRecorder  # noqa: E402
 from robot_imitation_glue.preprocessing import (  # noqa: E402
@@ -24,6 +23,9 @@ START_STATE = np.array([0.1, -0.3, 0.2, np.pi, 0.1, -0.2, 0.08], dtype=np.float3
 START_JOINTS = np.array([0.0, -1.5, 1.5, -1.5, -1.5, 0.0], dtype=np.float32)
 
 
+HOLE_IN_TCP = np.array([0.01, -0.02, 0.15, 0.0, 0.17, -0.98], dtype=np.float32)
+
+
 def _image():
     return np.zeros((8, 8, 3), dtype=np.uint8)
 
@@ -35,6 +37,7 @@ def _observation(joints):
         "state": START_STATE,
         "joints": joints.astype(np.float32),
         "gripper_state": START_STATE[6:],
+        "hole_in_tcp": HOLE_IN_TCP,
     }
 
 
@@ -155,3 +158,16 @@ def test_invalid_requests_are_refused(tmp_path):
     recorder.finish_recording()
     with pytest.raises(ValueError, match="no recorded targets"):
         prepare.prepare_dataset(tmp_path / "old", tmp_path / "new", action="abs_eef")
+
+
+def test_state_extras_are_appended_to_the_state(tmp_path):
+    _record(tmp_path / "raw", n_episodes=1)
+    prepare.prepare_dataset(tmp_path / "raw", tmp_path / "new", action="umi", keep_idle=True, umi_drop_n_last_frames=1,
+                            state_extras=["hole_in_tcp"])  # fmt: skip
+    _, dataset = _actions(tmp_path / "new")
+    state = dataset[0]["observation.state"].numpy()
+    assert dataset.features["observation.state"]["shape"] == (len(START_STATE) + 6,)
+    np.testing.assert_allclose(state[: len(START_STATE)], START_STATE, atol=1e-6)  # eef state first (UMI)
+    np.testing.assert_allclose(state[len(START_STATE) :], HOLE_IN_TCP, atol=1e-6)
+    with pytest.raises(ValueError, match="state-extras"):
+        prepare.prepare_dataset(tmp_path / "raw", tmp_path / "bad", action="abs_eef", state_extras=["nope"])
