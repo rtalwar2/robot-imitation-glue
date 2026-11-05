@@ -3,6 +3,8 @@ import numpy as np
 
 from robot_imitation_glue.ur5station.plugs import plug_segmentation
 
+ROI = (360, 0, 1030, 540)  # the synthetic plate below is laid out for this region
+
 
 def _plate_image():
     """Grey plate with 3 small oval, 2 big round and 2 big oval black plugs and 3 white plugs (sizes as in the rig)."""
@@ -23,7 +25,7 @@ def _plate_image():
 
 
 def test_segment_plugs_finds_and_groups_all_plugs():
-    plugs = plug_segmentation.segment_plugs(_plate_image())
+    plugs = plug_segmentation.segment_plugs(_plate_image(), roi=ROI)
     assert len(plugs) == 10
     by_type = {}
     for plug in plugs:
