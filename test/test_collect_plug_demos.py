@@ -342,24 +342,25 @@ def test_no_sensor_keys_without_sensors():
     assert not {"spectogram_values", "tof_distance_mm", "spectrogram_age_s"} & set(obs)
 
 
-def test_scene_camera_recorded_from_its_background_thread():
-    class CountingCamera:
-        def __init__(self):
-            self.n = 0
+def test_scene_rgb_and_depth_recorded_at_the_dataset_size():
+    class FakeRGBDSubscriber:
+        def grab_images(self):
+            pass
 
-        def get_bgr(self):
-            self.n += 1
-            return np.full((720, 1280, 3), min(self.n, 255), np.uint8)
+        def retrieve_rgb_image_as_int(self):
+            return np.full((720, 1280, 3), 7, np.uint8)
 
-    scene = demos.BackgroundCamera(CountingCamera())
-    try:
-        robot = make([raw()], [action(0.2)])[1]
-        env = demos.PlugStation(robot, FakeGripper(), FakeCamera(), scene_camera=scene)
-        obs = env.get_observations()
-        assert obs["scene_image"].shape == (demos.SCENE_IMAGE_SIZE[1], demos.SCENE_IMAGE_SIZE[0], 3)
-        assert obs["scene_image"].dtype == np.uint8
-    finally:
-        scene.close()
-    assert not scene._thread.is_alive()
-    no_scene = demos.PlugStation(robot, FakeGripper(), FakeCamera()).get_observations()
-    assert "scene_image" not in no_scene
+        def retrieve_depth_map(self):
+            depth = np.full((720, 1280), 0.8, np.float32)
+            depth[:, ::2] = 0.0  # invalid every other column: nearest resize keeps 0 / 0.8, never a blend
+            return depth
+
+    robot = FakeRobot()
+    obs = demos.PlugStation(robot, FakeGripper(), FakeCamera(), scene_camera=FakeRGBDSubscriber()).get_observations()
+    width, height = demos.SCENE_IMAGE_SIZE
+    assert obs["scene_image"].shape == (height, width, 3) and obs["scene_image"].dtype == np.uint8
+    assert obs["scene_depth"].shape == (height, width) and obs["scene_depth"].dtype == np.float32
+    assert set(np.unique(obs["scene_depth"])) <= {0.0, np.float32(0.8)}
+    assert not {"scene_image", "scene_depth"} & set(
+        demos.PlugStation(robot, FakeGripper(), FakeCamera()).get_observations()
+    )

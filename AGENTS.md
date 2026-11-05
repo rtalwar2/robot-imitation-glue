@@ -111,7 +111,8 @@ continue from the measured pose, and `collect_data` does not record that step. C
   hardcodes `scene_image` and `wrist_image`; `eval()` takes `env_observation_image_key`. The stations
   (`ManipulatorStation`) also return `*_image_original` (full-res, usually dropped later), `state` (euler pose +
   gripper), `robot_pose`, `gripper_state`, `joints`. The recorder keeps keys as-is and declares image features
-  channel-first; policies expect `observation.images.<name>` / `observation.state`, produced by
+  channel-first; a 2-D (H, W) array is a depth map (float metres), stored as lerobot's 12-bit depth video and decoded
+  in millimetres; policies expect `observation.images.<name>` / `observation.state`, produced by
   `remap_lerobot_keys.py` or a `transform_dataset` step.
 - **Preprocessing must match across collection, training and inference** (resize, crop, `/255`, CHW, batch dim).
   `preprocessing.py` is the single source of truth for the action encodings and key/image conversions; import from

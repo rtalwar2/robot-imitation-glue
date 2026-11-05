@@ -1,4 +1,5 @@
-"""This file implements a multiprocess pub-sub for an airo-mono RGB camera.
+"""This file implements a multiprocess pub-sub for an airo-mono RGB camera, and for an RGB-D camera (the colour frame
+plus the depth map aligned to it, in metres).
 
 This requires you to install the airo-camera-toolkit, which you can do by following the instructions here:
 https://github.com/airo-ugent/airo-mono
@@ -9,14 +10,20 @@ from dataclasses import dataclass
 from typing import Optional
 
 import numpy as np
-from airo_camera_toolkit.interfaces import RGBCamera
+from airo_camera_toolkit.interfaces import DepthCamera, RGBCamera
 from airo_camera_toolkit.utils.image_converter import ImageConverter
 from airo_ipc.cyclone_shm.idl_shared_memory.base_idl import BaseIdl
 from airo_ipc.cyclone_shm.patterns.ddsreader import DDSReader
 from airo_ipc.cyclone_shm.patterns.sm_reader import SMReader
 from airo_ipc.framework.framework import IpcKind
 from airo_ipc.framework.node import Node
-from airo_typing import CameraIntrinsicsMatrixType, CameraResolutionType, NumpyFloatImageType, NumpyIntImageType
+from airo_typing import (
+    CameraIntrinsicsMatrixType,
+    CameraResolutionType,
+    NumpyDepthMapType,
+    NumpyFloatImageType,
+    NumpyIntImageType,
+)
 from cyclonedds.domain import DomainParticipant
 from cyclonedds.idl import IdlStruct
 from loguru import logger
@@ -47,6 +54,25 @@ class RGBFrame(BaseIdl):
         )
 
 
+@dataclass
+class RGBDFrame(BaseIdl):
+    """An RGB frame with the depth map (metres, float32, aligned to the colour frame)."""
+
+    timestamp: np.ndarray
+    rgb: np.ndarray
+    depth: np.ndarray
+    intrinsics: np.ndarray
+
+    @staticmethod
+    def with_resolution(width: int, height: int):
+        return RGBDFrame(
+            rgb=np.zeros((height, width, 3), dtype=np.uint8),
+            depth=np.zeros((height, width), dtype=np.float32),
+            intrinsics=np.zeros((3, 3)),
+            timestamp=np.zeros((1,)),
+        )
+
+
 class RGBCameraPublisher(Node):
     """The publisher will open the webcam and publish the resolution and frame in a loop."""
 
@@ -68,27 +94,54 @@ class RGBCameraPublisher(Node):
 
         logger.info("Registering publishers.")
         self._register_publisher(self._resolution_topic_name, ResolutionIdl, IpcKind.DDS)
-        self._register_publisher(self._rgb_topic_name, RGBFrame.with_resolution(width, height), IpcKind.SHARED_MEMORY)
+        self._register_publisher(self._rgb_topic_name, self._empty_frame(width, height), IpcKind.SHARED_MEMORY)
+
+    def _empty_frame(self, width, height):
+        return RGBFrame.with_resolution(width, height)
+
+    def _frame(self):
+        return RGBFrame(
+            rgb=self._camera.retrieve_rgb_image_as_int(),
+            intrinsics=self._camera.intrinsics_matrix(),
+            timestamp=np.array([time.time()]),
+        )
 
     def _step(self):
         """The _step method is called in a loop by the Node superclass."""
         self._camera.grab_images()
-        rgb = self._camera.retrieve_rgb_image_as_int()
-
         self._publish(
             self._resolution_topic_name,
             ResolutionIdl(width=self._camera.resolution[0], height=self._camera.resolution[1], fps=self._camera.fps),
         )
-        self._publish(
-            self._rgb_topic_name,
-            RGBFrame(rgb=rgb, intrinsics=self._camera.intrinsics_matrix(), timestamp=np.array([time.time()])),
-        )
+        self._publish(self._rgb_topic_name, self._frame())
 
     def _teardown(self):
         pass
 
 
+class RGBDCameraPublisher(RGBCameraPublisher):
+    """Publishes the colour frame and the depth map aligned to it (the camera must be an RGB and a depth camera, e.g.
+    airo's Realsense with enable_depth=True, which aligns depth to colour)."""
+
+    def _setup(self):
+        super()._setup()
+        assert isinstance(self._camera, DepthCamera), "Camera creation function must return a depth camera"
+
+    def _empty_frame(self, width, height):
+        return RGBDFrame.with_resolution(width, height)
+
+    def _frame(self):
+        return RGBDFrame(
+            rgb=self._camera.retrieve_rgb_image_as_int(),
+            depth=np.asarray(self._camera.retrieve_depth_map(), dtype=np.float32),
+            intrinsics=self._camera.intrinsics_matrix(),
+            timestamp=np.array([time.time()]),
+        )
+
+
 class RGBCameraSubscriber(RGBCamera):
+    _FRAME = RGBFrame
+
     def __init__(self, resolution_topic: str, rgb_topic: str):
         super().__init__()
 
@@ -103,7 +156,7 @@ class RGBCameraSubscriber(RGBCamera):
         self._resolution = (resolution.width, resolution.height)
         self._fps = resolution.fps
         self._reader_rgb = SMReader(
-            self._cyclone_dp, rgb_topic, RGBFrame.with_resolution(resolution.width, resolution.height)
+            self._cyclone_dp, rgb_topic, self._FRAME.with_resolution(resolution.width, resolution.height)
         )
 
     @property
@@ -135,6 +188,22 @@ class RGBCameraSubscriber(RGBCamera):
             self._intrinsics_matrix = frame.intrinsics
 
             self._timestamp = frame.timestamp[0].item()
+            self._store(frame)
+
+    def _store(self, frame):
+        pass
+
+
+class RGBDCameraSubscriber(RGBCameraSubscriber):
+    """Reads an RGBDCameraPublisher: the latest colour frame and its aligned depth map (metres)."""
+
+    _FRAME = RGBDFrame
+
+    def _store(self, frame):
+        self._depth = frame.depth
+
+    def retrieve_depth_map(self) -> NumpyDepthMapType:
+        return self._depth
 
 
 class CameraFactory:

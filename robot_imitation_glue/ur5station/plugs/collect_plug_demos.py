@@ -25,8 +25,11 @@ Each cycle:
 
 Recorded per step (FREQUENCY Hz), as a LeRobot dataset (appended to if DATASET_DIR exists):
   wrist_image  wrist RealSense RGB, resized to WRIST_IMAGE_SIZE (aspect kept)
-  scene_image  the instrumentation RealSense (SCENE_CAMERA_SERIAL) RGB, resized to SCENE_IMAGE_SIZE; grabbed on a
-               background thread, its latest frame at each step (--no-scene-camera to collect without it)
+  scene_image  the instrumentation RealSense (SCENE_CAMERA_SERIAL) RGB, resized to SCENE_IMAGE_SIZE
+  scene_depth  its depth map aligned to scene_image, (height, width) float32 metres, 0 = no depth (stored as
+               lerobot's 12-bit depth video, ~0.5 mm resolution at 1 m; lerobot decodes it in millimetres)
+               The scene camera runs in its own process (hardware/ipc_camera.py RGBDCameraPublisher); each step takes
+               its latest frame (--no-scene-camera to collect without it)
   state        [x, y, z, euler xyz, gripper width] (as UR5eStation)
   robot_pose, gripper_state, joints
   wrench       the UR's internal TCP force/torque (N, Nm), raw; wrench_bias the reading captured at the home pose
@@ -50,7 +53,6 @@ target is not executed and not recorded.
 
 import argparse
 import json
-import threading
 import time
 from datetime import date
 from pathlib import Path
@@ -71,7 +73,8 @@ WRIST_IMAGE_SIZE = (320, 180)  # (width, height): the 1280x720 wrist frame, aspe
 RECORD_SCENE_CAMERA = True
 SCENE_CAMERA_SERIAL = "231122072220"
 SCENE_CAMERA_FPS = 30
-SCENE_IMAGE_SIZE = (320, 180)  # (width, height): the 1280x720 frame, aspect kept
+SCENE_IMAGE_SIZE = (320, 180)  # (width, height): the 1280x720 frame, aspect kept; also the depth map's size
+SCENE_RGB_TOPIC, SCENE_RESOLUTION_TOPIC = "plugs_scene_rgbd", "plugs_scene_resolution"
 LIFT_AFTER_M = 0.10
 LIFT_SPEED = 0.02  # m/s
 # False: one Enter per cycle starts pick -> lubricant -> find sheet -> hover (an unconfirmed hold, a tag that is not
@@ -99,35 +102,44 @@ FT_BIAS_SETTLE_S = 0.5  # gripper targets closer than this to the last command a
 ENTER_KEYS = register_holes.ENTER_KEYS
 
 
-class BackgroundCamera:
-    """Grabs a camera (register_holes.WristCamera, which reconnects after a dropout) on a thread and keeps the latest
-    frame, so a second camera does not add its frame wait to the control loop."""
+def create_scene_camera():
+    """The instrumentation RealSense with aligned depth and locked exposure; runs in the ipc publisher's process (a
+    module-level function so it can be handed to that process)."""
+    from airo_camera_toolkit.cameras.realsense.realsense import Realsense
 
-    def __init__(self, camera):
-        self.camera = camera
-        self._lock = threading.Lock()
-        self._bgr = camera.get_bgr()
-        self._stop = threading.Event()
-        self._thread = threading.Thread(target=self._run, daemon=True)
-        self._thread.start()
+    camera = Realsense(
+        resolution=Realsense.RESOLUTION_720,
+        fps=SCENE_CAMERA_FPS,
+        enable_depth=True,
+        enable_pointcloud=False,
+        serial_number=SCENE_CAMERA_SERIAL,
+    )
+    register_holes.lock_exposure(camera, name="scene camera")
+    return camera
 
-    def _run(self):
-        while not self._stop.is_set():
-            try:
-                bgr = self.camera.get_bgr()
-            except Exception as error:  # reconnect gave up: keep the last frame, report once
-                print(f"[{getattr(self.camera, 'name', 'camera')}] stopped: {error}")
-                return
-            with self._lock:
-                self._bgr = bgr
 
-    def get_bgr(self):
-        with self._lock:
-            return self._bgr.copy()
+def start_scene_camera():
+    """(publisher process, subscriber) of the scene camera; the subscriber waits for the first frame."""
+    from robot_imitation_glue.hardware.ipc_camera import RGBDCameraPublisher, RGBDCameraSubscriber
 
-    def close(self):
-        self._stop.set()
-        self._thread.join(timeout=2.0)
+    publisher = RGBDCameraPublisher(create_scene_camera, SCENE_RGB_TOPIC, SCENE_RESOLUTION_TOPIC, 100)
+    publisher.start()
+    subscriber = RGBDCameraSubscriber(SCENE_RESOLUTION_TOPIC, SCENE_RGB_TOPIC)
+    while getattr(subscriber, "_depth", None) is None:
+        subscriber.grab_images()
+        time.sleep(0.05)
+    return publisher, subscriber
+
+
+def scene_observation(scene_camera):
+    """scene_image (RGB) and scene_depth (metres) at SCENE_IMAGE_SIZE from an RGB-D camera / ipc subscriber."""
+    scene_camera.grab_images()
+    rgb = cv2.resize(scene_camera.retrieve_rgb_image_as_int(), SCENE_IMAGE_SIZE, interpolation=cv2.INTER_AREA)
+    # nearest: averaging would blend foreground and background depths, and invalid (0) pixels into valid ones
+    depth = cv2.resize(
+        np.asarray(scene_camera.retrieve_depth_map(), np.float32), SCENE_IMAGE_SIZE, interpolation=cv2.INTER_NEAREST
+    )
+    return {"scene_image": rgb, "scene_depth": depth}
 
 
 class PlugStation(UR5eStation):
@@ -139,7 +151,7 @@ class PlugStation(UR5eStation):
         self.robot = robot
         self.gripper = gripper
         self.camera = camera
-        self.scene_camera = scene_camera  # anything with get_bgr() (BackgroundCamera), None = not recorded
+        self.scene_camera = scene_camera  # an RGB-D camera (RGBDCameraSubscriber), None = not recorded
         # SensorCommDDS readers (hardware/sensor_comm_dds.py), None = not recorded
         self.spectrogram = spectrogram
         self.tof = tof
@@ -175,10 +187,7 @@ class PlugStation(UR5eStation):
         robot_pose = self.get_robot_pose_euler().astype(np.float32)
         gripper_state = self.get_gripper_opening().astype(np.float32)
         wrench = np.asarray(self.robot.rtde_receive.getActualTCPForce(), dtype=np.float32)
-        scene = {}
-        if self.scene_camera is not None:
-            scene_rgb = cv2.cvtColor(self.scene_camera.get_bgr(), cv2.COLOR_BGR2RGB)
-            scene["scene_image"] = cv2.resize(scene_rgb, SCENE_IMAGE_SIZE, interpolation=cv2.INTER_AREA)
+        scene = scene_observation(self.scene_camera) if self.scene_camera is not None else {}
         return {
             "wrist_image": wrist,
             **scene,
@@ -265,6 +274,8 @@ def log_step(observation, recording, n_episodes, label, gripper_target=None):
     rr.log("wrist_image", rr.Image(vis, rr.ColorModel.RGB))
     if "scene_image" in observation:
         rr.log("scene_image", rr.Image(np.ascontiguousarray(observation["scene_image"]), rr.ColorModel.RGB))
+    if "scene_depth" in observation:
+        rr.log("scene_depth", rr.DepthImage(np.ascontiguousarray(observation["scene_depth"]), meter=1.0))
     wrench = observation["wrench_corrected"]
     for i, axis in enumerate("xyz"):
         rr.log(f"force_N/{axis}", rr.Scalars(float(wrench[i])))
@@ -458,11 +469,9 @@ def main():  # noqa: C901
     start_rerun()
     ur_left = URrtde(ip_address=args.robot_ip)
     camera = register_holes.WristCamera(depth=True)
-    scene_camera = None
+    scene_publisher = scene_camera = None
     if args.scene_camera:
-        scene_camera = BackgroundCamera(
-            register_holes.WristCamera(serial=SCENE_CAMERA_SERIAL, fps=SCENE_CAMERA_FPS, name="scene camera")
-        )
+        scene_publisher, scene_camera = start_scene_camera()
     gripper = gripper_module.make_gripper()
     spectrogram, tof = start_sensors(args.spectrogram, args.tof)
     env = PlugStation(ur_left, gripper, camera, spectrogram=spectrogram, tof=tof, scene_camera=scene_camera)
@@ -530,8 +539,8 @@ def main():  # noqa: C901
     finally:
         recorder.finish_recording()
         agent.close()
-        if scene_camera is not None:
-            scene_camera.close()
+        if scene_publisher is not None:
+            scene_publisher.stop()
         gripper.shutdown()
         print(f"done: {recorder.n_recorded_episodes} episode(s) saved this session in {args.dataset}")
 

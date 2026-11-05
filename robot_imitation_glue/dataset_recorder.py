@@ -49,29 +49,19 @@ class LeRobotDatasetRecorder(BaseDatasetRecorder):
         self._n_recorded_episodes = 0
         self.key_mapping_dict = {}
 
-        self.image_keys = []
+        self.image_keys = []  # images and depth maps
+        self.depth_keys = []
         self.state_keys = []
 
-        # create features  using the example dict. assume all numpy arrays. 0D is a scalar, 1D with size 1 is a scalar, 1D with size > 1 is a vector, 3D is an image.
+        # create features  using the example dict. assume all numpy arrays. 0D is a scalar, 1D with size 1 is a scalar,
+        # 1D with size > 1 is a vector, 2D (H, W) is a depth map (float metres or integer millimetres, stored as lerobot's
+        # 12-bit depth video), 3D is an image.
         features = self.DEFAULT_FEATURES.copy()
         for key, value in example_obs_dict.items():
-            shape = value.shape
-            if len(shape) == 0:
-                features[key] = {"dtype": "float32", "shape": (1,), "names": None}
-            elif len(shape) == 1:
-                features[key] = {"dtype": "float32", "shape": shape, "names": None}
-            elif len(shape) == 3:
-                if not shape[0] == 3:
-                    # not hannel first! reorder shape
-                    shape = (shape[2], shape[0], shape[1])
-                if use_videos:
-                    features[key] = {"dtype": "video", "names": ["channel", "height", "width"], "shape": shape}
-                else:
-                    features[key] = {"dtype": "image", "shape": shape, "names": None}
-            else:
-                raise ValueError(f"Unsupported shape for feature {key}: {shape}")
-
-            if len(shape) == 3:
+            features[key] = self._feature(key, value.shape, use_videos)
+            if len(value.shape) == 2:
+                self.depth_keys.append(key)
+            if len(value.shape) in (2, 3):
                 self.image_keys.append(key)
             else:
                 self.state_keys.append(key)
@@ -106,6 +96,28 @@ class LeRobotDatasetRecorder(BaseDatasetRecorder):
         # lerobot keeps the data and episode-metadata parquet files open until finalize(): without it the dataset
         # on disk is unreadable. save_episode() finalizes after every episode, this covers an unsaved last one.
         atexit.register(self.finish_recording)
+
+    @staticmethod
+    def _feature(key, shape, use_videos):
+        if len(shape) == 0:
+            return {"dtype": "float32", "shape": (1,), "names": None}
+        if len(shape) == 1:
+            return {"dtype": "float32", "shape": shape, "names": None}
+        if len(shape) == 2:  # a depth map
+            return {
+                "dtype": "video" if use_videos else "image",
+                "shape": (*shape, 1),
+                "names": ["height", "width", "channels"],
+                "info": {"is_depth_map": True},
+            }
+        if len(shape) == 3:
+            if not shape[0] == 3:
+                # not channel first! reorder shape
+                shape = (shape[2], shape[0], shape[1])
+            if use_videos:
+                return {"dtype": "video", "names": ["channel", "height", "width"], "shape": shape}
+            return {"dtype": "image", "shape": shape, "names": None}
+        raise ValueError(f"Unsupported shape for feature {key}: {shape}")
 
     def _resume_existing(self) -> LeRobotDataset:
         """resume the dataset in root_dataset_dir after checking that it is consistent."""
@@ -144,7 +156,7 @@ class LeRobotDatasetRecorder(BaseDatasetRecorder):
         }
         for key in self.image_keys:
             lerobot_key = self.key_mapping_dict.get(key, key)
-            frame[lerobot_key] = obs[key]
+            frame[lerobot_key] = obs[key][..., None] if key in self.depth_keys else obs[key]
 
         for key in self.state_keys:
             frame[key] = torch.tensor(obs[key])

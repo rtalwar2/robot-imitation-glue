@@ -62,6 +62,23 @@ CAMERA_RECONNECT_TIMEOUT_S = 60
 ENTER_KEYS = (10, 13)
 
 
+def lock_exposure(realsense, exposure_gain=None, warmup_frames=30, name="camera"):
+    """Turn off auto-exposure on an opened airo Realsense, at `exposure_gain` = (exposure, gain), or at the values
+    auto-exposure settles on over `warmup_frames` if None (as bottle_experiment/camera_utils.py does). Returns them."""
+    import pyrealsense2 as rs
+
+    color_sensor = realsense.pipeline.get_active_profile().get_device().first_color_sensor()
+    if exposure_gain is None:
+        for _ in range(warmup_frames):
+            realsense.grab_images()
+        exposure_gain = (color_sensor.get_option(rs.option.exposure), color_sensor.get_option(rs.option.gain))
+    color_sensor.set_option(rs.option.enable_auto_exposure, 0)
+    color_sensor.set_option(rs.option.exposure, exposure_gain[0])
+    color_sensor.set_option(rs.option.gain, exposure_gain[1])
+    print(f"[{name}] auto-exposure locked at exposure={exposure_gain[0]} gain={exposure_gain[1]}")
+    return exposure_gain
+
+
 class WristCamera:
     """The wrist RealSense, reopened after a USB dropout (freedriving the arm can tug the cable) instead of
     crashing. Exposure is locked once (as bottle_experiment/camera_utils.py does) and the same values are
@@ -78,7 +95,6 @@ class WristCamera:
         self._open()
 
     def _open(self, warmup_frames=30):
-        import pyrealsense2 as rs
         from airo_camera_toolkit.cameras.realsense.realsense import Realsense
 
         self.camera = Realsense(
@@ -88,15 +104,7 @@ class WristCamera:
             enable_pointcloud=False,
             serial_number=self.serial,
         )
-        color_sensor = self.camera.pipeline.get_active_profile().get_device().first_color_sensor()
-        if self.exposure_gain is None:
-            for _ in range(warmup_frames):
-                self._grab()
-            self.exposure_gain = (color_sensor.get_option(rs.option.exposure), color_sensor.get_option(rs.option.gain))
-        color_sensor.set_option(rs.option.enable_auto_exposure, 0)
-        color_sensor.set_option(rs.option.exposure, self.exposure_gain[0])
-        color_sensor.set_option(rs.option.gain, self.exposure_gain[1])
-        print(f"[{self.name}] auto-exposure locked at exposure={self.exposure_gain[0]} gain={self.exposure_gain[1]}")
+        self.exposure_gain = lock_exposure(self.camera, self.exposure_gain, warmup_frames, self.name)
 
     def _grab(self):
         from airo_camera_toolkit.utils.image_converter import ImageConverter
