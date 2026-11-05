@@ -130,7 +130,8 @@ def abs_se3_to_relative_policy_action_converter(robot_pose, gripper_pose, abs_se
 
     relative_pos = relative_se3[:3, 3]
     relative_euler = R.from_matrix(relative_se3[:3, :3]).as_euler("xyz")
-    relative_gripper = gripper_action - gripper_pose
+    # the gripper widths can be floats (e.g. `airo_teleop_se3_action_to_pose`) or 1-element arrays
+    relative_gripper = np.reshape(np.asarray(gripper_action, dtype=np.float64) - np.asarray(gripper_pose), (1,))
 
     return np.concatenate((relative_pos, relative_euler, relative_gripper), axis=0).astype(np.float32)
 
@@ -156,6 +157,28 @@ def relative_policy_action_to_abs_se3_converter(
 
     new_gripper_state = 0.0 if action[6] < 0.5 else max_gripper_width
     return target_pose_se3, new_gripper_state
+
+
+def euler_state_to_se3(state) -> np.ndarray:
+    """4x4 pose of a station state [x,y,z, rx,ry,rz, ...] (extrinsic XYZ euler angles, as `get_robot_pose_euler`)."""
+    from scipy.spatial.transform import Rotation as R
+
+    pose = np.eye(4)
+    pose[:3, 3] = state[:3]
+    pose[:3, :3] = R.from_euler("xyz", state[3:6]).as_matrix()
+    return pose
+
+
+def repeated_targets(targets, tolerance: float = 1e-6) -> np.ndarray:
+    """(N,) mask of the steps of one episode whose absolute target equals the one of the previous step.
+
+    e.g. the phone keeps sending the same target while "hold to move" is released. The first step is never
+    marked, it has no previous target.
+    """
+    targets = np.asarray(targets)
+    repeated = np.zeros(len(targets), dtype=bool)
+    repeated[1:] = np.all(np.abs(np.diff(targets, axis=0)) < tolerance, axis=-1)
+    return repeated
 
 
 # ---------------------------------------------------------------------------------------------------------------
