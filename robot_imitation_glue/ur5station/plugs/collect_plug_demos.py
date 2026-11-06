@@ -258,14 +258,52 @@ def hole_observation(hole_pose, tcp_pose):
 _rerun = None  # the rerun module once start_rerun() ran; logging is a no-op otherwise (tests, no viewer)
 
 
-def start_rerun(memory_limit="4GB"):
-    """Open a rerun viewer for the live overview (as the bottle collection); collection works without it."""
+def rerun_blueprint(scene=True, scene_depth=False, spectrogram=True, tof=False):
+    """The viewer layout: every stream log_step writes gets its own view (rerun's automatic layout shows only
+    the entities that exist when it first lays out, and stacks the rest in tabs)."""
+    import rerun.blueprint as rrb
+
+    images = [rrb.Spatial2DView(origin="wrist_image", name="wrist camera")]
+    if scene:
+        images.append(rrb.Spatial2DView(origin="scene_image", name="scene camera"))
+    if scene_depth:
+        images.append(rrb.Spatial2DView(origin="scene_depth", name="scene depth"))
+    sensors = []
+    if spectrogram:
+        sensors.append(rrb.Spatial2DView(origin="spectrogram", name="spectrogram"))
+    if tof:
+        sensors += [rrb.Spatial2DView(origin=f"tof/sensor{i}_mm", name=f"ToF {i} (mm)") for i in range(3)]
+    left = [rrb.Horizontal(*images)] + ([rrb.Horizontal(*sensors)] if sensors else [])
+    plots = rrb.Vertical(
+        rrb.TimeSeriesView(origin="force_N", name="force (N)"),
+        rrb.TimeSeriesView(origin="torque_Nm", name="torque (Nm)"),
+        rrb.TimeSeriesView(origin="hole_in_tcp_cm", name="hole in TCP frame (cm)"),
+        rrb.TimeSeriesView(origin="gripper_mm", name="gripper (mm)"),
+        rrb.TimeSeriesView(origin="recording", name="recording"),
+        row_shares=[3, 3, 3, 2, 1],
+    )
+    return rrb.Blueprint(
+        rrb.Horizontal(
+            rrb.Vertical(*left, rrb.TextLogView(origin="status", name="status"), row_shares=[4] * len(left) + [1]),
+            plots,
+            column_shares=[3, 2],
+        ),
+        rrb.BlueprintPanel(state="collapsed"),
+        rrb.SelectionPanel(state="collapsed"),
+        rrb.TimePanel(state="collapsed"),
+    )
+
+
+def start_rerun(memory_limit="4GB", **streams):
+    """Open a rerun viewer for the live overview (as the bottle collection); collection works without it.
+    `streams` (scene, scene_depth, spectrogram, tof) pick the views of rerun_blueprint."""
     global _rerun
     try:
         import rerun as rr
 
         rr.init("robot_imitation_glue_plugs")
         rr.spawn(memory_limit=memory_limit)
+        rr.send_blueprint(rerun_blueprint(**streams))
         _rerun = rr
     except Exception as error:  # noqa: BLE001 -- the viewer is optional
         print(f"[rerun] no viewer: {error}")
@@ -482,7 +520,10 @@ def main():  # noqa: C901
     from robot_imitation_glue.dataset_recorder import LeRobotDatasetRecorder
     from robot_imitation_glue.ur5station.plugs import gripper as gripper_module
 
-    start_rerun()
+    start_rerun(
+        scene=args.scene_camera, scene_depth=args.scene_camera and args.scene_depth, spectrogram=args.spectrogram,
+        tof=args.tof,
+    )  # fmt: skip
     ur_left = URrtde(ip_address=args.robot_ip)
     camera = register_holes.WristCamera(depth=True)
     scene_publisher = scene_camera = None

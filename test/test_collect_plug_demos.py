@@ -368,3 +368,10 @@ def test_scene_rgb_and_depth_recorded_at_the_dataset_size():
     assert not {"scene_image", "scene_depth"} & set(
         demos.PlugStation(robot, FakeGripper(), FakeCamera()).get_observations()
     )
+
+
+def test_rerun_blueprint_builds_for_every_stream_combination():
+    pytest.importorskip("rerun")
+    for scene in (False, True):
+        for extra in ({}, {"scene_depth": scene, "spectrogram": False, "tof": True}):
+            demos.rerun_blueprint(scene=scene, **extra)
