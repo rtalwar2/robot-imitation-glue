@@ -341,3 +341,92 @@ def test_native_resolution_keeps_the_aspect_ratio():
     image = np.random.randint(0, 255, (180, 320, 3), dtype=np.uint8)
     assert preprocess_image(image, 0, crop_ratio=0.9).shape == (1, 3, 162, 288)
     assert preprocess_image(image, 64).shape == (1, 3, 64, 64)
+
+
+def _tiny_backbones():
+    pytest.importorskip("transformers")
+    from transformers import ASTConfig, DINOv3ViTConfig
+
+    dino = DINOv3ViTConfig(hidden_size=32, num_hidden_layers=1, num_attention_heads=2, intermediate_size=64,
+                           patch_size=16, num_register_tokens=2).to_dict()  # fmt: skip
+    ast = ASTConfig(hidden_size=32, num_hidden_layers=1, num_attention_heads=2, intermediate_size=64, max_length=60,
+                    num_mel_bins=128).to_dict()  # fmt: skip
+    return dino, ast
+
+
+def _modern_policy(**kwargs):
+    from robot_imitation_glue.baseline.dit_policy import make_dit_policy
+
+    dino, ast = _tiny_backbones()
+    return make_dit_policy(
+        architecture="tokens", camera_keys=["wrist", "audio"], proprio_dim=PROPRIO_DIM, action_dim=ACTION_DIM,
+        prediction_horizon=HORIZON, hidden_dim=32, n_layers=2, n_heads=2, ff_dim=64, dropout=0.0,
+        vision_encoder="dinov3", audio_encoder="ast", audio_keys=["audio"], audio_time_dim=60, audio_norm_mean=0.6,
+        audio_norm_std=0.06, vision_backbone_config=dino, audio_backbone_config=ast, time_sampling="logit_normal",
+        **kwargs,
+    )  # fmt: skip
+
+
+def test_dinov3_and_ast_encoders_give_tokens_and_reload_without_the_hub(tmp_path):
+    from robot_imitation_glue.baseline.dit_policy import ASTEncoder, DinoV3Encoder, make_dit_policy
+
+    policy = _modern_policy()
+    assert isinstance(policy.encoders[0], DinoV3Encoder) and isinstance(policy.encoders[1], ASTEncoder)
+    wrist = torch.rand(2, 3, 162, 288)
+    # CLS + 2 registers + (162 // 16) x (288 // 16) patches, at the backbone's width
+    assert policy.encoders[0](wrist).shape == (2, 1 + 2 + 10 * 18, 32)
+    images = {"wrist": wrist, "audio": torch.rand(2, 3, 60, 128)}  # the raw spectrogram: all 128 mel bins
+    assert policy.encoders[1](images["audio"]).shape == (2, 1, 32)
+    proprio, actions = torch.randn(2, PROPRIO_DIM), torch.randn(2, HORIZON, ACTION_DIM)
+    loss = policy.compute_loss(images, proprio, actions)
+    loss.backward()
+    assert torch.isfinite(loss)
+    # the checkpoint carries the backbone configs: rebuilt with the same weights, no download
+    save_checkpoint(tmp_path / "p.ckpt", policy, Normalizer(torch.zeros(PROPRIO_DIM), torch.ones(PROPRIO_DIM)),
+                    Normalizer(torch.zeros(ACTION_DIM), torch.ones(ACTION_DIM)), 0, 0.9)  # fmt: skip
+    loaded = load_checkpoint(tmp_path / "p.ckpt", policy_class=make_dit_policy)[0]
+    assert loaded.config["vision_encoder"] == "dinov3" and loaded.config["time_sampling"] == "logit_normal"
+    policy.eval()
+    torch.manual_seed(0)
+    expected = policy.sample(images, proprio, n_steps=2)
+    torch.manual_seed(0)
+    torch.testing.assert_close(loaded.sample(images, proprio, n_steps=2), expected)
+
+
+def test_flow_time_sampling():
+    from robot_imitation_glue.baseline.dit_policy import sample_flow_time
+
+    uniform, logit_normal = sample_flow_time(20000, "uniform", "cpu"), sample_flow_time(20000, "logit_normal", "cpu")
+    assert 0 < uniform.min() and uniform.max() < 1 and 0 < logit_normal.min() and logit_normal.max() < 1
+    # logit-normal concentrates on the middle times
+    assert ((logit_normal - 0.5).abs() < 0.25).float().mean() > ((uniform - 0.5).abs() < 0.25).float().mean() + 0.1
+    with pytest.raises(ValueError):
+        sample_flow_time(2, "beta", "cpu")
+
+
+def test_ema_follows_the_weights_with_a_warmup():
+    from robot_imitation_glue.baseline.train_dit import EMA
+
+    model = torch.nn.Linear(2, 1)
+    ema = EMA(model, max_decay=0.9)
+    with torch.no_grad():
+        model.weight.fill_(1.0)
+    ema.update(model)  # step 1: decay 1 - 2^-0.75 = 0.405
+    assert not ema.model.weight.requires_grad
+    first = ema.model.weight.clone()
+    assert torch.all(first != 1.0)
+    for _ in range(200):
+        ema.update(model)
+    torch.testing.assert_close(ema.model.weight, torch.ones_like(first), atol=1e-6, rtol=0)  # converged to the weights
+
+
+def test_agent_passes_the_spectrogram_raw_to_ast(tmp_path):
+    policy = _modern_policy()
+    save_checkpoint(tmp_path / "p.ckpt", policy, Normalizer(torch.zeros(PROPRIO_DIM), torch.ones(PROPRIO_DIM)),
+                    Normalizer(torch.zeros(ACTION_DIM), torch.ones(ACTION_DIM)), 0, 0.9)  # fmt: skip
+    agent = DiTAgent(tmp_path / "p.ckpt", camera_key_mapping={"wrist": "wrist", "audio": "audio"}, state_key="state")
+    assert agent._preprocess("audio", np.random.rand(60, 128, 3).astype(np.float32)).shape == (1, 3, 60, 128)
+    assert agent._preprocess("wrist", np.zeros((180, 320, 3), np.uint8)).shape == (1, 3, 162, 288)
+    observation = {"wrist": np.zeros((180, 320, 3), np.uint8), "audio": np.random.rand(60, 128, 3).astype(np.float32),
+                   "state": np.zeros(PROPRIO_DIM, np.float32)}  # fmt: skip
+    assert agent.get_action(observation).shape == (ACTION_DIM,)

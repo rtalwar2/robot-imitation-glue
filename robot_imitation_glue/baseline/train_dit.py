@@ -25,6 +25,11 @@ arguments default to that architecture's values (pooled: hidden 256, 4 layers, 4
 DiT-Block Policy's hidden 512, 6 layers, 8 heads, feed-forward 2048, dropout 0.1, lr 3e-4, warmup 2000).
 `--image-size 0` keeps every image at its own resolution and aspect ratio (only the random crop of `--crop-ratio`);
 the default (128) resizes every image to that square, as the BC baseline.
+Modern options (all off by default): `--vision-encoder dinov3` (tokens: a DINOv3 ViT-S/16 per camera, gated weights:
+accept the DINOv3 License on Hugging Face) and `--audio-encoder ast` (tokens: the AudioSet AST on the raw
+spectrogram, normalized with the dataset's audio_stats.json), both fine-tuned at `--encoder-lr-scale` x the learning
+rate; `--ema` (the saved policy is an exponential moving average of the weights), `--time-sampling logit_normal`,
+`--bf16`.
 `--steps` trains for that many optimizer steps instead of `--epochs`, with a checkpoint every `--save-every-steps`
 (policy_step<N>.ckpt) and the last one as policy.ckpt.
 """
@@ -32,6 +37,8 @@ the default (128) resizes every image to that square, as the BC baseline.
 from __future__ import annotations
 
 import argparse
+import copy
+import json
 import math
 from pathlib import Path
 
@@ -39,8 +46,15 @@ import torch
 from torch.utils.data import DataLoader
 from tqdm import tqdm
 
-from robot_imitation_glue.baseline.dit_policy import make_dit_policy
-from robot_imitation_glue.baseline.policy import PROPRIO_CONSTANT_STD, Normalizer, save_checkpoint
+from robot_imitation_glue.baseline.dit_policy import TIME_SAMPLINGS, ASTEncoder, DinoV3Encoder, make_dit_policy
+from robot_imitation_glue.baseline.policy import (
+    PROPRIO_CONSTANT_STD,
+    Normalizer,
+    crop_image,
+    resize_image,
+    save_checkpoint,
+    to_chw_float_image,
+)
 from robot_imitation_glue.baseline.train import BCDataset, LeRobotDataset, set_seed
 
 
@@ -63,13 +77,27 @@ class DiTDataset(BCDataset):
         crop_ratio=1.0,
         relative_actions: bool = False,
         reference_key: str | None = None,
+        raw_keys: tuple[str, ...] = (),
     ):
         super().__init__(lerobot_dataset, image_keys, state_key, action_key, image_size, crop_ratio)
+        # images passed as they are, without crop or resize (spectrograms for an audio encoder: AST needs all mel bins)
+        self.raw_keys = set(raw_keys)
         self.prediction_horizon = prediction_horizon
         self.relative_actions = relative_actions
         self.reference_key = reference_key
         if reference_key is not None and reference_key not in self.dataset.features:
             raise ValueError(f"reference key '{reference_key}' not found in the dataset")
+
+    def preprocess_images(self, sample: dict) -> dict[str, torch.Tensor]:
+        """as BCDataset (random crop, resize), except `raw_keys`, which are only converted to CHW float."""
+        images = {}
+        for key in self.image_keys:
+            image = to_chw_float_image(sample[key])
+            if key not in self.raw_keys:
+                image = crop_image(image, self.crop_ratio, random_crop=True)
+                image = resize_image(image.unsqueeze(0), self.image_size).squeeze(0)
+            images[key] = image
+        return images
 
     def __getitem__(self, idx: int):
         sample = self.dataset[idx]
@@ -111,6 +139,7 @@ def make_dataset(args) -> DiTDataset:
         args.crop_ratio,
         args.relative_actions,
         args.reference_key,
+        raw_keys=tuple(args.audio_keys) if args.audio_encoder == "ast" else (),
     )
 
 
@@ -129,6 +158,26 @@ def compute_normalization_stats(dataloader: DataLoader) -> tuple[Normalizer, Nor
     return proprio_normalizer, Normalizer(actions.mean(dim=0), actions.std(dim=0))
 
 
+class EMA:
+    """Exponential moving average of a model's weights, the weights that are evaluated (Diffusion Policy, DiT).
+
+    The decay warms up as in diffusers' EMAModel (inv_gamma 1, power 3/4): decay = 1 - (1 + step)^-0.75, capped at
+    `max_decay`, so the average does not drag the random initial weights along for long. Buffers are copied."""
+
+    def __init__(self, model: torch.nn.Module, max_decay: float = 0.9999, power: float = 0.75):
+        self.model = copy.deepcopy(model).eval().requires_grad_(False)
+        self.max_decay, self.power, self.step = max_decay, power, 0
+
+    @torch.no_grad()
+    def update(self, model: torch.nn.Module) -> None:
+        self.step += 1
+        decay = min(self.max_decay, max(0.0, 1.0 - (1.0 + self.step) ** -self.power))
+        for averaged, current in zip(self.model.parameters(), model.parameters()):
+            averaged.lerp_(current.detach(), 1.0 - decay)
+        for averaged, current in zip(self.model.buffers(), model.buffers()):
+            averaged.copy_(current)
+
+
 def make_lr_scheduler(optimizer, warmup_steps: int, total_steps: int, min_lr_ratio: float = 0.01):
     """Linear warmup followed by a cosine decay to `min_lr_ratio` of the base learning rate."""
 
@@ -142,7 +191,7 @@ def make_lr_scheduler(optimizer, warmup_steps: int, total_steps: int, min_lr_rat
     return torch.optim.lr_scheduler.LambdaLR(optimizer, lr_lambda)
 
 
-def train(args) -> None:
+def train(args) -> None:  # noqa: C901
     set_seed(args.seed)
 
     output_dir = Path(args.output_dir)
@@ -166,8 +215,18 @@ def train(args) -> None:
     proprio_normalizer, action_normalizer = proprio_normalizer.to(device), action_normalizer.to(device)
 
     sizes = dict(hidden_dim=args.hidden_dim, n_layers=args.n_layers, n_heads=args.n_heads)
+    sizes["time_sampling"] = args.time_sampling
     if args.architecture == "tokens":
-        sizes.update(ff_dim=args.ff_dim, dropout=args.dropout)
+        sizes.update(ff_dim=args.ff_dim, dropout=args.dropout, vision_encoder=args.vision_encoder)
+        sizes.update(audio_encoder=args.audio_encoder, audio_keys=args.audio_keys)
+        if args.audio_encoder == "ast":
+            # the spectrogram's time dimension (AST position embeddings) and the dataset's audio statistics
+            stats = json.loads((Path(args.dataset_root) / "audio_stats.json").read_text())
+            audio_key = next(key for key in args.image_keys if key in args.audio_keys)
+            sizes.update(audio_time_dim=int(dataset[0][0][audio_key].shape[-2]), audio_norm_mean=stats["audio_norm_mean"],
+                         audio_norm_std=stats["audio_norm_std"])  # fmt: skip
+    elif args.vision_encoder != "resnet" or args.audio_encoder != "resnet":
+        raise ValueError("--vision-encoder / --audio-encoder need --architecture tokens")
     policy = make_dit_policy(
         architecture=args.architecture,
         camera_keys=args.image_keys,
@@ -182,18 +241,30 @@ def train(args) -> None:
     total_steps = args.steps or args.epochs * len(dataloader)
     epochs = math.ceil(total_steps / len(dataloader))
     print(f"{total_steps} steps = {total_steps / len(dataloader):.1f} epochs of {len(dataloader)} batches")
-    optimizer = torch.optim.AdamW(policy.parameters(), lr=args.learning_rate, weight_decay=args.weight_decay)
+    # pretrained transformer encoders (DINOv3, AST) are fine-tuned at --encoder-lr-scale x the learning rate
+    slow = {id(p) for e in policy.encoders if isinstance(e, (DinoV3Encoder, ASTEncoder)) for p in e.parameters()}
+    groups = [
+        {"params": [p for p in policy.parameters() if id(p) not in slow], "lr": args.learning_rate},
+        {
+            "params": [p for p in policy.parameters() if id(p) in slow],
+            "lr": args.learning_rate * args.encoder_lr_scale,
+        },
+    ]
+    optimizer = torch.optim.AdamW([g for g in groups if g["params"]], weight_decay=args.weight_decay)
     scheduler = make_lr_scheduler(optimizer, args.warmup_steps, total_steps)
+    ema = EMA(policy, args.ema_max_decay) if args.ema else None
+    autocast = torch.autocast(device_type=device.type, dtype=torch.bfloat16, enabled=args.bf16)
 
     def save(path):
         save_checkpoint(
             path,
-            policy,
+            ema.model if ema is not None else policy,  # with --ema the averaged weights are the policy
             proprio_normalizer,
             action_normalizer,
             args.image_size,
             args.crop_ratio,
-            extra={"relative_actions": args.relative_actions, "reference_key": args.reference_key, "step": step},
+            extra={"relative_actions": args.relative_actions, "reference_key": args.reference_key, "step": step,
+                   "ema": ema is not None},  # fmt: skip
         )
         print(f"Saved checkpoint to {path}")
 
@@ -209,12 +280,15 @@ def train(args) -> None:
             action = action_normalizer.normalize(action.to(device, non_blocking=True))
             mask = mask.to(device, non_blocking=True)
 
-            loss = policy.compute_loss(images, proprio, action, mask)
+            with autocast:
+                loss = policy.compute_loss(images, proprio, action, mask)
             optimizer.zero_grad(set_to_none=True)
             loss.backward()
             torch.nn.utils.clip_grad_norm_(policy.parameters(), args.grad_clip)
             optimizer.step()
             scheduler.step()
+            if ema is not None:
+                ema.update(policy)
 
             loss_sum += loss.item()
             n_batches += 1
@@ -272,6 +346,16 @@ def parse_args():
     parser.add_argument("--hidden-dim", type=int, default=None, help="default: pooled 256, tokens 512")
     parser.add_argument("--n-layers", type=int, default=None, help="default: pooled 4, tokens 6")
     parser.add_argument("--n-heads", type=int, default=None, help="default: pooled 4, tokens 8")
+    parser.add_argument("--vision-encoder", choices=["resnet", "dinov3"], default="resnet", help="tokens: cameras")
+    parser.add_argument("--audio-encoder", choices=["resnet", "ast"], default="resnet", help="tokens: --audio-keys")
+    parser.add_argument(
+        "--audio-keys", nargs="*", default=["observation.audio.spectogram_values"], help="image keys that are audio"
+    )
+    parser.add_argument("--encoder-lr-scale", type=float, default=0.1, help="lr factor of DINOv3 / AST")
+    parser.add_argument("--time-sampling", choices=list(TIME_SAMPLINGS), default="uniform", help="flow time t")
+    parser.add_argument("--ema", action="store_true", help="evaluate (save) an EMA of the weights")
+    parser.add_argument("--ema-max-decay", type=float, default=0.9999)
+    parser.add_argument("--bf16", action="store_true", help="bf16 autocast for the forward pass (CUDA)")
     parser.add_argument("--ff-dim", type=int, default=2048, help="tokens: transformer feed-forward width")
     parser.add_argument("--dropout", type=float, default=0.1, help="tokens: transformer dropout")
 
