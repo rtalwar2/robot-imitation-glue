@@ -86,3 +86,21 @@ def test_mask_points_on_plane_hits_the_plane():
 def test_classify_black_plug_by_measured_size(major_mm, minor_mm, expected):
     geometry = {"major_extent": major_mm / 1000, "minor_extent": minor_mm / 1000}
     assert gp.classify_black_plug(geometry) == expected
+
+
+def geometries(*sizes_mm):
+    return [{"major_extent": a / 1000, "minor_extent": b / 1000} for a, b in sizes_mm]
+
+
+def test_three_black_plugs_typed_by_area_rank():
+    # 2026-11-06 18:07 (new light): the big round plug measured elongated and was typed big oval on its own
+    measured = geometries((33.8, 31.1), (26.9, 21.4), (30.0, 26.8), (19.3, 12.2))  # + a fragment in the foam
+    assert gp.classify_black_plug(measured[2]) == "big_oval_black"
+    assert gp.classify_black_plugs(measured) == ["big_oval_black", "small_oval_black", "big_round_black", None]
+
+
+def test_black_plugs_typed_by_absolute_size_unless_exactly_three_are_clearly_apart():
+    two = geometries((30.0, 29.5), (34.3, 30.9))  # one plug in the hole: no ranking
+    assert gp.classify_black_plugs(two) == ["big_round_black", "big_oval_black"]
+    too_close = geometries((26.2, 20.6), (30.0, 29.5), (30.4, 29.8))  # two similar plugs: ranking not trusted
+    assert gp.classify_black_plugs(too_close) == [gp.classify_black_plug(g) for g in too_close]

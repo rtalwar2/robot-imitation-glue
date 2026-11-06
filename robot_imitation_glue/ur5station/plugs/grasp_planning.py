@@ -23,6 +23,15 @@ BIG_OVAL_MIN_MAJOR_M = 0.033
 BIG_OVAL_MIN_RATIO = 1.07
 PLAUSIBLE_MAJOR_M = (0.020, 0.042)  # outside: merged or fragmented blob, not one plug
 PLAUSIBLE_MAX_RATIO = 1.5
+# With the light added on 2026-11-06 the absolute sizes above no longer separate the types: the lit rubber rim is
+# partly lost from the masks, and the big round plug measured 28.7-33.0 / 26.8-30.4 mm (ratio up to 1.11), so it was
+# typed big or small oval. The plate always holds one plug of each black type, and their areas rank reliably in every
+# capture (major x minor, mm^2: small oval ~600, big round 800-930, big oval 1050-1180). So when exactly three
+# plausible black plugs are seen, they are typed by area rank; otherwise (a plug missing, an extra one) by the
+# absolute sizes. RANK_MIN_AREA_RATIO: the neighbouring areas must differ at least this much, or the ranking is not
+# trusted either (smallest margin seen: 1.12).
+RANK_TYPES = ("small_oval_black", "big_round_black", "big_oval_black")
+RANK_MIN_AREA_RATIO = 1.06
 
 
 def mask_points_in_base(mask, depth, intrinsics, camera_pose_in_base, min_depth=0.1, max_depth=1.0):
@@ -70,6 +79,22 @@ def classify_black_plug(geometry):
     if major >= BIG_OVAL_MIN_MAJOR_M or ratio >= BIG_OVAL_MIN_RATIO:
         return "big_oval_black"
     return "big_round_black"
+
+
+def classify_black_plugs(geometries):
+    """Type names for all black plugs seen on the plate (None = does not look like one plug): by area rank when
+    exactly three plausible plugs are seen and their areas are clearly apart, else by classify_black_plug."""
+    types = [classify_black_plug(g) for g in geometries]
+    plausible = [i for i, t in enumerate(types) if t is not None]
+    if len(plausible) != len(RANK_TYPES):
+        return types
+    areas = {i: geometries[i]["major_extent"] * geometries[i]["minor_extent"] for i in plausible}
+    ranked = sorted(plausible, key=areas.get)
+    if any(areas[b] < RANK_MIN_AREA_RATIO * areas[a] for a, b in zip(ranked, ranked[1:])):
+        return types
+    for i, name in zip(ranked, RANK_TYPES):
+        types[i] = name
+    return types
 
 
 def plug_geometry(points):

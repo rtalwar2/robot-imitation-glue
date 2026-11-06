@@ -99,13 +99,18 @@ def plan(image_bgr, depth, intrinsics, camera_pose, current_rotation, plug_type,
         except ValueError as error:
             print(f"[plan] plug {plug['number']}: {error}, skipped")
             continue
-        if plug["type_id"] != 0:
-            # black plugs: the type from the measured size (the segmentation's names are relative to the plate)
-            plug["type"] = grasp_planning.classify_black_plug(plug["geometry"]) or "unknown_black"
-            if plug["type"] == "unknown_black":
-                g = plug["geometry"]
-                print(f"[plan] plug {plug['number']}: {g['major_extent'] * 1000:.0f} x {g['minor_extent'] * 1000:.0f} mm "
-                      "is not one plug (merged / partly seen?), not considered")  # fmt: skip
+    # black plugs: the type from the measured sizes of all of them together (grasp_planning.classify_black_plugs; the
+    # segmentation's own names are relative to the plate)
+    black = [p for p in plugs if p["type_id"] != 0 and "geometry" in p]
+    for plug, name in zip(black, grasp_planning.classify_black_plugs([p["geometry"] for p in black])):
+        g = plug["geometry"]
+        plug["type"] = name or "unknown_black"
+        if name is None:
+            print(f"[plan] plug {plug['number']}: {g['major_extent'] * 1000:.0f} x {g['minor_extent'] * 1000:.0f} mm "
+                  "is not one plug (merged / partly seen?), not considered")  # fmt: skip
+        else:
+            print(f"[plan] plug {plug['number']}: {g['major_extent'] * 1000:.1f} x {g['minor_extent'] * 1000:.1f} mm "
+                  f"-> {name}")  # fmt: skip
     usable = [p for p in plugs if "geometry" in p]
     candidates = [p for p in usable if (p["number"] == number if number is not None else p["type"] == plug_type)]
     if not candidates:
