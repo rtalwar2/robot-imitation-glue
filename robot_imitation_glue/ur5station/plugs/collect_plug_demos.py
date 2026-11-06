@@ -400,8 +400,10 @@ CONTROLS = {
 
 
 def teleop_kind(device):
-    """ "vr" for the Quest (raw state vector), "phone" for the airo-teleop phone (raw inputs dict)."""
-    return "vr" if hasattr(device, "get_raw_state") else "phone"
+    """The device type: "phone" (the airo-teleop phone keeps its buttons in a `last_raw_inputs` dict) or "vr" (the
+    Quest's buttons are in its raw state vector). Every airo-teleop device has get_raw_state(); the phone's is its
+    7-dim pose, without buttons."""
+    return "phone" if hasattr(device, "last_raw_inputs") else "vr"
 
 
 def record_buttons(device):

@@ -387,6 +387,9 @@ class FakePhoneDevice:
     def last_raw_inputs(self):
         return {name: True for name in self.presses[min(self.i, len(self.presses) - 1)]}
 
+    def get_raw_state(self):  # as the real phone device: its pose + move, not the Quest's button vector
+        return np.zeros(7)
+
 
 def make_phone(presses, actions):
     robot = FakeRobot()
