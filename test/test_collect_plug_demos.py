@@ -356,7 +356,11 @@ def test_scene_rgb_and_depth_recorded_at_the_dataset_size():
             return depth
 
     robot = FakeRobot()
-    obs = demos.PlugStation(robot, FakeGripper(), FakeCamera(), scene_camera=FakeRGBDSubscriber()).get_observations()
+    rgb_only = demos.PlugStation(robot, FakeGripper(), FakeCamera(), scene_camera=FakeRGBDSubscriber())
+    assert "scene_image" in rgb_only.get_observations() and "scene_depth" not in rgb_only.get_observations()
+    obs = demos.PlugStation(
+        robot, FakeGripper(), FakeCamera(), scene_camera=FakeRGBDSubscriber(), scene_depth=True
+    ).get_observations()
     width, height = demos.SCENE_IMAGE_SIZE
     assert obs["scene_image"].shape == (height, width, 3) and obs["scene_image"].dtype == np.uint8
     assert obs["scene_depth"].shape == (height, width) and obs["scene_depth"].dtype == np.float32

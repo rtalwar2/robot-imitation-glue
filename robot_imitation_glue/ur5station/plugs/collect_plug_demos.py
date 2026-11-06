@@ -26,10 +26,12 @@ Each cycle:
 Recorded per step (FREQUENCY Hz), as a LeRobot dataset (appended to if DATASET_DIR exists):
   wrist_image  wrist RealSense RGB, resized to WRIST_IMAGE_SIZE (aspect kept)
   scene_image  the instrumentation RealSense (SCENE_CAMERA_SERIAL) RGB, resized to SCENE_IMAGE_SIZE
-  scene_depth  its depth map aligned to scene_image, (height, width) float32 metres, 0 = no depth (stored as
-               lerobot's 12-bit depth video, ~0.5 mm resolution at 1 m; lerobot decodes it in millimetres)
-               The scene camera runs in its own process (hardware/ipc_camera.py RGBDCameraPublisher); each step takes
-               its latest frame (--no-scene-camera to collect without it)
+  scene_depth  only with --scene-depth: its depth map aligned to scene_image, (height, width) float32 metres,
+               0 = no depth (stored as lerobot's 12-bit depth video; lerobot decodes it in millimetres). Off by
+               default: under the sheet the camera is ~17 cm from shiny aluminium, closer than the D435's minimum
+               range, and only ~6% of the pixels had a depth (2026-11-06).
+               The scene camera runs in its own process (hardware/ipc_camera.py); each step takes its latest frame
+               (--no-scene-camera to collect without it)
   state        [x, y, z, euler xyz, gripper width] (as UR5eStation)
   robot_pose, gripper_state, joints
   wrench       the UR's internal TCP force/torque (N, Nm), raw; wrench_bias the reading captured at the home pose
@@ -52,6 +54,7 @@ target is not executed and not recorded.
 """
 
 import argparse
+import functools
 import json
 import time
 from datetime import date
@@ -71,6 +74,7 @@ FREQUENCY = 10  # Hz, control and recording
 WRIST_IMAGE_SIZE = (320, 180)  # (width, height): the 1280x720 wrist frame, aspect kept
 # the instrumentation RealSense (the wrist one is register_holes.WRIST_CAMERA_SERIAL)
 RECORD_SCENE_CAMERA = True
+RECORD_SCENE_DEPTH = False
 SCENE_CAMERA_SERIAL = "231122072220"
 SCENE_CAMERA_FPS = 30
 SCENE_IMAGE_SIZE = (320, 180)  # (width, height): the 1280x720 frame, aspect kept; also the depth map's size
@@ -102,15 +106,16 @@ FT_BIAS_SETTLE_S = 0.5  # gripper targets closer than this to the last command a
 ENTER_KEYS = register_holes.ENTER_KEYS
 
 
-def create_scene_camera():
-    """The instrumentation RealSense with aligned depth (exposure: register_holes.configure_exposure); runs in the ipc publisher's process (a
-    module-level function so it can be handed to that process)."""
+def create_scene_camera(depth=False):
+    """The instrumentation RealSense, with aligned depth if `depth` (exposure: register_holes.configure_exposure);
+    runs in the ipc publisher's process (a module-level function, bound with functools.partial, so it can be
+    handed to that process)."""
     from airo_camera_toolkit.cameras.realsense.realsense import Realsense
 
     camera = Realsense(
         resolution=Realsense.RESOLUTION_720,
         fps=SCENE_CAMERA_FPS,
-        enable_depth=True,
+        enable_depth=depth,
         enable_pointcloud=False,
         serial_number=SCENE_CAMERA_SERIAL,
     )
@@ -118,23 +123,32 @@ def create_scene_camera():
     return camera
 
 
-def start_scene_camera():
-    """(publisher process, subscriber) of the scene camera; the subscriber waits for the first frame."""
-    from robot_imitation_glue.hardware.ipc_camera import RGBDCameraPublisher, RGBDCameraSubscriber
+def start_scene_camera(depth=False):
+    """(publisher process, subscriber) of the scene camera, RGB-D if `depth` else RGB only; the subscriber waits
+    for the first frame."""
+    from robot_imitation_glue.hardware import ipc_camera
 
-    publisher = RGBDCameraPublisher(create_scene_camera, SCENE_RGB_TOPIC, SCENE_RESOLUTION_TOPIC, 100)
+    publisher_class, subscriber_class = (
+        (ipc_camera.RGBDCameraPublisher, ipc_camera.RGBDCameraSubscriber)
+        if depth
+        else (ipc_camera.RGBCameraPublisher, ipc_camera.RGBCameraSubscriber)
+    )
+    create = functools.partial(create_scene_camera, depth)
+    publisher = publisher_class(create, SCENE_RGB_TOPIC, SCENE_RESOLUTION_TOPIC, 100)
     publisher.start()
-    subscriber = RGBDCameraSubscriber(SCENE_RESOLUTION_TOPIC, SCENE_RGB_TOPIC)
-    while getattr(subscriber, "_depth", None) is None:
+    subscriber = subscriber_class(SCENE_RESOLUTION_TOPIC, SCENE_RGB_TOPIC)
+    while getattr(subscriber, "_depth" if depth else "_rgb", None) is None:
         subscriber.grab_images()
         time.sleep(0.05)
     return publisher, subscriber
 
 
-def scene_observation(scene_camera):
-    """scene_image (RGB) and scene_depth (metres) at SCENE_IMAGE_SIZE from an RGB-D camera / ipc subscriber."""
+def scene_observation(scene_camera, depth=False):
+    """scene_image (RGB), and scene_depth (metres) if `depth`, at SCENE_IMAGE_SIZE from a camera / ipc subscriber."""
     scene_camera.grab_images()
     rgb = cv2.resize(scene_camera.retrieve_rgb_image_as_int(), SCENE_IMAGE_SIZE, interpolation=cv2.INTER_AREA)
+    if not depth:
+        return {"scene_image": rgb}
     # nearest: averaging would blend foreground and background depths, and invalid (0) pixels into valid ones
     depth = cv2.resize(
         np.asarray(scene_camera.retrieve_depth_map(), np.float32), SCENE_IMAGE_SIZE, interpolation=cv2.INTER_NEAREST
@@ -147,11 +161,12 @@ class PlugStation(UR5eStation):
     holds. Deliberately skips UR5eStation.__init__: no move to HOME_JOINTS, no ipc cameras, no second gripper
     connection. Observations: the wrist camera, the scene camera if given, the SensorCommDDS streams if given."""
 
-    def __init__(self, robot, gripper, camera, spectrogram=None, tof=None, scene_camera=None):
+    def __init__(self, robot, gripper, camera, spectrogram=None, tof=None, scene_camera=None, scene_depth=False):
         self.robot = robot
         self.gripper = gripper
         self.camera = camera
-        self.scene_camera = scene_camera  # an RGB-D camera (RGBDCameraSubscriber), None = not recorded
+        self.scene_camera = scene_camera  # ipc subscriber, None = not recorded
+        self.scene_depth = scene_depth  # also record its depth map (needs an RGB-D subscriber)
         # SensorCommDDS readers (hardware/sensor_comm_dds.py), None = not recorded
         self.spectrogram = spectrogram
         self.tof = tof
@@ -187,7 +202,7 @@ class PlugStation(UR5eStation):
         robot_pose = self.get_robot_pose_euler().astype(np.float32)
         gripper_state = self.get_gripper_opening().astype(np.float32)
         wrench = np.asarray(self.robot.rtde_receive.getActualTCPForce(), dtype=np.float32)
-        scene = scene_observation(self.scene_camera) if self.scene_camera is not None else {}
+        scene = scene_observation(self.scene_camera, self.scene_depth) if self.scene_camera is not None else {}
         return {
             "wrist_image": wrist,
             **scene,
@@ -450,6 +465,7 @@ def main():  # noqa: C901
     parser.add_argument("--spectrogram", action=argparse.BooleanOptionalAction, default=RECORD_SPECTROGRAM)
     parser.add_argument("--tof", action=argparse.BooleanOptionalAction, default=RECORD_TOF)
     parser.add_argument("--scene-camera", action=argparse.BooleanOptionalAction, default=RECORD_SCENE_CAMERA)
+    parser.add_argument("--scene-depth", action=argparse.BooleanOptionalAction, default=RECORD_SCENE_DEPTH)
     parser.add_argument(
         "--confirm-each-phase", action="store_true", default=CONFIRM_EACH_PHASE,
         help="ask before every phase (pick, lubricant, tag search, hover) instead of once per cycle",
@@ -471,10 +487,13 @@ def main():  # noqa: C901
     camera = register_holes.WristCamera(depth=True)
     scene_publisher = scene_camera = None
     if args.scene_camera:
-        scene_publisher, scene_camera = start_scene_camera()
+        scene_publisher, scene_camera = start_scene_camera(args.scene_depth)
     gripper = gripper_module.make_gripper()
     spectrogram, tof = start_sensors(args.spectrogram, args.tof)
-    env = PlugStation(ur_left, gripper, camera, spectrogram=spectrogram, tof=tof, scene_camera=scene_camera)
+    env = PlugStation(
+        ur_left, gripper, camera, spectrogram=spectrogram, tof=tof, scene_camera=scene_camera,
+        scene_depth=args.scene_camera and args.scene_depth,
+    )  # fmt: skip
     agent = make_vr_agent(
         env, hand=VR_HAND, operator_forward_axis=OPERATOR_FORWARD_AXIS, translation_scale=TRANSLATION_SCALE,
         rotation_scale=ROTATION_SCALE, precision_scale=PRECISION_SCALE, ip_address=HEADSET_IP,
