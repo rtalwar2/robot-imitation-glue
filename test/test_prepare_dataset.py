@@ -7,8 +7,9 @@ import pytest
 
 pytest.importorskip("lerobot.datasets.lerobot_dataset")
 
-import robot_imitation_glue.lerobot_dataset.prepare_dataset as prepare  # noqa: E402
 from lerobot.datasets.lerobot_dataset import LeRobotDataset  # noqa: E402
+
+import robot_imitation_glue.lerobot_dataset.prepare_dataset as prepare  # noqa: E402
 from robot_imitation_glue.collect_data import target_observation  # noqa: E402
 from robot_imitation_glue.dataset_recorder import LeRobotDatasetRecorder  # noqa: E402
 from robot_imitation_glue.preprocessing import (  # noqa: E402
@@ -171,3 +172,44 @@ def test_state_extras_are_appended_to_the_state(tmp_path):
     np.testing.assert_allclose(state[len(START_STATE) :], HOLE_IN_TCP, atol=1e-6)
     with pytest.raises(ValueError, match="state-extras"):
         prepare.prepare_dataset(tmp_path / "raw", tmp_path / "bad", action="abs_eef", state_extras=["nope"])
+
+
+def test_audio_is_kept_with_its_stats_and_wrench_goes_into_the_state(tmp_path, monkeypatch):
+    spectrogram = np.tile(np.array([0, 51, 102, 153, 204, 255], dtype=np.uint8)[:, None, None], (1, 4, 3))
+    wrench = np.array([1.0, -2.0, 30.0, 0.1, -0.2, 0.3], dtype=np.float32)
+    original = _observation
+    monkeypatch.setattr(
+        __import__(__name__), "_observation", lambda joints: {**original(joints), "spectogram_values": spectrogram,
+                                                              "wrench_corrected": wrench}  # fmt: skip
+    )
+    _record(tmp_path / "raw", n_episodes=1)
+    prepare.prepare_dataset(tmp_path / "raw", tmp_path / "new", action="umi", umi_drop_n_last_frames=1,
+                            state_extras=["hole_in_tcp", "wrench_corrected"], audio="spectogram_values")  # fmt: skip
+    _, dataset = _actions(tmp_path / "new")
+    frame = dataset[0]
+    assert prepare.AUDIO_KEY in dataset.features and "spectogram_values" not in dataset.features
+    np.testing.assert_allclose(frame[prepare.AUDIO_KEY].numpy()[0, :, 0], spectrogram[:, 0, 0] / 255, atol=1e-6)
+    np.testing.assert_allclose(frame["observation.state"].numpy()[-6:], wrench, atol=1e-6)
+    stats = json.loads((tmp_path / "new" / prepare.AUDIO_STATS_FILE).read_text())
+    values = spectrogram / 255
+    np.testing.assert_allclose([stats["audio_norm_mean"], stats["audio_norm_std"]], [values.mean(), values.std()],
+                               rtol=1e-5)  # fmt: skip
+    with pytest.raises(ValueError, match="--audio"):
+        prepare.prepare_dataset(tmp_path / "raw", tmp_path / "bad", action="abs_eef", audio="nope")
+
+
+def test_wrap_roll_keeps_the_rotation_and_drop_episodes(tmp_path):
+    from scipy.spatial.transform import Rotation
+
+    state = np.array([[0, 0, 0, -3.1, 0.1, 0.2, 0.0], [0, 0, 0, 3.1, 0.1, 0.2, 0.0]], dtype=np.float32)
+    wrapped = prepare.wrap_roll(state)
+    assert np.all((wrapped[:, 3] >= 0) & (wrapped[:, 3] < 2 * np.pi)) and np.ptp(wrapped[:, 3]) < 0.1
+    np.testing.assert_allclose(Rotation.from_euler("xyz", wrapped[:, 3:6]).as_matrix(),
+                               Rotation.from_euler("xyz", state[:, 3:6]).as_matrix(), atol=1e-6)  # fmt: skip
+
+    _record(tmp_path / "raw", n_episodes=3)
+    prepare.prepare_dataset(tmp_path / "raw", tmp_path / "new", action="umi", umi_drop_n_last_frames=1,
+                            wrap_roll_angle=True, drop_episodes=[1])  # fmt: skip
+    actions, dataset = _actions(tmp_path / "new")
+    assert dataset.meta.total_episodes == 2 and len(actions) == 6
+    np.testing.assert_allclose(dataset[0]["observation.state"].numpy(), prepare.wrap_roll(START_STATE), atol=1e-6)

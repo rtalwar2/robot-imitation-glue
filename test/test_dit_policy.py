@@ -171,3 +171,59 @@ def test_agent_caches_the_chunk_and_reset_clears_it(tmp_path):
 
 def test_agent_defaults_to_executing_half_of_the_horizon(tmp_path):
     assert make_agent(tmp_path).action_chunk_size == HORIZON // 2
+
+
+def _pose_state_and_relative_chunk():
+    """a state [xyz, euler, gripper] and a relative [xyz, rot6d, gripper] chunk: identity, then 1 cm along tool z."""
+    state = np.array([0.3, -0.2, 0.25, np.pi, 0.2, -0.4, 0.05], dtype=np.float32)
+    identity = [0, 0, 0, 1, 0, 0, 0, 1, 0, 0.04]
+    forward = [0, 0, 0.01, 1, 0, 0, 0, 1, 0, 0.0]
+    return state, torch.tensor([identity, forward] * (HORIZON // 2), dtype=torch.float32)
+
+
+def test_relative_dit_dataset_and_agent_round_trip(tmp_path, monkeypatch):
+    pytest.importorskip("lerobot.processor.se3_relative_action_processor")
+    from scipy.spatial.transform import Rotation
+
+    from robot_imitation_glue.baseline.train_dit import DiTDataset
+
+    state, relative = _pose_state_and_relative_chunk()
+    rotation = Rotation.from_euler("xyz", state[3:6]).as_matrix()
+    absolute = relative.clone().numpy()
+    absolute[:, :3] = state[:3] + (rotation @ relative[:, :3].numpy().T).T
+    absolute[:, 3:6], absolute[:, 6:9] = rotation[:, 0], rotation[:, 1]
+
+    class FakeLeRobotDataset:
+        features = {"img": None, "observation.state": None, "action": None}
+
+        def __getitem__(self, idx):
+            return {
+                "img": torch.rand(3, 16, 16),
+                "observation.state": torch.from_numpy(state),
+                "action": torch.from_numpy(absolute),
+                "action_is_pad": torch.zeros(HORIZON, dtype=torch.bool),
+            }
+
+    dataset = DiTDataset(FakeLeRobotDataset(), ["img"], "observation.state", "action", 8, HORIZON, 1.0, True)
+    _, _, actions, _ = dataset[0]
+    np.testing.assert_allclose(actions.numpy(), relative.numpy(), atol=1e-5)
+
+    policy = DiTPolicy(["img"], len(state), relative.shape[1], HORIZON, hidden_dim=32, n_layers=2, n_heads=2)
+    checkpoint_path = tmp_path / "policy.ckpt"
+    save_checkpoint(
+        checkpoint_path,
+        policy,
+        Normalizer(torch.zeros(len(state)), torch.ones(len(state))),
+        Normalizer(torch.zeros(relative.shape[1]), torch.ones(relative.shape[1])),
+        8,
+        extra={"relative_actions": True},
+    )
+    agent = DiTAgent(checkpoint_path, camera_key_mapping={"img": "img"}, state_key="state")
+    assert agent.relative_actions
+    monkeypatch.setattr(agent.policy, "sample", lambda *args, **kwargs: relative.unsqueeze(0))
+    observation = {"img": np.zeros((16, 16, 3), dtype=np.uint8), "state": state}
+    np.testing.assert_allclose(agent._predict_chunk(observation), absolute, atol=1e-5)
+
+
+def test_absolute_checkpoints_stay_absolute(tmp_path):
+    assert not make_agent(tmp_path).relative_actions

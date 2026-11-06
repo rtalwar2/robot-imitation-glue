@@ -16,7 +16,17 @@ collect_data records the absolute target of every step (`target_pose` [xyz, rot6
 `--cameras`: the images to keep, as `observation.images.<name>`; all other images are dropped
 `--state-extras`: recorded vectors appended to `observation.state`, after the state (e.g. `hole_in_tcp`, the target
     hole's position and normal in the TCP frame, recorded by ur5station/plugs/collect_plug_demos.py); the eef state
-    stays first, so the UMI relative actions are unaffected
+    stays first, so the UMI relative actions are unaffected (e.g. also `wrench_corrected`, the force-torque reading;
+    lerobot's diffusion policy only conditions on `observation.state`, so a force input has to go in here)
+`--audio`: a recorded spectrogram image (e.g. `spectogram_values`, recorded by collect_plug_demos), kept as
+    `observation.audio.spectogram_values`, the key the diffusion_audio policy's audio encoder reads. Its mean / std
+    over the prepared frames go to `audio_stats.json` in the new dataset: the policy's `audio_norm_mean/std`
+
+`--wrap-roll`: the eef state's roll (rx, extrinsic x) in [0, 2*pi) instead of (-pi, pi]. With the gripper pointing down
+    the roll sits at +-pi and flips sign from frame to frame, a discontinuous input for a policy; wrapped it stays
+    near pi. The rotation is unchanged (the UMI relative actions are unaffected), but the policy's input must be wrapped
+    the same way at inference (`wrap_roll`).
+`--drop-episodes`: episode indices of the recorded dataset to leave out.
 
 Frames whose target equals the previous one (e.g. the phone's "hold to move" released) are dropped, so a policy does
 not learn to stand still; --keep-idle keeps them. For the delta actions the first frame of an episode is relative to
@@ -29,6 +39,7 @@ example:
 """
 
 import argparse
+import json
 from pathlib import Path
 
 import numpy as np
@@ -58,6 +69,9 @@ ACTION = "umi"
 STATE = "eef"
 CAMERAS = ["wrist_image"]
 STATE_EXTRAS = []
+WRAP_ROLL = False
+DROP_EPISODES = []
+AUDIO = None
 KEEP_IDLE = False
 IK = None  # for abs_joints / delta_joints from EEF targets, see IK_SOLVERS
 # for --action umi: the values of the policy config
@@ -67,6 +81,8 @@ UMI_DROP_N_LAST_FRAMES = DROP_N_LAST_FRAMES
 
 # recorder features kept as they are, everything else is rebuilt or dropped
 PASSED_THROUGH = ("next.reward", "next.success", "seed")
+AUDIO_KEY = "observation.audio.spectogram_values"
+AUDIO_STATS_FILE = "audio_stats.json"
 ACTIONS = ["abs_eef", "umi", "delta_eef", "abs_joints", "delta_joints"]
 STATES = ["eef", "joints"]
 
@@ -87,6 +103,13 @@ IK_SOLVERS = {"ur5e_schunk": _ur5e_schunk_ik}
 def _pose(target_pose) -> np.ndarray:
     """4x4 pose of a recorded [xyz, rot6d] target."""
     return policy_action_to_abs_se3_converter(None, None, np.append(target_pose[:9], 0.0))[0]
+
+
+def wrap_roll(state) -> np.ndarray:
+    """An eef state [xyz, extrinsic xyz euler, ...] with the roll (index 3) in [0, 2*pi): the same rotation."""
+    state = np.asarray(state, dtype=np.float32).copy()
+    state[..., 3] = np.mod(state[..., 3], 2 * np.pi)
+    return state
 
 
 def _stack(frames: pd.DataFrame, key: str) -> np.ndarray:
@@ -163,6 +186,9 @@ def prepare_dataset(  # noqa: C901
     umi_n_obs_steps: int = UMI_N_OBS_STEPS,
     umi_drop_n_last_frames: int = UMI_DROP_N_LAST_FRAMES,
     state_extras: list[str] = STATE_EXTRAS,
+    audio: str | None = AUDIO,
+    wrap_roll_angle: bool = WRAP_ROLL,
+    drop_episodes: list[int] = DROP_EPISODES,
 ):
     if action == "umi" and state != "eef":
         raise ValueError(
@@ -171,11 +197,16 @@ def prepare_dataset(  # noqa: C901
     lookup = actions_lookup(root, action, keep_idle, IK_SOLVERS[ik] if ik else None)
     action_dim = len(next(a for a in lookup.values() if a is not None))
     renamed = {"state": "observation.state", **{camera: f"observation.images.{camera}" for camera in cameras}}
+    if audio:
+        renamed[audio] = AUDIO_KEY
+    audio_moments = np.zeros(3)  # count, sum, sum of squares of the kept spectrogram values
 
     def features_transform(features):
         images = [key for key, feature in features.items() if feature["dtype"] in ("video", "image")]
         if any(camera not in images for camera in cameras):
             raise ValueError(f"--cameras {cameras}: {root} has the images {images}")
+        if audio and audio not in images:
+            raise ValueError(f"--audio {audio}: {root} has the images {images}")
         kept = {key: features[key] for key in PASSED_THROUGH if key in features}
         kept.update({renamed[key]: feature for key, feature in features.items() if key in renamed})
         kept["action"] = {**features["action"], "shape": (action_dim,)}
@@ -200,6 +231,8 @@ def prepare_dataset(  # noqa: C901
             return None
         new_frame = {renamed[key]: value for key, value in frame.items() if key in renamed}
         new_frame.update({key: frame[key] for key in ("task", *PASSED_THROUGH) if key in frame})
+        if state == "eef" and wrap_roll_angle:
+            new_frame["observation.state"] = wrap_roll(new_frame["observation.state"])
         if state == "joints":
             new_frame["observation.state"] = concatenate_state(frame["joints"].numpy(), frame["gripper_state"].numpy())
         if state_extras:
@@ -207,6 +240,9 @@ def prepare_dataset(  # noqa: C901
             parts += [np.asarray(frame[key], dtype=np.float32).reshape(-1) for key in state_extras]
             new_frame["observation.state"] = np.concatenate(parts)
         new_frame["action"] = frame_action
+        if audio:
+            values = np.asarray(new_frame[AUDIO_KEY], dtype=np.float64)
+            audio_moments[:] += (values.size, values.sum(), np.square(values).sum())
         return new_frame
 
     transform_dataset(
@@ -215,12 +251,23 @@ def prepare_dataset(  # noqa: C901
         new_repo_id=Path(new_root).name,
         transform_fn=frame_transform,
         transform_features_fn=features_transform,
+        episodes_to_drop=list(drop_episodes) or None,
     )
+    if audio:
+        count, total, total_squared = audio_moments
+        mean = total / count
+        stats = {
+            "audio_norm_mean": mean,
+            "audio_norm_std": float(np.sqrt(max(total_squared / count - mean**2, 1e-12))),
+        }
+        (Path(new_root) / AUDIO_STATS_FILE).write_text(json.dumps(stats, indent=2))
+        print(f"spectrogram {audio} -> {AUDIO_KEY}: {stats}")
     if action == "umi":
         write_relative_action_stats(
             new_root, horizon=umi_horizon, n_obs_steps=umi_n_obs_steps, drop_n_last_frames=umi_drop_n_last_frames
         )
-    print(f"prepared dataset: {new_root} (action {action}, {action_dim} dims; state {state}; cameras {cameras})")
+    print(f"prepared dataset: {new_root} (action {action}, {action_dim} dims; state {state} + {state_extras}; "
+          f"cameras {cameras}; audio {audio})")  # fmt: skip
 
 
 def main():
@@ -232,6 +279,9 @@ def main():
     parser.add_argument("--cameras", nargs="+", default=CAMERAS, help="image keys of the recorded dataset to keep")
     parser.add_argument("--keep-idle", action="store_true", default=KEEP_IDLE, help="keep frames without motion")
     parser.add_argument("--state-extras", nargs="*", default=STATE_EXTRAS, help="vectors appended to the state")
+    parser.add_argument("--audio", default=AUDIO, help="recorded spectrogram image key, kept as " + AUDIO_KEY)
+    parser.add_argument("--wrap-roll", action="store_true", default=WRAP_ROLL, help="eef state roll in [0, 2pi)")
+    parser.add_argument("--drop-episodes", nargs="*", type=int, default=DROP_EPISODES, help="episodes to leave out")
     parser.add_argument("--ik", default=IK, choices=list(IK_SOLVERS), help="EEF target -> joints, for joint actions")
     parser.add_argument("--horizon", type=int, default=UMI_HORIZON, help="umi: policy.horizon")
     parser.add_argument("--n-obs-steps", type=int, default=UMI_N_OBS_STEPS, help="umi: policy.n_obs_steps")
@@ -250,6 +300,9 @@ def main():
         args.n_obs_steps,
         args.drop_n_last_frames,
         state_extras=args.state_extras,
+        audio=args.audio,
+        wrap_roll_angle=args.wrap_roll,
+        drop_episodes=args.drop_episodes,
     )
 
 

@@ -10,6 +10,13 @@ example:
       --dataset-root datasets/pick-cube \
       --image-keys observation.images.scene_image observation.images.wrist_image \
       --output-dir outputs/baseline-dit
+
+`--relative-actions`: UMI-style relative actions, as `policy.use_relative_actions` of the lerobot diffusion policy.
+The dataset keeps absolute EEF targets [xyz, rot6d, ...] (prepare_dataset --action umi) and a state that starts with
+[xyz, extrinsic xyz euler]; every action chunk is re-expressed in the frame of the observed pose before
+normalisation, and `DiTAgent` converts the predictions back to absolute targets with the pose they were predicted
+from. Any image key can be an input, e.g. the spectrogram `observation.audio.spectogram_values` (encoded like a
+camera image).
 """
 
 from __future__ import annotations
@@ -36,10 +43,19 @@ class DiTDataset(BCDataset):
     """
 
     def __init__(
-        self, lerobot_dataset, image_keys, state_key, action_key, image_size, prediction_horizon: int, crop_ratio=1.0
+        self,
+        lerobot_dataset,
+        image_keys,
+        state_key,
+        action_key,
+        image_size,
+        prediction_horizon: int,
+        crop_ratio=1.0,
+        relative_actions: bool = False,
     ):
         super().__init__(lerobot_dataset, image_keys, state_key, action_key, image_size, crop_ratio)
         self.prediction_horizon = prediction_horizon
+        self.relative_actions = relative_actions
 
     def __getitem__(self, idx: int):
         sample = self.dataset[idx]
@@ -50,6 +66,10 @@ class DiTDataset(BCDataset):
             f"expected an action chunk of {self.prediction_horizon} steps, got {tuple(actions.shape)}. "
             "Was the LeRobotDataset created with delta_timestamps?"
         )
+        if self.relative_actions:
+            from lerobot.processor.se3_relative_action_processor import absolute_to_relative_pose_actions
+
+            actions = absolute_to_relative_pose_actions(actions.unsqueeze(0), proprio.unsqueeze(0)).squeeze(0)
         is_pad = sample[f"{self.action_key}_is_pad"]
         return images, proprio, actions, (~is_pad).float()
 
@@ -71,6 +91,7 @@ def make_dataset(args) -> DiTDataset:
         args.image_size,
         args.prediction_horizon,
         args.crop_ratio,
+        args.relative_actions,
     )
 
 
@@ -169,7 +190,13 @@ def train(args) -> None:
         if epoch % args.save_every == 0 or epoch == args.epochs:
             checkpoint_path = output_dir / "policy.ckpt"
             save_checkpoint(
-                checkpoint_path, policy, proprio_normalizer, action_normalizer, args.image_size, args.crop_ratio
+                checkpoint_path,
+                policy,
+                proprio_normalizer,
+                action_normalizer,
+                args.image_size,
+                args.crop_ratio,
+                extra={"relative_actions": args.relative_actions},
             )
             print(f"Saved checkpoint to {checkpoint_path}")
 
@@ -210,6 +237,9 @@ def parse_args():
     parser.add_argument("--video-backend", type=str, default="pyav", choices=["pyav", "torchcodec", "video_reader"])
     parser.add_argument(
         "--use-imagenet-pretrained", action="store_true", help="Initialize the resnet18 encoders from ImageNet weights"
+    )
+    parser.add_argument(
+        "--relative-actions", action="store_true", help="UMI-style relative actions (absolute EEF targets in the data)"
     )
     parser.add_argument("--device", type=str, default=None, help="cuda or cpu, defaults to cuda if available")
     parser.add_argument("--seed", type=int, default=42)

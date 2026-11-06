@@ -23,6 +23,10 @@ class DiTAgent(BaseAgent):
 
     `camera_key_mapping` maps the keys of the environment observation dict to the camera keys of the policy,
     `state_key` is the key of the proprioception vector in the environment observation dict.
+
+    A policy trained with `train_dit --relative-actions` predicts targets relative to the observed pose (the first 6
+    entries of the state, [xyz, extrinsic xyz euler]); they are converted back to absolute [xyz, rot6d, ...] targets
+    here, with the state of the observation the chunk was predicted from.
     """
 
     def __init__(
@@ -39,6 +43,9 @@ class DiTAgent(BaseAgent):
         self.policy, self.proprio_normalizer, self.action_normalizer, self.image_size, self.crop_ratio = (
             load_checkpoint(checkpoint_path, device, policy_class=DiTPolicy)
         )
+        checkpoint = torch.load(checkpoint_path, map_location="cpu", weights_only=False)
+        self.relative_actions = bool(checkpoint.get("relative_actions", False))
+        del checkpoint
         self.camera_key_mapping = camera_key_mapping
         self.state_key = state_key
         self.n_sampling_steps = n_sampling_steps
@@ -62,14 +69,19 @@ class DiTAgent(BaseAgent):
             policy_key: preprocess_image(observation[obs_key], self.image_size, self.crop_ratio).to(self.device)
             for obs_key, policy_key in self.camera_key_mapping.items()
         }
-        proprio = torch.from_numpy(np.asarray(observation[self.state_key], dtype=np.float32)).unsqueeze(0)
-        proprio = self.proprio_normalizer.normalize(proprio.to(self.device))
+        state = torch.from_numpy(np.asarray(observation[self.state_key], dtype=np.float32)).unsqueeze(0)
+        state = state.to(self.device)
+        proprio = self.proprio_normalizer.normalize(state)
 
         start_time = time.time()
         actions = self.policy.sample(images, proprio, n_steps=self.n_sampling_steps)
         logger.info(f"DiT agent inference took {((time.time() - start_time)*1000):.2f} ms")
 
         actions = self.action_normalizer.unnormalize(actions)
+        if self.relative_actions:
+            from lerobot.processor.se3_relative_action_processor import relative_to_absolute_pose_actions
+
+            actions = relative_to_absolute_pose_actions(actions, state)
         return actions.squeeze(0).cpu().numpy()
 
     def get_action(self, observation: dict) -> np.ndarray:

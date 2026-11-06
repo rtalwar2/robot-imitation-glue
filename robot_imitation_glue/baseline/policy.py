@@ -152,10 +152,14 @@ def save_checkpoint(
     action_normalizer: Normalizer,
     image_size,
     crop_ratio: float = 1.0,
+    extra: dict | None = None,
 ):
-    """save the weights, the model config, the normalization statistics and the image preprocessing in one file."""
+    """save the weights, the model config, the normalization statistics and the image preprocessing in one file.
+
+    `extra`: further entries of the checkpoint dict (e.g. the DiT's `relative_actions`)."""
     torch.save(
         {
+            **(extra or {}),
             "config": policy.config,
             "image_size": image_size,
             "crop_ratio": crop_ratio,
