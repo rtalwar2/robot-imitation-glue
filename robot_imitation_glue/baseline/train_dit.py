@@ -225,6 +225,10 @@ def train(args) -> None:  # noqa: C901
             audio_key = next(key for key in args.image_keys if key in args.audio_keys)
             sizes.update(audio_time_dim=int(dataset[0][0][audio_key].shape[-2]), audio_norm_mean=stats["audio_norm_mean"],
                          audio_norm_std=stats["audio_norm_std"])  # fmt: skip
+        if (args.vision_encoder == "dinov3" or args.audio_encoder == "ast") and not args.use_imagenet_pretrained:
+            raise ValueError(
+                "--vision-encoder dinov3 / --audio-encoder ast need --use-imagenet-pretrained (their weights)"
+            )
     elif args.vision_encoder != "resnet" or args.audio_encoder != "resnet":
         raise ValueError("--vision-encoder / --audio-encoder need --architecture tokens")
     policy = make_dit_policy(
@@ -273,7 +277,7 @@ def train(args) -> None:  # noqa: C901
         policy.train()
         loss_sum, n_batches = 0.0, 0
 
-        pbar = tqdm(dataloader, desc=f"Epoch {epoch}/{args.epochs}", leave=False)
+        pbar = tqdm(dataloader, desc=f"Epoch {epoch}/{epochs}", leave=False)
         for images, proprio, action, mask in pbar:
             images = {key: value.to(device, non_blocking=True) for key, value in images.items()}
             proprio = proprio_normalizer.normalize(proprio.to(device, non_blocking=True))
@@ -371,7 +375,9 @@ def parse_args():
     parser.add_argument("--save-every", type=int, default=10, help="Save a checkpoint every n epochs")
     parser.add_argument("--video-backend", type=str, default="pyav", choices=["pyav", "torchcodec", "video_reader"])
     parser.add_argument(
-        "--use-imagenet-pretrained", action="store_true", help="Initialize the resnet18 encoders from ImageNet weights"
+        "--use-imagenet-pretrained",
+        action="store_true",
+        help="pretrained encoder weights: resnet18 ImageNet, DINOv3 LVD-1689M, AST AudioSet (needed for dinov3 / ast)",
     )
     parser.add_argument(
         "--relative-actions", action="store_true", help="UMI-style relative actions (absolute EEF targets in the data)"

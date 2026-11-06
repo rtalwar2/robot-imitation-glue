@@ -430,3 +430,17 @@ def test_agent_passes_the_spectrogram_raw_to_ast(tmp_path):
     observation = {"wrist": np.zeros((180, 320, 3), np.uint8), "audio": np.random.rand(60, 128, 3).astype(np.float32),
                    "state": np.zeros(PROPRIO_DIM, np.float32)}  # fmt: skip
     assert agent.get_action(observation).shape == (ACTION_DIM,)
+
+
+def test_new_encoders_refuse_random_weights_and_bad_widths():
+    from robot_imitation_glue.baseline.dit_policy import ASTEncoder, DinoV3Encoder
+
+    with pytest.raises(ValueError, match="DINOv3"):
+        DinoV3Encoder(None, pretrained=False)
+    with pytest.raises(ValueError, match="AST"):
+        ASTEncoder(None, False, 298, 0.0, 1.0)
+    with pytest.raises(ValueError, match="multiple"):
+        from robot_imitation_glue.baseline.dit_policy import make_dit_policy
+
+        make_dit_policy(architecture="tokens", camera_keys=["wrist"], proprio_dim=3, action_dim=3, hidden_dim=32,
+                        n_layers=1, n_heads=2, ff_dim=40)  # fmt: skip

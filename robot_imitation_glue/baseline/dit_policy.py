@@ -300,10 +300,16 @@ class DinoV3Encoder(nn.Module):
         from robot_imitation_glue.baseline.policy import IMAGENET_MEAN, IMAGENET_STD
 
         if pretrained:
-            self.model = DINOv3ViTModel.from_pretrained(name)
+            # fp32 parameters whatever dtype the hub weights are stored in (the optimizer and --bf16 autocast expect
+            # fp32); no RoPE coordinate rescaling: DINOv3's pretraining augmentation would only be active in train
+            # mode, a train / inference gap for a fine-tuned policy
+            self.model = DINOv3ViTModel.from_pretrained(name, dtype=torch.float32, pos_embed_rescale=None)
         else:
-            config = DINOv3ViTConfig(**backbone_config) if backbone_config else DINOv3ViTConfig.from_pretrained(name)
-            self.model = DINOv3ViTModel(config)
+            if backbone_config is None:
+                raise ValueError(
+                    "a DINOv3 encoder is built from a checkpoint's stored config or pretrained (--use-imagenet-pretrained)"
+                )
+            self.model = DINOv3ViTModel(DINOv3ViTConfig(**backbone_config))
         self.backbone_config = self.model.config.to_dict()
         self.TOKEN_DIM = self.model.config.hidden_size
         self.register_buffer("mean", torch.tensor(IMAGENET_MEAN).view(1, 3, 1, 1))
@@ -325,6 +331,10 @@ class ASTEncoder(nn.Module):
         super().__init__()
         from transformers import ASTConfig, ASTModel, AutoConfig
 
+        if backbone_config is None and not pretrained:
+            raise ValueError(
+                "an AST encoder is built from a checkpoint's stored config or pretrained (--use-imagenet-pretrained)"
+            )
         if backbone_config is None:
             if time_dim is None:
                 raise ValueError("the AST audio encoder needs the spectrogram's time dimension (audio_time_dim)")
@@ -392,6 +402,8 @@ class DiTTokenPolicy(FlowMatchingPolicy):
     ):
         super().__init__()
         assert architecture == "tokens", architecture
+        if ff_dim % hidden_dim:
+            raise ValueError(f"ff_dim ({ff_dim}) must be a multiple of hidden_dim ({hidden_dim})")
         if vision_encoder not in ("resnet", "dinov3") or audio_encoder not in ("resnet", "ast"):
             raise ValueError(
                 f"vision_encoder resnet|dinov3, audio_encoder resnet|ast: {vision_encoder}, {audio_encoder}"
