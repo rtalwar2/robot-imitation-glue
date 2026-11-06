@@ -18,6 +18,15 @@ re-expressed in the frame of the observed pose before normalisation. That pose i
 [xyz, extrinsic xyz euler] start of the state; and `DiTAgent` converts the predictions back to absolute targets with the pose they were predicted
 from. Any image key can be an input, e.g. the spectrogram `observation.audio.spectogram_values` (encoded like a
 camera image).
+
+`--architecture`: "pooled" (the small DiT: one pooled feature vector per camera) or "tokens" (closer to DiT-Block
+Policy: spatial resnet tokens, a transformer encoder, per-layer adaLN conditioning; see dit_policy.py). Its size
+arguments default to that architecture's values (pooled: hidden 256, 4 layers, 4 heads, lr 1e-4, warmup 500; tokens:
+DiT-Block Policy's hidden 512, 6 layers, 8 heads, feed-forward 2048, dropout 0.1, lr 3e-4, warmup 2000).
+`--image-size 0` keeps every image at its own resolution and aspect ratio (only the random crop of `--crop-ratio`);
+the default (128) resizes every image to that square, as the BC baseline.
+`--steps` trains for that many optimizer steps instead of `--epochs`, with a checkpoint every `--save-every-steps`
+(policy_step<N>.ckpt) and the last one as policy.ckpt.
 """
 
 from __future__ import annotations
@@ -30,7 +39,7 @@ import torch
 from torch.utils.data import DataLoader
 from tqdm import tqdm
 
-from robot_imitation_glue.baseline.dit_policy import DiTPolicy
+from robot_imitation_glue.baseline.dit_policy import make_dit_policy
 from robot_imitation_glue.baseline.policy import PROPRIO_CONSTANT_STD, Normalizer, save_checkpoint
 from robot_imitation_glue.baseline.train import BCDataset, LeRobotDataset, set_seed
 
@@ -156,22 +165,40 @@ def train(args) -> None:
     proprio_normalizer, action_normalizer = compute_normalization_stats(stats_dataloader)
     proprio_normalizer, action_normalizer = proprio_normalizer.to(device), action_normalizer.to(device)
 
-    policy = DiTPolicy(
+    sizes = dict(hidden_dim=args.hidden_dim, n_layers=args.n_layers, n_heads=args.n_heads)
+    if args.architecture == "tokens":
+        sizes.update(ff_dim=args.ff_dim, dropout=args.dropout)
+    policy = make_dit_policy(
+        architecture=args.architecture,
         camera_keys=args.image_keys,
         proprio_dim=proprio_normalizer.mean.shape[0],
         action_dim=action_normalizer.mean.shape[0],
         prediction_horizon=args.prediction_horizon,
-        hidden_dim=args.hidden_dim,
-        n_layers=args.n_layers,
-        n_heads=args.n_heads,
         pretrained_backbone=args.use_imagenet_pretrained,
+        **sizes,
     ).to(device)
-    print(f"DiT policy with {sum(p.numel() for p in policy.parameters()) / 1e6:.1f}M parameters.")
+    print(f"DiT ({args.architecture}) with {sum(p.numel() for p in policy.parameters()) / 1e6:.1f}M parameters.")
 
+    total_steps = args.steps or args.epochs * len(dataloader)
+    epochs = math.ceil(total_steps / len(dataloader))
+    print(f"{total_steps} steps = {total_steps / len(dataloader):.1f} epochs of {len(dataloader)} batches")
     optimizer = torch.optim.AdamW(policy.parameters(), lr=args.learning_rate, weight_decay=args.weight_decay)
-    scheduler = make_lr_scheduler(optimizer, args.warmup_steps, args.epochs * len(dataloader))
+    scheduler = make_lr_scheduler(optimizer, args.warmup_steps, total_steps)
 
-    for epoch in range(1, args.epochs + 1):
+    def save(path):
+        save_checkpoint(
+            path,
+            policy,
+            proprio_normalizer,
+            action_normalizer,
+            args.image_size,
+            args.crop_ratio,
+            extra={"relative_actions": args.relative_actions, "reference_key": args.reference_key, "step": step},
+        )
+        print(f"Saved checkpoint to {path}")
+
+    step = 0
+    for epoch in range(1, epochs + 1):
         policy.train()
         loss_sum, n_batches = 0.0, 0
 
@@ -191,26 +218,33 @@ def train(args) -> None:
 
             loss_sum += loss.item()
             n_batches += 1
+            step += 1
             pbar.set_postfix(loss=f"{loss.item():.4f}")
+            if args.steps and step % args.save_every_steps == 0:
+                save(output_dir / f"policy_step{step}.ckpt")
+            if step >= total_steps:
+                break
 
         print(
-            f"Epoch {epoch:03d} | train_loss={loss_sum / max(n_batches, 1):.6f} | lr={scheduler.get_last_lr()[0]:.2e}"
+            f"Epoch {epoch:03d} | step {step} | train_loss={loss_sum / max(n_batches, 1):.6f} | "
+            f"lr={scheduler.get_last_lr()[0]:.2e}"
         )
+        if step >= total_steps:
+            break
 
-        if epoch % args.save_every == 0 or epoch == args.epochs:
-            checkpoint_path = output_dir / "policy.ckpt"
-            save_checkpoint(
-                checkpoint_path,
-                policy,
-                proprio_normalizer,
-                action_normalizer,
-                args.image_size,
-                args.crop_ratio,
-                extra={"relative_actions": args.relative_actions, "reference_key": args.reference_key},
-            )
-            print(f"Saved checkpoint to {checkpoint_path}")
+        if not args.steps and epoch % args.save_every == 0:
+            save(output_dir / "policy.ckpt")
 
+    save(output_dir / "policy.ckpt")
     print("Training complete.")
+
+
+# per --architecture: the small pooled DiT's values, and DiT-Block Policy's (dit-policy experiments/agent/diffusion.yaml,
+# finetune.yaml) for the tokens DiT
+ARCHITECTURE_DEFAULTS = {
+    "pooled": dict(hidden_dim=256, n_layers=4, n_heads=4, learning_rate=1e-4, warmup_steps=500),
+    "tokens": dict(hidden_dim=512, n_layers=6, n_heads=8, learning_rate=3e-4, warmup_steps=2000),
+}
 
 
 def parse_args():
@@ -223,7 +257,9 @@ def parse_args():
     parser.add_argument("--action-key", type=str, default="action", help="Action feature key")
     parser.add_argument("--output-dir", type=str, default="outputs/baseline-dit", help="Directory to save checkpoints")
 
-    parser.add_argument("--image-size", type=int, default=128, help="Images are resized to this square resolution")
+    parser.add_argument(
+        "--image-size", type=int, default=128, help="resized to this square; 0: every image at its own resolution"
+    )
     parser.add_argument(
         "--crop-ratio",
         type=float,
@@ -232,16 +268,21 @@ def parse_args():
         "training (augmentation), a center crop at inference. 1 disables",
     )
     parser.add_argument("--prediction-horizon", type=int, default=16, help="Number of future actions to predict")
-    parser.add_argument("--hidden-dim", type=int, default=256)
-    parser.add_argument("--n-layers", type=int, default=4)
-    parser.add_argument("--n-heads", type=int, default=4)
+    parser.add_argument("--architecture", choices=["pooled", "tokens"], default="pooled")
+    parser.add_argument("--hidden-dim", type=int, default=None, help="default: pooled 256, tokens 512")
+    parser.add_argument("--n-layers", type=int, default=None, help="default: pooled 4, tokens 6")
+    parser.add_argument("--n-heads", type=int, default=None, help="default: pooled 4, tokens 8")
+    parser.add_argument("--ff-dim", type=int, default=2048, help="tokens: transformer feed-forward width")
+    parser.add_argument("--dropout", type=float, default=0.1, help="tokens: transformer dropout")
 
     parser.add_argument("--epochs", type=int, default=100)
     parser.add_argument("--batch-size", type=int, default=64)
     parser.add_argument("--num-workers", type=int, default=8)
-    parser.add_argument("--learning-rate", type=float, default=1e-4)
+    parser.add_argument("--steps", type=int, default=None, help="optimizer steps (instead of --epochs)")
+    parser.add_argument("--save-every-steps", type=int, default=25000, help="with --steps")
+    parser.add_argument("--learning-rate", type=float, default=None, help="default: pooled 1e-4, tokens 3e-4")
     parser.add_argument("--weight-decay", type=float, default=1e-4)
-    parser.add_argument("--warmup-steps", type=int, default=500)
+    parser.add_argument("--warmup-steps", type=int, default=None, help="default: pooled 500, tokens 2000")
     parser.add_argument("--grad-clip", type=float, default=10.0, help="Max gradient norm")
     parser.add_argument("--save-every", type=int, default=10, help="Save a checkpoint every n epochs")
     parser.add_argument("--video-backend", type=str, default="pyav", choices=["pyav", "torchcodec", "video_reader"])
@@ -256,7 +297,12 @@ def parse_args():
     )
     parser.add_argument("--device", type=str, default=None, help="cuda or cpu, defaults to cuda if available")
     parser.add_argument("--seed", type=int, default=42)
-    return parser.parse_args()
+    args = parser.parse_args()
+    defaults = ARCHITECTURE_DEFAULTS[args.architecture]
+    for key, value in defaults.items():
+        if getattr(args, key) is None:
+            setattr(args, key, value)
+    return args
 
 
 if __name__ == "__main__":

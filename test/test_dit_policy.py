@@ -274,3 +274,70 @@ def test_relative_dit_with_a_rot6d_reference_key(tmp_path, monkeypatch):
     monkeypatch.setattr(agent.policy, "sample", lambda *args, **kwargs: relative.unsqueeze(0))
     observation = {"img": np.zeros((16, 16, 3), dtype=np.uint8), "state": np.zeros(10, np.float32), "eef_pose": pose}
     np.testing.assert_allclose(agent._predict_chunk(observation), absolute, atol=1e-5)
+
+
+def _token_policy(camera_keys=("wrist", "audio")):
+    from robot_imitation_glue.baseline.dit_policy import make_dit_policy
+
+    return make_dit_policy(
+        architecture="tokens", camera_keys=list(camera_keys), proprio_dim=PROPRIO_DIM, action_dim=ACTION_DIM,
+        prediction_horizon=HORIZON, hidden_dim=32, n_layers=2, n_heads=2, ff_dim=64, dropout=0.0,
+    )  # fmt: skip
+
+
+def _token_batch(batch_size=2):
+    # a 16:9 camera and a spectrogram-shaped input: images of different sizes, each at its own resolution
+    images = {"wrist": torch.rand(batch_size, 3, 90, 160), "audio": torch.rand(batch_size, 3, 149, 64)}
+    return images, torch.randn(batch_size, PROPRIO_DIM), torch.randn(batch_size, HORIZON, ACTION_DIM)
+
+
+def test_token_policy_encodes_spatial_tokens_and_samples():
+    policy = _token_policy()
+    images, proprio, actions = _token_batch()
+    tokens = policy.encoders[0](images["wrist"])
+    assert tokens.shape == (2, 3 * 5, 512)  # ceil(90/32) x ceil(160/32) spatial tokens of the resnet
+    encoded = policy.encode_observation(images, proprio)
+    assert len(encoded) == 2 and encoded[0].shape == (2, 32)  # one conditioning vector per encoder layer
+    velocity = policy(actions, torch.rand(2), images, proprio)
+    assert velocity.shape == actions.shape
+    loss = policy.compute_loss(images, proprio, actions)
+    loss.backward()
+    assert torch.isfinite(loss) and policy.encoders[0].trunk[0].weight.grad is not None
+    assert policy.sample(images, proprio, n_steps=2).shape == (2, HORIZON, ACTION_DIM)
+
+
+def test_token_policy_starts_as_zero_velocity_and_uses_groupnorm():
+    policy = _token_policy().eval()
+    images, proprio, actions = _token_batch()
+    # adaLN-Zero: the final layer is zero-initialised, so the untrained network predicts zero velocity
+    assert torch.allclose(policy(actions, torch.rand(2), images, proprio), torch.zeros_like(actions))
+    norms = [m for m in policy.encoders[0].modules() if isinstance(m, torch.nn.GroupNorm)]
+    assert norms and not any(isinstance(m, torch.nn.BatchNorm2d) for m in policy.encoders[0].modules())
+
+
+def test_token_checkpoint_round_trip_and_old_pooled_checkpoints(tmp_path):
+    from robot_imitation_glue.baseline.dit_policy import DiTTokenPolicy, make_dit_policy
+
+    policy = _token_policy()
+    save_checkpoint(
+        tmp_path / "tokens.ckpt", policy, Normalizer(torch.zeros(PROPRIO_DIM), torch.ones(PROPRIO_DIM)),
+        Normalizer(torch.zeros(ACTION_DIM), torch.ones(ACTION_DIM)), 0, 0.9,
+    )  # fmt: skip
+    loaded, _, _, image_size, crop_ratio = load_checkpoint(tmp_path / "tokens.ckpt", policy_class=make_dit_policy)
+    assert isinstance(loaded, DiTTokenPolicy) and image_size == 0 and crop_ratio == 0.9
+    for a, b in zip(policy.state_dict().values(), loaded.state_dict().values()):
+        assert torch.equal(a, b)
+    # a checkpoint saved before the architecture key existed is the pooled DiT
+    old = make_policy()
+    old.config.pop("architecture")
+    save_checkpoint(tmp_path / "old.ckpt", old, Normalizer(torch.zeros(PROPRIO_DIM), torch.ones(PROPRIO_DIM)),
+                    Normalizer(torch.zeros(ACTION_DIM), torch.ones(ACTION_DIM)), IMAGE_SIZE)  # fmt: skip
+    assert isinstance(load_checkpoint(tmp_path / "old.ckpt", policy_class=make_dit_policy)[0], DiTPolicy)
+
+
+def test_native_resolution_keeps_the_aspect_ratio():
+    from robot_imitation_glue.baseline.agent import preprocess_image
+
+    image = np.random.randint(0, 255, (180, 320, 3), dtype=np.uint8)
+    assert preprocess_image(image, 0, crop_ratio=0.9).shape == (1, 3, 162, 288)
+    assert preprocess_image(image, 64).shape == (1, 3, 64, 64)

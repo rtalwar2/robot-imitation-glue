@@ -1,13 +1,17 @@
-"""A Diffusion Transformer (DiT) policy with flow matching, next to the behavior-cloning baseline.
+"""Diffusion Transformer (DiT) policies with flow matching, next to the behavior-cloning baseline.
 
-The model follows the two ingredients of "The Ingredients for Robotic Diffusion Transformers"
-(Dasari et al., https://dit-policy.github.io):
+Two architectures (`make_dit_policy(architecture=...)`, train_dit --architecture):
 
-1. a *separate* image encoder per camera (here the same resnet18 `ImageEncoder` as the BC baseline),
-2. **adaLN-Zero** conditioning instead of cross-attention: the observation/timestep vector modulates the
-   layer norms of the transformer blocks and gates their residual branches (see `AdaLNBlock`).
+- "pooled" (`DiTPolicy`, small): a separate resnet18 per camera, each globally average-pooled to ONE feature vector;
+  all features + proprioception + flow time are fused into a single vector that conditions every block of a
+  decoder-only transformer through adaLN-Zero (see `AdaLNBlock`).
+- "tokens" (`DiTTokenPolicy`, closer to DiT-Block Policy, "The Ingredients for Robotic Diffusion Transformers",
+  Dasari et al., https://dit-policy.github.io, github.com/sudeepdasari/dit-policy): a separate GroupNorm resnet18 per
+  camera WITHOUT pooling, so every image gives a grid of spatial tokens (stride 32), plus a proprioception token;
+  a transformer encoder over these tokens; decoder block i is conditioned (adaLN-Zero) on the mean of encoder layer
+  i's output plus the flow time. Their sizes: hidden 512, 6 + 6 blocks, 8 heads, feed-forward 2048, dropout 0.1.
 
-Instead of DDPM we train with flow matching (as in https://github.com/Robot-Learning-Collective/pusht-slim):
+Instead of DDPM (as DiT-Block Policy) both train with flow matching (as in https://github.com/Robot-Learning-Collective/pusht-slim):
 the network predicts the constant velocity `action - noise` of the straight path between the noise and the
 action chunk, and inference is a handful of Euler steps. This removes the noise schedule and the separate
 scheduler object, and gives usable samples in ~10 network evaluations.
@@ -52,11 +56,12 @@ class AdaLNBlock(nn.Module):
     the stability ingredient of the DiT-Policy paper.
     """
 
-    def __init__(self, hidden_dim: int, n_heads: int, mlp_ratio: int = 4):
+    def __init__(self, hidden_dim: int, n_heads: int, mlp_ratio: int = 4, dropout: float = 0.0):
         super().__init__()
         # affine parameters are disabled, the (shift, scale) below take their role
         self.norm1 = nn.LayerNorm(hidden_dim, elementwise_affine=False, eps=1e-6)
-        self.attention = nn.MultiheadAttention(hidden_dim, n_heads, batch_first=True)
+        self.attention = nn.MultiheadAttention(hidden_dim, n_heads, dropout=dropout, batch_first=True)
+        self.dropout = nn.Dropout(dropout)
         self.norm2 = nn.LayerNorm(hidden_dim, elementwise_affine=False, eps=1e-6)
         self.mlp = nn.Sequential(
             nn.Linear(hidden_dim, mlp_ratio * hidden_dim),
@@ -74,10 +79,10 @@ class AdaLNBlock(nn.Module):
 
         h = self.norm1(x) * (1 + scale1) + shift1
         h, _ = self.attention(h, h, h, need_weights=False)
-        x = x + gate1 * h
+        x = x + gate1 * self.dropout(h)
 
         h = self.norm2(x) * (1 + scale2) + shift2
-        return x + gate2 * self.mlp(h)
+        return x + gate2 * self.dropout(self.mlp(h))
 
 
 class FinalLayer(nn.Module):
@@ -97,8 +102,64 @@ class FinalLayer(nn.Module):
         return self.linear(self.norm(x) * (1 + scale) + shift)
 
 
-class DiTPolicy(nn.Module):
-    """Predicts a chunk of `prediction_horizon` normalized actions with a flow-matching diffusion transformer.
+class FlowMatchingPolicy(nn.Module):
+    """The flow-matching loss and sampler, shared by the DiT architectures. Subclasses implement
+    `encode_observation(images, proprio)` (whatever does not depend on the flow time, computed once per sample)
+    and `predict_velocity(noisy_actions, t, encoded)`, and set `prediction_horizon` and `action_dim`."""
+
+    def forward(
+        self, noisy_actions: torch.Tensor, t: torch.Tensor, images: dict[str, torch.Tensor], proprio: torch.Tensor
+    ) -> torch.Tensor:
+        """noisy_actions: (B, horizon, action_dim), t: (B,), images: dict of (B,3,H,W) tensors in [0,1],
+        proprio: (B, proprio_dim) normalized. Returns the predicted velocity, shaped like `noisy_actions`."""
+        return self.predict_velocity(noisy_actions, t, self.encode_observation(images, proprio))
+
+    def compute_loss(
+        self,
+        images: dict[str, torch.Tensor],
+        proprio: torch.Tensor,
+        actions: torch.Tensor,
+        mask: torch.Tensor | None = None,
+    ) -> torch.Tensor:
+        """Flow matching loss on normalized action chunks.
+
+        We sample a flow time t ~ U(0,1) and a Gaussian noise chunk, interpolate linearly between them
+        (`x_t = (1-t) * noise + t * actions`) and regress the velocity of that straight path, which is the
+        constant `actions - noise`.
+
+        `mask` is a (B, horizon) float tensor that is 0 for timesteps beyond the end of the episode. The loss is
+        the *mean* over the valid entries, so it stays on the same scale as an unmasked mean.
+        """
+        t = torch.rand(actions.shape[0], device=actions.device)
+        noise = torch.randn_like(actions)
+        x_t = (1 - t[:, None, None]) * noise + t[:, None, None] * actions
+        velocity = self.forward(x_t, t, images, proprio)
+
+        error = nn.functional.mse_loss(velocity, actions - noise, reduction="none")
+        if mask is None:
+            return error.mean()
+        mask = mask[..., None]
+        return (error * mask).sum() / (mask.expand_as(error).sum().clamp(min=1.0))
+
+    @torch.no_grad()
+    def sample(self, images: dict[str, torch.Tensor], proprio: torch.Tensor, n_steps: int = 10) -> torch.Tensor:
+        """Integrate the flow from noise to an action chunk with `n_steps` Euler steps of size 1/n_steps.
+
+        Returns a (B, prediction_horizon, action_dim) tensor of normalized actions.
+        """
+        batch_size = proprio.shape[0]
+        encoded = self.encode_observation(images, proprio)
+        x = torch.randn(batch_size, self.prediction_horizon, self.action_dim, device=proprio.device)
+        dt = 1.0 / n_steps
+        for step in range(n_steps):
+            t = torch.full((batch_size,), step * dt, device=proprio.device)
+            x = x + dt * self.predict_velocity(x, t, encoded)
+        return x
+
+
+class DiTPolicy(FlowMatchingPolicy):
+    """The "pooled" DiT: predicts a chunk of `prediction_horizon` normalized actions with a flow-matching diffusion
+    transformer conditioned on one fused observation vector.
 
     The network is the velocity field of the flow: it maps (noisy action chunk, flow time, observation) to the
     velocity that transports the noise to the action chunk.
@@ -114,11 +175,14 @@ class DiTPolicy(nn.Module):
         n_layers: int = 4,
         n_heads: int = 4,
         pretrained_backbone: bool = False,
+        architecture: str = "pooled",
     ):
         super().__init__()
+        assert architecture == "pooled", architecture
         assert len(camera_keys) > 0, "the policy needs at least one camera"
         # keep the config around so that a checkpoint can be loaded without knowing the hyperparameters
         self.config = {
+            "architecture": "pooled",
             "camera_keys": list(camera_keys),
             "proprio_dim": proprio_dim,
             "action_dim": action_dim,
@@ -166,51 +230,147 @@ class DiTPolicy(nn.Module):
             x = block(x, cond)
         return self.final_layer(x, cond)
 
-    def forward(
-        self, noisy_actions: torch.Tensor, t: torch.Tensor, images: dict[str, torch.Tensor], proprio: torch.Tensor
-    ) -> torch.Tensor:
-        """noisy_actions: (B, horizon, action_dim), t: (B,), images: dict of (B,3,H,W) tensors in [0,1],
-        proprio: (B, proprio_dim) normalized. Returns the predicted velocity, shaped like `noisy_actions`."""
-        return self.predict_velocity(noisy_actions, t, self.encode_observation(images, proprio))
 
-    def compute_loss(
+def _groupnorm_resnet18(pretrained: bool) -> nn.Module:
+    """resnet18 with GroupNorm (16 groups), as DiT-Block Policy's `resnet_gn_nopool`: ImageNet conv weights and the
+    BatchNorm affine parameters as GroupNorm affine parameters (the running statistics are dropped)."""
+    from torchvision.models import ResNet18_Weights, resnet18
+
+    model = resnet18(norm_layer=lambda channels: nn.GroupNorm(16, channels))
+    if pretrained:
+        state = ResNet18_Weights.IMAGENET1K_V1.get_state_dict(progress=True)
+        drop = ("running_mean", "running_var", "num_batches_tracked")
+        model.load_state_dict({k: v for k, v in state.items() if not k.endswith(drop)}, strict=False)
+    return model
+
+
+class SpatialImageEncoder(nn.Module):
+    """(B,3,H,W) image in [0,1] -> (B, ceil(H/32) * ceil(W/32), 512) spatial tokens: a resnet18 without its average
+    pool and classifier."""
+
+    TOKEN_DIM = 512
+
+    def __init__(self, pretrained_backbone: bool = False):
+        super().__init__()
+        from robot_imitation_glue.baseline.policy import IMAGENET_MEAN, IMAGENET_STD
+
+        backbone = _groupnorm_resnet18(pretrained_backbone)
+        self.trunk = nn.Sequential(*list(backbone.children())[:-2])  # up to layer4
+        self.register_buffer("mean", torch.tensor(IMAGENET_MEAN).view(1, 3, 1, 1))
+        self.register_buffer("std", torch.tensor(IMAGENET_STD).view(1, 3, 1, 1))
+
+    def forward(self, image: torch.Tensor) -> torch.Tensor:
+        features = self.trunk((image - self.mean) / self.std)  # (B, 512, h, w)
+        return features.flatten(2).transpose(1, 2)
+
+
+def _sinusoidal_positions(n_tokens: int, dim: int, device) -> torch.Tensor:
+    """(1, n_tokens, dim) fixed sinusoidal encoding of the token index (as DiT-Block Policy's encoder)."""
+    position = torch.arange(n_tokens, device=device, dtype=torch.float32)[:, None]
+    freqs = torch.exp(torch.arange(0, dim, 2, device=device, dtype=torch.float32) * (-math.log(10000.0) / dim))
+    encoding = torch.zeros(n_tokens, dim, device=device)
+    encoding[:, 0::2] = torch.sin(position * freqs)
+    encoding[:, 1::2] = torch.cos(position * freqs)
+    return encoding[None]
+
+
+class DiTTokenPolicy(FlowMatchingPolicy):
+    """The "tokens" DiT, closer to DiT-Block Policy (see the module docstring), trained with flow matching.
+
+    Observation tokens: every camera's spatial resnet tokens (+ a learned per-camera embedding) and one
+    proprioception token, with a sinusoidal position encoding; a transformer encoder (post-norm, as theirs) over
+    them. Decoder: `n_layers` adaLN-Zero blocks over the action tokens; block i is conditioned on
+    mean(encoder layer i output) + time embedding, the output layer on the last encoder layer. The encoder does not
+    depend on the flow time, so the sampler runs it once per chunk."""
+
+    def __init__(
         self,
-        images: dict[str, torch.Tensor],
-        proprio: torch.Tensor,
-        actions: torch.Tensor,
-        mask: torch.Tensor | None = None,
-    ) -> torch.Tensor:
-        """Flow matching loss on normalized action chunks.
+        camera_keys: list[str],
+        proprio_dim: int,
+        action_dim: int,
+        prediction_horizon: int = 16,
+        hidden_dim: int = 512,
+        n_layers: int = 6,
+        n_heads: int = 8,
+        ff_dim: int = 2048,
+        dropout: float = 0.1,
+        pretrained_backbone: bool = False,
+        architecture: str = "tokens",
+    ):
+        super().__init__()
+        assert architecture == "tokens", architecture
+        assert len(camera_keys) > 0, "the policy needs at least one camera"
+        self.config = {
+            "architecture": "tokens",
+            "camera_keys": list(camera_keys),
+            "proprio_dim": proprio_dim,
+            "action_dim": action_dim,
+            "prediction_horizon": prediction_horizon,
+            "hidden_dim": hidden_dim,
+            "n_layers": n_layers,
+            "n_heads": n_heads,
+            "ff_dim": ff_dim,
+            "dropout": dropout,
+        }
+        self.camera_keys = list(camera_keys)
+        self.action_dim = action_dim
+        self.prediction_horizon = prediction_horizon
 
-        We sample a flow time t ~ U(0,1) and a Gaussian noise chunk, interpolate linearly between them
-        (`x_t = (1-t) * noise + t * actions`) and regress the velocity of that straight path, which is the
-        constant `actions - noise`.
+        self.encoders = nn.ModuleList([SpatialImageEncoder(pretrained_backbone) for _ in self.camera_keys])
+        token_dim = SpatialImageEncoder.TOKEN_DIM
+        self.image_proj = nn.Identity() if token_dim == hidden_dim else nn.Linear(token_dim, hidden_dim)
+        self.camera_emb = nn.Parameter(torch.zeros(len(self.camera_keys), hidden_dim))
+        nn.init.normal_(self.camera_emb, std=0.02)
+        self.proprio_proj = nn.Sequential(
+            nn.Linear(proprio_dim, hidden_dim), nn.GELU(), nn.Linear(hidden_dim, hidden_dim)
+        )
+        self.encoder_layers = nn.ModuleList(
+            [
+                nn.TransformerEncoderLayer(
+                    hidden_dim, n_heads, ff_dim, dropout, activation="gelu", batch_first=True, norm_first=False
+                )
+                for _ in range(n_layers)
+            ]
+        )
 
-        `mask` is a (B, horizon) float tensor that is 0 for timesteps beyond the end of the episode. The loss is
-        the *mean* over the valid entries, so it stays on the same scale as an unmasked mean.
-        """
-        t = torch.rand(actions.shape[0], device=actions.device)
-        noise = torch.randn_like(actions)
-        x_t = (1 - t[:, None, None]) * noise + t[:, None, None] * actions
-        velocity = self.forward(x_t, t, images, proprio)
+        self.timestep_encoder = TimestepEncoder(hidden_dim)
+        self.action_proj = nn.Sequential(
+            nn.Linear(action_dim, action_dim), nn.GELU(approximate="tanh"), nn.Linear(action_dim, hidden_dim)
+        )
+        self.action_pos_emb = nn.Parameter(torch.zeros(1, prediction_horizon, hidden_dim))
+        nn.init.normal_(self.action_pos_emb, std=0.02)
+        self.blocks = nn.ModuleList(
+            [AdaLNBlock(hidden_dim, n_heads, mlp_ratio=ff_dim // hidden_dim, dropout=dropout) for _ in range(n_layers)]
+        )
+        self.final_layer = FinalLayer(hidden_dim, action_dim)
 
-        error = nn.functional.mse_loss(velocity, actions - noise, reduction="none")
-        if mask is None:
-            return error.mean()
-        mask = mask[..., None]
-        return (error * mask).sum() / (mask.expand_as(error).sum().clamp(min=1.0))
+    def encode_observation(self, images: dict[str, torch.Tensor], proprio: torch.Tensor) -> list[torch.Tensor]:
+        """The mean of every encoder layer's output tokens: (B, hidden_dim) per layer."""
+        tokens = [
+            self.image_proj(encoder(images[key])) + self.camera_emb[i]
+            for i, (key, encoder) in enumerate(zip(self.camera_keys, self.encoders))
+        ]
+        tokens.append(self.proprio_proj(proprio)[:, None])
+        x = torch.cat(tokens, dim=1)
+        x = x + _sinusoidal_positions(x.shape[1], x.shape[2], x.device)
+        means = []
+        for layer in self.encoder_layers:
+            x = layer(x)
+            means.append(x.mean(dim=1))
+        return means
 
-    @torch.no_grad()
-    def sample(self, images: dict[str, torch.Tensor], proprio: torch.Tensor, n_steps: int = 10) -> torch.Tensor:
-        """Integrate the flow from noise to an action chunk with `n_steps` Euler steps of size 1/n_steps.
+    def predict_velocity(self, noisy_actions: torch.Tensor, t: torch.Tensor, encoded: list[torch.Tensor]):
+        time = self.timestep_encoder(t)
+        x = self.action_proj(noisy_actions) + self.action_pos_emb
+        for block, layer_mean in zip(self.blocks, encoded):
+            x = block(x, layer_mean + time)
+        return self.final_layer(x, encoded[-1] + time)
 
-        Returns a (B, prediction_horizon, action_dim) tensor of normalized actions.
-        """
-        batch_size = proprio.shape[0]
-        obs_features = self.encode_observation(images, proprio)
-        x = torch.randn(batch_size, self.prediction_horizon, self.action_dim, device=proprio.device)
-        dt = 1.0 / n_steps
-        for step in range(n_steps):
-            t = torch.full((batch_size,), step * dt, device=proprio.device)
-            x = x + dt * self.predict_velocity(x, t, obs_features)
-        return x
+
+ARCHITECTURES = {"pooled": DiTPolicy, "tokens": DiTTokenPolicy}
+
+
+def make_dit_policy(architecture: str = "pooled", **config) -> FlowMatchingPolicy:
+    """The DiT of `architecture` ("pooled" or "tokens"); also the policy_class for loading a checkpoint (its config
+    holds the architecture; checkpoints from before the "tokens" DiT are "pooled")."""
+    return ARCHITECTURES[architecture](architecture=architecture, **config)

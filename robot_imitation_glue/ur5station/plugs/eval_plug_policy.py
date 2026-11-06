@@ -135,10 +135,10 @@ def load_policy(kind, checkpoint, device=DEVICE, inference_steps=INFERENCE_STEPS
     """(agent, the observation keys the policy needs, its state dimension)."""
     if kind == "dit":
         from robot_imitation_glue.baseline.dit_agent import DiTAgent
-        from robot_imitation_glue.baseline.dit_policy import DiTPolicy
+        from robot_imitation_glue.baseline.dit_policy import make_dit_policy
         from robot_imitation_glue.baseline.policy import load_checkpoint
 
-        policy = load_checkpoint(checkpoint, "cpu", policy_class=DiTPolicy)[0]
+        policy = load_checkpoint(checkpoint, "cpu", policy_class=make_dit_policy)[0]
         cameras = list(policy.camera_keys)
         agent = DiTAgent(
             checkpoint, camera_key_mapping={key: key for key in cameras}, state_key=STATE_KEY, device=device,

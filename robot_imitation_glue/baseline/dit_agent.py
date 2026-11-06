@@ -10,7 +10,7 @@ from loguru import logger
 
 from robot_imitation_glue.base import BaseAgent
 from robot_imitation_glue.baseline.agent import preprocess_image
-from robot_imitation_glue.baseline.dit_policy import DiTPolicy
+from robot_imitation_glue.baseline.dit_policy import make_dit_policy
 from robot_imitation_glue.baseline.policy import load_checkpoint
 
 
@@ -43,7 +43,7 @@ class DiTAgent(BaseAgent):
         super().__init__()
         self.device = device
         self.policy, self.proprio_normalizer, self.action_normalizer, self.image_size, self.crop_ratio = (
-            load_checkpoint(checkpoint_path, device, policy_class=DiTPolicy)
+            load_checkpoint(checkpoint_path, device, policy_class=make_dit_policy)
         )
         checkpoint = torch.load(checkpoint_path, map_location="cpu", weights_only=False)
         self.relative_actions = bool(checkpoint.get("relative_actions", False))
