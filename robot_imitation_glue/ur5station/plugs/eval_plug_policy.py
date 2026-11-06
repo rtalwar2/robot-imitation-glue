@@ -17,10 +17,12 @@ Each cycle (as collect_plug_demos):
      a target more than MAX_TARGET_STEP_M from the previous one (the demos: <= 9 mm per step), or more than
        MAX_DISTANCE_FROM_HOLE_M from the hole
      MAX_ROLLOUT_S
+     the policy's own "seated" output (a policy trained with prepare_dataset --seated-labels: an 11th action value)
+       above SEATED_THRESHOLD on SEATED_STEPS consecutive steps, before the next target is executed
    UR5eStation's safety checks (z < 0, reach, gripper up, MAX_TRANSLATION clip) still apply to every target.
 3. Label the rollout in the terminal: y = success (plug seated), n = failure, x = discard. With --record (default) the
    rollout is saved as an episode of EVAL_DATASET_DIR with next.success set, with the keys of the demos (so the
-   same analysis applies), the action being the policy's absolute target.
+   same analysis applies), the action being the policy's absolute target and `policy_seated` its seated output.
 4. Enter: o opens the gripper first (if the policy still holds the plug), then the arm lifts LIFT_AFTER_M.
 
 The policy input is built here exactly as `prepare_dataset --action umi --state relative_eef --state-extras
@@ -61,6 +63,9 @@ MAX_ROLLOUT_S = 90.0  # the demos took up to ~75 s
 MAX_FORCE_N = 120.0  # |force| of wrench_corrected
 MAX_TARGET_STEP_M = 0.025
 MAX_DISTANCE_FROM_HOLE_M = 0.20
+STOP_ON_SEATED = True  # stop when the policy predicts the plug is seated (policies with a seated output)
+SEATED_THRESHOLD = 0.5
+SEATED_STEPS = 2
 
 WRIST_KEY, SCENE_KEY = "observation.images.wrist_image", "observation.images.scene_image"
 AUDIO_KEY, STATE_KEY, EEF_POSE_KEY = "observation.audio.spectogram_values", "observation.state", "observation.eef_pose"
@@ -194,7 +199,7 @@ def policy_rollout(env, agent, policy_observation, recorder, hole_pose, frequenc
     window = "policy rollout (Enter: start, q / space: stop)"
     cv2.namedWindow(window, cv2.WINDOW_NORMAL)
     control_period = 1.0 / frequency
-    recording, n_steps = False, 0
+    recording, n_steps, seated_steps = False, 0, 0
     try:
         if not wait_for_start(env, window):
             return "skipped", 0, False
@@ -213,11 +218,16 @@ def policy_rollout(env, agent, policy_observation, recorder, hole_pose, frequenc
             observation = env.get_observations()
             inputs = policy_observation.step(observation, hole_pose)
             action = np.asarray(agent.get_action(inputs), dtype=np.float32)
-            key = demos.show(window, observation, recording, n_steps, "POLICY  q / space: stop")
+            # [xyz, rot6d, gripper] + the predicted seated value of policies trained with it
+            seated = float(action[10]) if len(action) > 10 else float("nan")
+            seated_steps = seated_steps + 1 if seated > SEATED_THRESHOLD else 0
+            key = demos.show(window, observation, recording, n_steps, f"POLICY seated {seated:.2f}  q / space: stop")
             hole = demos.hole_observation(hole_pose, euler_state_to_se3(observation["robot_pose"]))
-            demos.log_step({**observation, **hole}, recording, n_steps, "policy", gripper_target=action[-1])
+            demos.log_step({**observation, **hole}, recording, n_steps, "policy", gripper_target=action[9])
             if key in STOP_KEYS:
                 return "operator", n_steps, recording
+            if STOP_ON_SEATED and seated_steps >= SEATED_STEPS:
+                return "policy: seated", n_steps, recording
             new_pose, new_gripper = policy_action_to_abs_se3_converter(None, None, action)
             reason = rollout_stop_reason(observation, new_pose, target_pose, hole_pose, time.time() - start)
             if reason is not None:
@@ -232,7 +242,8 @@ def policy_rollout(env, agent, policy_observation, recorder, hole_pose, frequenc
                 n_steps += 1
                 if recording:
                     targets = target_observation(new_gripper, target_pose=new_pose)
-                    recorder.record_step({**observation, **targets, **hole}, np.append(action[:9], new_gripper))
+                    step = {**observation, **targets, **hole, "policy_seated": np.array([seated], dtype=np.float32)}
+                    recorder.record_step(step, np.append(action[:9], new_gripper))
             time.sleep(max(0.0, cycle_end - time.time()))
     except BaseException:
         if recording:
@@ -296,6 +307,7 @@ def main():  # noqa: C901
         example = {
             **example_recording_observation(env, agent),
             **demos.hole_observation(np.eye(4), np.eye(4)),
+            "policy_seated": np.zeros(1, dtype=np.float32),
         }
         recorder = LeRobotDatasetRecorder(
             example_obs_dict=example, example_action=np.zeros(10, dtype=np.float32), root_dataset_dir=Path(args.dataset),

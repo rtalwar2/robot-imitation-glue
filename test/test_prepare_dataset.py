@@ -236,3 +236,19 @@ def test_state_extras_can_select_entries(tmp_path):
                                HOLE_IN_TCP[[0, 1, 3, 4, 5]], atol=1e-6)  # fmt: skip
     with pytest.raises(ValueError, match="out of range"):
         prepare.prepare_dataset(tmp_path / "raw", tmp_path / "bad", action="umi", state_extras=["hole_in_tcp:6"])
+
+
+def test_seated_labels_become_the_last_action_value(tmp_path):
+    _record(tmp_path / "raw", n_episodes=2)
+    labels = tmp_path / "labels.json"
+    labels.write_text(json.dumps({"0": {"seated_frame": 2}, "1": {"seated_frame": None}}))
+    prepare.prepare_dataset(tmp_path / "raw", tmp_path / "new", action="umi", state="relative_eef",
+                            umi_drop_n_last_frames=1, seated_labels=labels)  # fmt: skip
+    actions, dataset = _actions(tmp_path / "new")
+    assert dataset.features["action"]["shape"] == (11,)
+    # kept frames 0, 2, 3 of each episode (frame 1 is idle): seated from frame 2 on in episode 0, never in episode 1
+    assert [float(a[-1]) for _, a in actions] == [0, 1, 1, 0, 0, 0]
+    stats = json.loads((tmp_path / "new" / "meta" / "stats.json").read_text())["action"]
+    assert stats["min"][-1] == 0 and stats["max"][-1] == 1  # passed through the relative actions unchanged
+    with pytest.raises(ValueError, match="seated-labels"):
+        prepare.prepare_dataset(tmp_path / "raw", tmp_path / "bad", action="delta_eef", seated_labels=labels)

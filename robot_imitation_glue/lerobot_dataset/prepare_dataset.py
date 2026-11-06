@@ -34,6 +34,11 @@ collect_data records the absolute target of every step (`target_pose` [xyz, rot6
     over the prepared frames go to `audio_stats.json` in the new dataset: the policy's `audio_norm_mean/std`
 
 `--drop-episodes`: episode indices of the recorded dataset to leave out.
+`--seated-labels`: a JSON {episode index: {"seated_frame": frame index or null}, ...} (e.g. the plug seat labels,
+    outputs/plugs/seat_labels/seat_labels.json): every action gets one more value, 1.0 from that frame of its episode
+    on and 0.0 before (an episode with null, or not in the file: 0.0 throughout). The policy learns to predict
+    the event with its actions (an auxiliary output, e.g. its stop signal at inference); it comes after the
+    gripper, so the UMI relative actions pass it through unchanged.
 
 Frames whose target equals the previous one (e.g. the phone's "hold to move" released) are dropped, so a policy does
 not learn to stand still; --keep-idle keeps them. For the delta actions the first frame of an episode is relative to
@@ -79,6 +84,7 @@ STATE = "eef"
 CAMERAS = ["wrist_image"]
 STATE_EXTRAS = []
 DROP_EPISODES = []
+SEATED_LABELS = None
 AUDIO = None
 KEEP_IDLE = False
 IK = None  # for abs_joints / delta_joints from EEF targets, see IK_SOLVERS
@@ -211,6 +217,7 @@ def prepare_dataset(  # noqa: C901
     state_extras: list[str] = STATE_EXTRAS,
     audio: str | None = AUDIO,
     drop_episodes: list[int] = DROP_EPISODES,
+    seated_labels: Path | None = SEATED_LABELS,
 ):
     if action == "umi" and state not in ("eef", "relative_eef"):
         raise ValueError(
@@ -220,6 +227,17 @@ def prepare_dataset(  # noqa: C901
     eef_lookup = relative_eef_lookup(root) if state == "relative_eef" else None
     extras = [parse_state_extra(extra) for extra in state_extras]
     lookup = actions_lookup(root, action, keep_idle, IK_SOLVERS[ik] if ik else None)
+    if seated_labels is not None:
+        if action not in ("abs_eef", "umi"):
+            raise ValueError(f"--seated-labels needs absolute EEF actions (abs_eef or umi), not {action}")
+        labels = json.loads(Path(seated_labels).read_text())
+        seated = {int(episode): label.get("seated_frame") for episode, label in labels.items()}
+        for (episode, frame_index), frame_action in lookup.items():
+            if frame_action is not None:
+                seated_frame = seated.get(episode)
+                value = float(seated_frame is not None and frame_index >= seated_frame)
+                lookup[(episode, frame_index)] = np.append(frame_action, value).astype(np.float32)
+        print(f"seated labels from {seated_labels}: {sum(v is not None for v in seated.values())} episodes seat")
     action_dim = len(next(a for a in lookup.values() if a is not None))
     renamed = {"state": "observation.state", **{camera: f"observation.images.{camera}" for camera in cameras}}
     if audio:
@@ -322,6 +340,7 @@ def main():
     parser.add_argument("--state-extras", nargs="*", default=STATE_EXTRAS, help="vectors appended to the state")
     parser.add_argument("--audio", default=AUDIO, help="recorded spectrogram image key, kept as " + AUDIO_KEY)
     parser.add_argument("--drop-episodes", nargs="*", type=int, default=DROP_EPISODES, help="episodes to leave out")
+    parser.add_argument("--seated-labels", type=Path, default=SEATED_LABELS, help="JSON of seated_frame per episode")
     parser.add_argument("--ik", default=IK, choices=list(IK_SOLVERS), help="EEF target -> joints, for joint actions")
     parser.add_argument("--horizon", type=int, default=UMI_HORIZON, help="umi: policy.horizon")
     parser.add_argument("--n-obs-steps", type=int, default=UMI_N_OBS_STEPS, help="umi: policy.n_obs_steps")
@@ -342,6 +361,7 @@ def main():
         state_extras=args.state_extras,
         audio=args.audio,
         drop_episodes=args.drop_episodes,
+        seated_labels=args.seated_labels,
     )
 
 
