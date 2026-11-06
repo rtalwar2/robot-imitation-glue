@@ -7,26 +7,32 @@ collect_data records the absolute target of every step (`target_pose` [xyz, rot6
 `--action` (each action ends with the gripper):
     abs_eef       [xyz, rot6d, gripper width] absolute target in the robot base frame (10)
     umi           abs_eef + the relative action stats of a `policy.use_relative_actions` policy (UMI-style, the
-                  relative chunks are made during training); needs --state eef
+                  relative chunks are made during training); needs --state eef or relative_eef
     delta_eef     [dxyz, d-euler xyz, d-gripper] w.r.t. the previous target, in its frame (7); the encoding of
                   `abs_se3_to_relative_policy_action_converter` (UR3 / OpenVLA)
     abs_joints    [joints, gripper width] absolute target; from `target_joints`, or from `target_pose` with --ik
     delta_joints  [d-joints, d-gripper] w.r.t. the previous target
-`--state`: eef (the recorded `state`) or joints ([joints, gripper width]), as `observation.state`
+`--state`, as `observation.state`:
+    eef           the recorded `state` [xyz, extrinsic xyz euler, gripper width]; with --action umi the policy's
+                  relative actions are expressed in the frame of its pose (the policy sees the absolute Euler pose)
+    relative_eef  UMI's relative proprioception: [the previous step's EEF pose in the frame of the current one
+                  (xyz, rot6d), gripper width] (10). The absolute pose is stored as `observation.eef_pose`
+                  [xyz, rot6d], the reference of the relative actions only (the configs' policy
+                  `relative_actions_reference_key`; not a policy input). No Euler angles reach the policy, and
+                  nothing in its input depends on where in the workspace the task is. "Previous step" is the
+                  previous recorded frame (one control step back, also when idle frames are dropped), as at
+                  inference.
+    joints        [joints, gripper width]
 `--cameras`: the images to keep, as `observation.images.<name>`; all other images are dropped
 `--state-extras`: recorded vectors appended to `observation.state`, after the state (e.g. `hole_in_tcp`, the target
-    hole's position and normal in the TCP frame, recorded by ur5station/plugs/collect_plug_demos.py); the eef state
-    stays first, so the UMI relative actions are unaffected. `key:0,1,3` appends only those entries (e.g.
+    hole's position and normal in the TCP frame, recorded by ur5station/plugs/collect_plug_demos.py); the state
+    stays first. `key:0,1,3` appends only those entries (e.g.
     `hole_in_tcp:0,1,3,4,5`: the hole's x, y and normal, without its z). Force-torque (`wrench_corrected`) goes in
     here too: lerobot's diffusion policy only conditions on `observation.state`
 `--audio`: a recorded spectrogram image (e.g. `spectogram_values`, recorded by collect_plug_demos), kept as
     `observation.audio.spectogram_values`, the key the diffusion_audio policy's audio encoder reads. Its mean / std
     over the prepared frames go to `audio_stats.json` in the new dataset: the policy's `audio_norm_mean/std`
 
-`--wrap-roll`: the eef state's roll (rx, extrinsic x) in [0, 2*pi) instead of (-pi, pi]. With the gripper pointing down
-    the roll sits at +-pi and flips sign from frame to frame, a discontinuous input for a policy; wrapped it stays
-    near pi. The rotation is unchanged (the UMI relative actions are unaffected), but the policy's input must be wrapped
-    the same way at inference (`wrap_roll`).
 `--drop-episodes`: episode indices of the recorded dataset to leave out.
 
 Frames whose target equals the previous one (e.g. the phone's "hold to move" released) are dropped, so a policy does
@@ -58,8 +64,10 @@ from robot_imitation_glue.lerobot_dataset.transform_dataset import transform_dat
 from robot_imitation_glue.preprocessing import (
     abs_se3_to_relative_policy_action_converter,
     concatenate_state,
+    euler_state_to_rot6d_pose,
     euler_state_to_se3,
     policy_action_to_abs_se3_converter,
+    relative_rot6d_pose,
     repeated_targets,
 )
 
@@ -70,7 +78,6 @@ ACTION = "umi"
 STATE = "eef"
 CAMERAS = ["wrist_image"]
 STATE_EXTRAS = []
-WRAP_ROLL = False
 DROP_EPISODES = []
 AUDIO = None
 KEEP_IDLE = False
@@ -85,7 +92,8 @@ PASSED_THROUGH = ("next.reward", "next.success", "seed")
 AUDIO_KEY = "observation.audio.spectogram_values"
 AUDIO_STATS_FILE = "audio_stats.json"
 ACTIONS = ["abs_eef", "umi", "delta_eef", "abs_joints", "delta_joints"]
-STATES = ["eef", "joints"]
+STATES = ["eef", "relative_eef", "joints"]
+EEF_POSE_KEY = "observation.eef_pose"
 
 
 def _ur5e_schunk_ik(target_pose: np.ndarray, current_joints: np.ndarray) -> np.ndarray:
@@ -104,13 +112,6 @@ IK_SOLVERS = {"ur5e_schunk": _ur5e_schunk_ik}
 def _pose(target_pose) -> np.ndarray:
     """4x4 pose of a recorded [xyz, rot6d] target."""
     return policy_action_to_abs_se3_converter(None, None, np.append(target_pose[:9], 0.0))[0]
-
-
-def wrap_roll(state) -> np.ndarray:
-    """An eef state [xyz, extrinsic xyz euler, ...] with the roll (index 3) in [0, 2*pi): the same rotation."""
-    state = np.asarray(state, dtype=np.float32).copy()
-    state[..., 3] = np.mod(state[..., 3], 2 * np.pi)
-    return state
 
 
 def parse_state_extra(extra: str) -> tuple[str, tuple[int, ...] | None]:
@@ -181,6 +182,21 @@ def actions_lookup(root: Path, action: str, keep_idle: bool, ik=None) -> dict[tu
     return lookup
 
 
+def relative_eef_lookup(root: Path) -> dict[tuple[int, int], tuple[np.ndarray, np.ndarray]]:
+    """{(episode_index, frame_index): (absolute EEF pose [xyz, rot6d], relative state [previous pose in the current
+    frame (xyz, rot6d), gripper width])} of every recorded frame; the first frame of an episode is its own previous."""
+    files = sorted((root / "data").glob("**/*.parquet"))
+    frames = pd.concat(pd.read_parquet(f, columns=["episode_index", "frame_index", "state"]) for f in files)
+    lookup = {}
+    for episode, episode_frames in frames.sort_values(["episode_index", "frame_index"]).groupby("episode_index"):
+        states = _stack(episode_frames, "state")
+        poses = [euler_state_to_rot6d_pose(state) for state in states]
+        for i, frame_index in enumerate(episode_frames["frame_index"]):
+            relative = relative_rot6d_pose(poses[max(i - 1, 0)], poses[i])
+            lookup[(int(episode), int(frame_index))] = (poses[i], np.append(relative, states[i, 6]).astype(np.float32))
+    return lookup
+
+
 def prepare_dataset(  # noqa: C901
     root: Path,
     new_root: Path,
@@ -194,13 +210,14 @@ def prepare_dataset(  # noqa: C901
     umi_drop_n_last_frames: int = UMI_DROP_N_LAST_FRAMES,
     state_extras: list[str] = STATE_EXTRAS,
     audio: str | None = AUDIO,
-    wrap_roll_angle: bool = WRAP_ROLL,
     drop_episodes: list[int] = DROP_EPISODES,
 ):
-    if action == "umi" and state != "eef":
+    if action == "umi" and state not in ("eef", "relative_eef"):
         raise ValueError(
-            "--action umi needs --state eef, the relative actions are expressed in the frame of that pose"
+            "--action umi needs --state eef or relative_eef, the relative actions are expressed in the frame of the "
+            "EEF pose"
         )
+    eef_lookup = relative_eef_lookup(root) if state == "relative_eef" else None
     extras = [parse_state_extra(extra) for extra in state_extras]
     lookup = actions_lookup(root, action, keep_idle, IK_SOLVERS[ik] if ik else None)
     action_dim = len(next(a for a in lookup.values() if a is not None))
@@ -220,6 +237,9 @@ def prepare_dataset(  # noqa: C901
         kept["action"] = {**features["action"], "shape": (action_dim,)}
         if state == "joints":
             kept["observation.state"] = {**features["state"], "shape": (features["joints"]["shape"][0] + 1,)}
+        if state == "relative_eef":
+            kept["observation.state"] = {**features["state"], "shape": (10,), "names": None}
+            kept[EEF_POSE_KEY] = {**features["state"], "shape": (9,), "names": None}
         extra_dim = 0
         for key, indices in extras:
             if key not in features or len(features[key]["shape"]) != 1:
@@ -243,8 +263,10 @@ def prepare_dataset(  # noqa: C901
             return None
         new_frame = {renamed[key]: value for key, value in frame.items() if key in renamed}
         new_frame.update({key: frame[key] for key in ("task", *PASSED_THROUGH) if key in frame})
-        if state == "eef" and wrap_roll_angle:
-            new_frame["observation.state"] = wrap_roll(new_frame["observation.state"])
+        if state == "relative_eef":
+            new_frame[EEF_POSE_KEY], new_frame["observation.state"] = eef_lookup[
+                (frame["episode_index"], frame["frame_index"])
+            ]
         if state == "joints":
             new_frame["observation.state"] = concatenate_state(frame["joints"].numpy(), frame["gripper_state"].numpy())
         if state_extras:
@@ -277,8 +299,13 @@ def prepare_dataset(  # noqa: C901
         (Path(new_root) / AUDIO_STATS_FILE).write_text(json.dumps(stats, indent=2))
         print(f"spectrogram {audio} -> {AUDIO_KEY}: {stats}")
     if action == "umi":
+        reference = {"state_key": EEF_POSE_KEY, "pose_layout": "rot6d"} if state == "relative_eef" else {}
         write_relative_action_stats(
-            new_root, horizon=umi_horizon, n_obs_steps=umi_n_obs_steps, drop_n_last_frames=umi_drop_n_last_frames
+            new_root,
+            horizon=umi_horizon,
+            n_obs_steps=umi_n_obs_steps,
+            drop_n_last_frames=umi_drop_n_last_frames,
+            **reference,
         )
     print(f"prepared dataset: {new_root} (action {action}, {action_dim} dims; state {state} + {state_extras}; "
           f"cameras {cameras}; audio {audio})")  # fmt: skip
@@ -294,7 +321,6 @@ def main():
     parser.add_argument("--keep-idle", action="store_true", default=KEEP_IDLE, help="keep frames without motion")
     parser.add_argument("--state-extras", nargs="*", default=STATE_EXTRAS, help="vectors appended to the state")
     parser.add_argument("--audio", default=AUDIO, help="recorded spectrogram image key, kept as " + AUDIO_KEY)
-    parser.add_argument("--wrap-roll", action="store_true", default=WRAP_ROLL, help="eef state roll in [0, 2pi)")
     parser.add_argument("--drop-episodes", nargs="*", type=int, default=DROP_EPISODES, help="episodes to leave out")
     parser.add_argument("--ik", default=IK, choices=list(IK_SOLVERS), help="EEF target -> joints, for joint actions")
     parser.add_argument("--horizon", type=int, default=UMI_HORIZON, help="umi: policy.horizon")
@@ -315,7 +341,6 @@ def main():
         args.drop_n_last_frames,
         state_extras=args.state_extras,
         audio=args.audio,
-        wrap_roll_angle=args.wrap_roll,
         drop_episodes=args.drop_episodes,
     )
 

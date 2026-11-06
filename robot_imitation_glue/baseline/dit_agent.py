@@ -24,9 +24,10 @@ class DiTAgent(BaseAgent):
     `camera_key_mapping` maps the keys of the environment observation dict to the camera keys of the policy,
     `state_key` is the key of the proprioception vector in the environment observation dict.
 
-    A policy trained with `train_dit --relative-actions` predicts targets relative to the observed pose (the first 6
-    entries of the state, [xyz, extrinsic xyz euler]); they are converted back to absolute [xyz, rot6d, ...] targets
-    here, with the state of the observation the chunk was predicted from.
+    A policy trained with `train_dit --relative-actions` predicts targets relative to the observed pose; they are
+    converted back to absolute [xyz, rot6d, ...] targets here, with the pose of the observation the chunk was
+    predicted from. That pose is the observation's `reference_key` [xyz, rot6d] if the policy was trained with
+    `--reference-key`, otherwise the [xyz, extrinsic xyz euler] start of the state.
     """
 
     def __init__(
@@ -37,6 +38,7 @@ class DiTAgent(BaseAgent):
         device: str = "cpu",
         action_chunk_size: int | None = None,
         n_sampling_steps: int = 10,
+        reference_key: str | None = None,
     ):
         super().__init__()
         self.device = device
@@ -45,6 +47,12 @@ class DiTAgent(BaseAgent):
         )
         checkpoint = torch.load(checkpoint_path, map_location="cpu", weights_only=False)
         self.relative_actions = bool(checkpoint.get("relative_actions", False))
+        if self.relative_actions and checkpoint.get("reference_key") is not None and reference_key is None:
+            raise ValueError(
+                f"the policy was trained with the reference pose {checkpoint['reference_key']!r}: pass the observation "
+                "key that holds it ([xyz, rot6d]) as reference_key"
+            )
+        self.reference_key = reference_key if checkpoint.get("reference_key") is not None else None
         del checkpoint
         self.camera_key_mapping = camera_key_mapping
         self.state_key = state_key
@@ -81,7 +89,12 @@ class DiTAgent(BaseAgent):
         if self.relative_actions:
             from lerobot.processor.se3_relative_action_processor import relative_to_absolute_pose_actions
 
-            actions = relative_to_absolute_pose_actions(actions, state)
+            if self.reference_key is None:
+                reference, layout = state, "euler"
+            else:
+                reference = torch.as_tensor(np.asarray(observation[self.reference_key], dtype=np.float32))
+                reference, layout = reference.unsqueeze(0).to(self.device), "rot6d"
+            actions = relative_to_absolute_pose_actions(actions, reference, layout)
         return actions.squeeze(0).cpu().numpy()
 
     def get_action(self, observation: dict) -> np.ndarray:

@@ -198,21 +198,31 @@ def test_audio_is_kept_with_its_stats_and_wrench_goes_into_the_state(tmp_path, m
         prepare.prepare_dataset(tmp_path / "raw", tmp_path / "bad", action="abs_eef", audio="nope")
 
 
-def test_wrap_roll_keeps_the_rotation_and_drop_episodes(tmp_path):
-    from scipy.spatial.transform import Rotation
-
-    state = np.array([[0, 0, 0, -3.1, 0.1, 0.2, 0.0], [0, 0, 0, 3.1, 0.1, 0.2, 0.0]], dtype=np.float32)
-    wrapped = prepare.wrap_roll(state)
-    assert np.all((wrapped[:, 3] >= 0) & (wrapped[:, 3] < 2 * np.pi)) and np.ptp(wrapped[:, 3]) < 0.1
-    np.testing.assert_allclose(Rotation.from_euler("xyz", wrapped[:, 3:6]).as_matrix(),
-                               Rotation.from_euler("xyz", state[:, 3:6]).as_matrix(), atol=1e-6)  # fmt: skip
+def test_relative_eef_state_and_rot6d_reference_pose(tmp_path):
+    from robot_imitation_glue.preprocessing import euler_state_to_rot6d_pose, relative_rot6d_pose
 
     _record(tmp_path / "raw", n_episodes=3)
-    prepare.prepare_dataset(tmp_path / "raw", tmp_path / "new", action="umi", umi_drop_n_last_frames=1,
-                            wrap_roll_angle=True, drop_episodes=[1])  # fmt: skip
+    prepare.prepare_dataset(tmp_path / "raw", tmp_path / "new", action="umi", state="relative_eef",
+                            umi_drop_n_last_frames=1, state_extras=["hole_in_tcp"], drop_episodes=[1])  # fmt: skip
     actions, dataset = _actions(tmp_path / "new")
     assert dataset.meta.total_episodes == 2 and len(actions) == 6
-    np.testing.assert_allclose(dataset[0]["observation.state"].numpy(), prepare.wrap_roll(START_STATE), atol=1e-6)
+    frame = dataset[0]
+    np.testing.assert_allclose(frame[prepare.EEF_POSE_KEY].numpy(), euler_state_to_rot6d_pose(START_STATE), atol=1e-6)
+    # the recorded pose never moves here: the previous pose in the current frame is the identity
+    identity = [0, 0, 0, 1, 0, 0, 0, 1, 0]
+    np.testing.assert_allclose(
+        frame["observation.state"].numpy(), [*identity, START_STATE[6], *HOLE_IN_TCP], atol=1e-6
+    )
+    representation = json.loads((tmp_path / "new" / "action_representation.json").read_text())
+    assert representation["reference_pose_key"] == prepare.EEF_POSE_KEY and representation["pose_layout"] == "rot6d"
+
+    # relative_rot6d_pose: a pose 1 cm further along the reference's own z axis is (0, 0, 0.01) from it
+    moved = START_STATE.copy()
+    moved[:3] += prepare.euler_state_to_se3(START_STATE)[:3, 2] * 0.01
+    relative = relative_rot6d_pose(euler_state_to_rot6d_pose(moved), euler_state_to_rot6d_pose(START_STATE))
+    np.testing.assert_allclose(relative, [0, 0, 0.01, 1, 0, 0, 0, 1, 0], atol=1e-6)
+    with pytest.raises(ValueError, match="relative_eef"):
+        prepare.prepare_dataset(tmp_path / "raw", tmp_path / "bad", action="umi", state="joints")
 
 
 def test_state_extras_can_select_entries(tmp_path):

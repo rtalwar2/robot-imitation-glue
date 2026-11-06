@@ -227,3 +227,50 @@ def test_relative_dit_dataset_and_agent_round_trip(tmp_path, monkeypatch):
 
 def test_absolute_checkpoints_stay_absolute(tmp_path):
     assert not make_agent(tmp_path).relative_actions
+
+
+def test_relative_dit_with_a_rot6d_reference_key(tmp_path, monkeypatch):
+    pytest.importorskip("lerobot.processor.se3_relative_action_processor")
+    from robot_imitation_glue.baseline.train_dit import DiTDataset
+    from robot_imitation_glue.preprocessing import euler_state_to_rot6d_pose, rot6d_pose_to_se3
+
+    state, relative = _pose_state_and_relative_chunk()
+    pose = euler_state_to_rot6d_pose(state)
+    se3 = rot6d_pose_to_se3(pose)
+    absolute = relative.clone().numpy()
+    absolute[:, :3] = se3[:3, 3] + (se3[:3, :3] @ relative[:, :3].numpy().T).T
+    absolute[:, 3:6], absolute[:, 6:9] = se3[:3, 0], se3[:3, 1]
+
+    class FakeLeRobotDataset:
+        features = {"img": None, "observation.state": None, "action": None, "observation.eef_pose": None}
+
+        def __getitem__(self, idx):
+            return {
+                "img": torch.rand(3, 16, 16),
+                "observation.state": torch.zeros(10),  # relative proprioception: no pose in it
+                "observation.eef_pose": torch.from_numpy(pose),
+                "action": torch.from_numpy(absolute),
+                "action_is_pad": torch.zeros(HORIZON, dtype=torch.bool),
+            }
+
+    dataset = DiTDataset(
+        FakeLeRobotDataset(), ["img"], "observation.state", "action", 8, HORIZON, 1.0, True, "observation.eef_pose"
+    )
+    np.testing.assert_allclose(dataset[0][2].numpy(), relative.numpy(), atol=1e-5)
+
+    policy = DiTPolicy(["img"], 10, relative.shape[1], HORIZON, hidden_dim=32, n_layers=2, n_heads=2)
+    checkpoint_path = tmp_path / "policy.ckpt"
+    save_checkpoint(
+        checkpoint_path,
+        policy,
+        Normalizer(torch.zeros(10), torch.ones(10)),
+        Normalizer(torch.zeros(relative.shape[1]), torch.ones(relative.shape[1])),
+        8,
+        extra={"relative_actions": True, "reference_key": "observation.eef_pose"},
+    )
+    with pytest.raises(ValueError, match="reference_key"):
+        DiTAgent(checkpoint_path, camera_key_mapping={"img": "img"}, state_key="state")
+    agent = DiTAgent(checkpoint_path, camera_key_mapping={"img": "img"}, state_key="state", reference_key="eef_pose")
+    monkeypatch.setattr(agent.policy, "sample", lambda *args, **kwargs: relative.unsqueeze(0))
+    observation = {"img": np.zeros((16, 16, 3), dtype=np.uint8), "state": np.zeros(10, np.float32), "eef_pose": pose}
+    np.testing.assert_allclose(agent._predict_chunk(observation), absolute, atol=1e-5)

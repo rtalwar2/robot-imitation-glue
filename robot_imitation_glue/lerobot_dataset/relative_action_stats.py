@@ -43,6 +43,7 @@ def episode_relative_action_chunks(
     horizon: int,
     n_obs_steps: int,
     drop_n_last_frames: int,
+    pose_layout: str = "euler",
 ) -> dict[int, tuple[np.ndarray, bool]]:
     """per episode: ((N_chunks * horizon, action_dim) relative actions, whether lerobot-train samples the episode).
 
@@ -58,7 +59,9 @@ def episode_relative_action_chunks(
         chunk_index = np.clip(starts[:, None] + offsets[None], first, last)
         chunk = torch.from_numpy(actions[chunk_index])  # (n_starts, horizon, action_dim)
         reference = torch.from_numpy(states[starts])  # (n_starts, state_dim)
-        relative = absolute_to_relative_pose_actions(chunk, reference).reshape(-1, actions.shape[-1]).numpy()
+        relative = (
+            absolute_to_relative_pose_actions(chunk, reference, pose_layout).reshape(-1, actions.shape[-1]).numpy()
+        )
         chunks[int(episode)] = (relative, sampled)
     return chunks
 
@@ -109,7 +112,11 @@ def write_relative_action_stats(
     n_obs_steps: int = N_OBS_STEPS,
     drop_n_last_frames: int = DROP_N_LAST_FRAMES,
     state_key: str = "observation.state",
+    pose_layout: str = "euler",
 ) -> None:
+    """`state_key` holds the reference pose: [xyz, euler] in its first 6 dims (`pose_layout` "euler", the policy's
+    observation.state) or [xyz, rot6d] (`pose_layout` "rot6d", e.g. observation.eef_pose, the policy's
+    `relative_actions_reference_key`)."""
     root = Path(root)
     files = sorted((root / "data").glob("*/*.parquet"))
     table = pd.concat(pd.read_parquet(f, columns=["index", "episode_index", "action", state_key]) for f in files)
@@ -117,7 +124,7 @@ def write_relative_action_stats(
     actions = np.stack(table["action"].to_numpy()).astype(np.float64)
     states = np.stack(table[state_key].to_numpy()).astype(np.float64)
     episodes = episode_relative_action_chunks(
-        actions, states, table["episode_index"].to_numpy(), horizon, n_obs_steps, drop_n_last_frames
+        actions, states, table["episode_index"].to_numpy(), horizon, n_obs_steps, drop_n_last_frames, pose_layout
     )
     relative = np.concatenate([chunks for chunks, sampled in episodes.values() if sampled])
 
@@ -130,9 +137,12 @@ def write_relative_action_stats(
         json.dumps(
             {
                 "action": "absolute target pose [x, y, z, rot6d(6), ...] in the base frame",
-                "policy_input": "relative: SE3RelativeActionsProcessorStep, frame of the latest observation.state pose",
+                "policy_input": f"relative: SE3RelativeActionsProcessorStep, frame of the latest {state_key} pose",
                 "stats": "meta/stats.json action = RELATIVE action statistics",
                 "use_relative_actions": True,
+                # the policy's relative_actions_reference_key: None = the [xyz, euler] start of observation.state
+                "reference_pose_key": None if pose_layout == "euler" else state_key,
+                "pose_layout": pose_layout,
                 "horizon": horizon,
                 "n_obs_steps": n_obs_steps,
                 "drop_n_last_frames": drop_n_last_frames,
@@ -152,6 +162,11 @@ if __name__ == "__main__":
     parser.add_argument("--horizon", type=int, default=HORIZON, help="policy.horizon of the training config")
     parser.add_argument("--n-obs-steps", type=int, default=N_OBS_STEPS, help="policy.n_obs_steps")
     parser.add_argument("--drop-n-last-frames", type=int, default=DROP_N_LAST_FRAMES, help="policy.drop_n_last_frames")
-    parser.add_argument("--state-key", default="observation.state", help="state feature, starts with [xyz, euler xyz]")
+    parser.add_argument("--state-key", default="observation.state", help="feature holding the reference pose")
+    parser.add_argument(
+        "--pose-layout", default="euler", choices=["euler", "rot6d"], help="[xyz, euler] or [xyz, rot6d]"
+    )
     args = parser.parse_args()
-    write_relative_action_stats(args.root, args.horizon, args.n_obs_steps, args.drop_n_last_frames, args.state_key)
+    write_relative_action_stats(
+        args.root, args.horizon, args.n_obs_steps, args.drop_n_last_frames, args.state_key, args.pose_layout
+    )

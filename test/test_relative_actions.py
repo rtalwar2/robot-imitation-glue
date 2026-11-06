@@ -31,8 +31,8 @@ class _FakeRelativePolicy:
     """Queues a chunk of relative actions (computed from the chunk's absolute targets and the state of the
     observation it is predicted from), like DiffusionPolicy with n_action_steps = len(chunk)."""
 
-    def __init__(self, absolute_chunk):
-        self.config = SimpleNamespace(use_relative_actions=True)
+    def __init__(self, absolute_chunk, reference_key=None):
+        self.config = SimpleNamespace(use_relative_actions=True, relative_actions_reference_key=reference_key)
         self.absolute_chunk = torch.from_numpy(np.stack(absolute_chunk))
         self.reset()
 
@@ -41,7 +41,10 @@ class _FakeRelativePolicy:
 
     def select_action(self, batch):
         if len(self._queues[ACTION]) == 0:
-            relative = absolute_to_relative_pose_actions(self.absolute_chunk.unsqueeze(0), batch[OBS_STATE])
+            key, layout = self.config.relative_actions_reference_key, "rot6d"
+            if key is None:
+                key, layout = OBS_STATE, "euler"
+            relative = absolute_to_relative_pose_actions(self.absolute_chunk.unsqueeze(0), batch[key], layout)
             self._queues[ACTION].extend(relative.transpose(0, 1))
         return self._queues[ACTION].popleft()
 
@@ -72,6 +75,31 @@ def test_agent_converts_a_chunk_back_with_the_pose_it_was_predicted_from():
     # after reset a new chunk is predicted from the new observation
     agent.reset()
     np.testing.assert_allclose(agent.get_action({"state": states[2]}), targets[0], atol=1e-5)
+
+
+def test_agent_uses_the_rot6d_reference_pose_key():
+    from robot_imitation_glue.preprocessing import euler_state_to_rot6d_pose
+
+    targets = [
+        _absolute_action([0.4, -0.1 + 0.01 * k, 0.3], Rotation.from_euler("xyz", [-3.1, 0.1, 0.5])) for k in range(2)
+    ]
+    policy = _FakeRelativePolicy(targets, reference_key="observation.eef_pose")
+    agent = LerobotAgent(
+        policy,
+        "cpu",
+        lambda obs: {
+            # a relative proprioception: nothing in it says where the robot is
+            OBS_STATE: torch.zeros(1, 10),
+            "observation.eef_pose": torch.from_numpy(euler_state_to_rot6d_pose(obs["state"])).unsqueeze(0),
+        },
+        _Identity(),
+        _Identity(),
+    )
+    # the Euler roll on either side of +-pi: the same pose
+    for roll, target in zip([3.1, -3.1], targets):
+        np.testing.assert_allclose(
+            agent.get_action({"state": _state([0.4, -0.1, 0.35], [roll, 0.1, 0.4])}), target, atol=1e-5
+        )
 
 
 def test_relative_action_chunks_follow_lerobot_sampling():

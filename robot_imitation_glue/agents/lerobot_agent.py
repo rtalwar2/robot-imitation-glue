@@ -52,7 +52,9 @@ class LerobotAgent(BaseAgent):
         Policies trained with UMI-style relative actions (`use_relative_actions`, see lerobot's
         se3_relative_action_processor.py) predict every action of a chunk in the frame of the pose observed when
         the chunk was predicted. That pose is cached here and the actions are converted back to absolute
-        [xyz, rot6d, ...] targets, so the agent's output has the same format for both kinds of policies.
+        [xyz, rot6d, ...] targets, so the agent's output has the same format for both kinds of policies. The pose is
+        the policy's `relative_actions_reference_key` observation ([xyz, rot6d], e.g. observation.eef_pose; the
+        observation_preprocessor must provide it) or, without one, the [xyz, euler] start of observation.state.
         """
         super().__init__()
         self.policy = policy
@@ -61,6 +63,8 @@ class LerobotAgent(BaseAgent):
         self.policy_preprocessor = policy_preprocessor
         self.policy_postprocessor = policy_postprocessor
         self.relative_actions = bool(getattr(policy.config, "use_relative_actions", False))
+        self.reference_key = getattr(policy.config, "relative_actions_reference_key", None)
+        self.pose_layout = "euler" if self.reference_key is None else "rot6d"
         self._chunk_reference_state = None
 
     def get_action(self, observation):
@@ -72,13 +76,13 @@ class LerobotAgent(BaseAgent):
         if self.relative_actions and len(self.policy._queues[ACTION]) == 0:
             # this call predicts a new chunk from this observation: its raw (unnormalized) pose is the reference
             # of every action of that chunk, as in training (the latest observation of the window)
-            self._chunk_reference_state = observation[OBS_STATE].detach().cpu().clone()
+            self._chunk_reference_state = observation[self.reference_key or OBS_STATE].detach().cpu().clone()
         with torch.no_grad():
             time_start = time.time()
             action = self.policy.select_action(self.policy_preprocessor(observation))
             action = self.policy_postprocessor(action)
             if self.relative_actions:
-                action = relative_to_absolute_pose_actions(action.cpu(), self._chunk_reference_state)
+                action = relative_to_absolute_pose_actions(action.cpu(), self._chunk_reference_state, self.pose_layout)
             time_end = time.time()
             logger.info(f"Lerobot agent inference took {((time_end - time_start)*1000):.2f} ms")
         return action.squeeze(0).cpu().numpy()
@@ -117,11 +121,12 @@ if __name__ == "__main__":
             batch[k] = v.unsqueeze(0)
 
     time_before = time.time()
-    reference_state = batch[OBS_STATE].clone()  # raw state, before the preprocessor normalizes it
+    reference_key = getattr(policy.config, "relative_actions_reference_key", None)
+    reference_state = batch[reference_key or OBS_STATE].clone()  # raw, before the preprocessor normalizes it
     action = policy_postprocessor(policy.select_action(policy_preprocessor(batch)))
     if getattr(policy.config, "use_relative_actions", False):
         # the policy predicts relative actions, compare the absolute target with the dataset (see LerobotAgent)
-        action = relative_to_absolute_pose_actions(action, reference_state)
+        action = relative_to_absolute_pose_actions(action, reference_state, "rot6d" if reference_key else "euler")
     action = action.squeeze(0)
     time_after = time.time()
     print(f"inferece took {time_after-time_before} s")

@@ -1,7 +1,7 @@
 {
   "dataset": {
-    "repo_id": "plugs_light_umi_xy",
-    "root": "datasets/plugs_light_umi_xy/",
+    "repo_id": "plugs_light_umi_rel",
+    "root": "datasets/plugs_light_umi_rel/",
     "episodes": null,
     "image_transforms": {
       "enable": true,
@@ -65,8 +65,8 @@
     "video_backend": "torchcodec"
   },
   "env": null,
-  "job_name": "plugs_light_umi_xy_wrist",
-  "output_dir": "outputs/train/plugs/plugs_light_umi_xy_wrist",
+  "job_name": "plugs_light_umi_rel_wrist_scene",
+  "output_dir": "outputs/train/plugs/plugs_light_umi_rel_wrist_scene",
   "resume": false,
   "seed": 2025,
   "num_workers": 8,
@@ -111,10 +111,18 @@
           320
         ]
       },
+      "observation.images.scene_image": {
+        "type": "VISUAL",
+        "shape": [
+          3,
+          180,
+          320
+        ]
+      },
       "observation.state": {
         "type": "STATE",
         "shape": [
-          18
+          21
         ]
       },
       "observation.audio.spectogram_values": {
@@ -196,6 +204,7 @@
     "scheduler_name": "cosine",
     "scheduler_warmup_steps": 500,
     "use_relative_actions": true,
+    "relative_actions_reference_key": "observation.eef_pose",
     "push_to_hub": false
   }
 }

@@ -12,9 +12,10 @@ example:
       --output-dir outputs/baseline-dit
 
 `--relative-actions`: UMI-style relative actions, as `policy.use_relative_actions` of the lerobot diffusion policy.
-The dataset keeps absolute EEF targets [xyz, rot6d, ...] (prepare_dataset --action umi) and a state that starts with
-[xyz, extrinsic xyz euler]; every action chunk is re-expressed in the frame of the observed pose before
-normalisation, and `DiTAgent` converts the predictions back to absolute targets with the pose they were predicted
+The dataset keeps absolute EEF targets [xyz, rot6d, ...] (prepare_dataset --action umi); every action chunk is
+re-expressed in the frame of the observed pose before normalisation. That pose is `--reference-key` as [xyz, rot6d]
+(e.g. observation.eef_pose of prepare_dataset --state relative_eef, not a policy input), or without it the
+[xyz, extrinsic xyz euler] start of the state; and `DiTAgent` converts the predictions back to absolute targets with the pose they were predicted
 from. Any image key can be an input, e.g. the spectrogram `observation.audio.spectogram_values` (encoded like a
 camera image).
 """
@@ -52,10 +53,14 @@ class DiTDataset(BCDataset):
         prediction_horizon: int,
         crop_ratio=1.0,
         relative_actions: bool = False,
+        reference_key: str | None = None,
     ):
         super().__init__(lerobot_dataset, image_keys, state_key, action_key, image_size, crop_ratio)
         self.prediction_horizon = prediction_horizon
         self.relative_actions = relative_actions
+        self.reference_key = reference_key
+        if reference_key is not None and reference_key not in self.dataset.features:
+            raise ValueError(f"reference key '{reference_key}' not found in the dataset")
 
     def __getitem__(self, idx: int):
         sample = self.dataset[idx]
@@ -69,7 +74,11 @@ class DiTDataset(BCDataset):
         if self.relative_actions:
             from lerobot.processor.se3_relative_action_processor import absolute_to_relative_pose_actions
 
-            actions = absolute_to_relative_pose_actions(actions.unsqueeze(0), proprio.unsqueeze(0)).squeeze(0)
+            if self.reference_key is None:
+                reference, layout = proprio, "euler"
+            else:
+                reference, layout = sample[self.reference_key].float(), "rot6d"
+            actions = absolute_to_relative_pose_actions(actions.unsqueeze(0), reference.unsqueeze(0), layout)[0]
         is_pad = sample[f"{self.action_key}_is_pad"]
         return images, proprio, actions, (~is_pad).float()
 
@@ -92,6 +101,7 @@ def make_dataset(args) -> DiTDataset:
         args.prediction_horizon,
         args.crop_ratio,
         args.relative_actions,
+        args.reference_key,
     )
 
 
@@ -196,7 +206,7 @@ def train(args) -> None:
                 action_normalizer,
                 args.image_size,
                 args.crop_ratio,
-                extra={"relative_actions": args.relative_actions},
+                extra={"relative_actions": args.relative_actions, "reference_key": args.reference_key},
             )
             print(f"Saved checkpoint to {checkpoint_path}")
 
@@ -240,6 +250,9 @@ def parse_args():
     )
     parser.add_argument(
         "--relative-actions", action="store_true", help="UMI-style relative actions (absolute EEF targets in the data)"
+    )
+    parser.add_argument(
+        "--reference-key", default=None, help="relative actions: the [xyz, rot6d] reference pose (default: the state)"
     )
     parser.add_argument("--device", type=str, default=None, help="cuda or cpu, defaults to cuda if available")
     parser.add_argument("--seed", type=int, default=42)
