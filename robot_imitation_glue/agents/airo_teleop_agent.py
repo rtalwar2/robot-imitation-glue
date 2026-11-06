@@ -305,13 +305,15 @@ def make_phone_agent(
 
     `phone_forward_axis` is the robot base axis ("+x", "-x", "+y", "-y") the top of the phone points to when the
     agent is created, i.e. moving the phone forward moves the TCP along that axis. Other keyword arguments (e.g.
-    `translation_scale`, `rotation_scale`, `enabled_axes`) go to airo-teleop's `Phone4PositionManipulator`.
+    `translation_scale`, `rotation_scale`, `enabled_axes`, `precision_scale`) go to airo-teleop's
+    `Phone4PositionManipulator`. The web UI's "precision" button toggles precision ("sniper") mode: while it is on,
+    the motion is scaled down by `precision_scale` (default 0.25, None disables it), like the VR trigger.
 
     returns the new TCP pose, use it with `airo_teleop_se3_action_to_pose`. With `control_gripper` (Android web UI),
     holding A closes and holding B opens the gripper of `env` at `gripper_speed` m/s (see `PhoneGripperAgent`);
     otherwise the gripper keeps its current width. With `control_gripper`, this also sets the speed of the gripper
-    itself to `gripper_speed`, so it moves smoothly between targets. The web UI's "Gripper Engaged" toggle is not used. The record
-    buttons of the web UI work in `collect_data` either way.
+    itself to `gripper_speed`, so it moves smoothly between targets. The record buttons of the web UI work in
+    `collect_data` either way.
     """
     from airo_teleop_agents.phone_teleop_agents import Phone4PositionManipulator
 

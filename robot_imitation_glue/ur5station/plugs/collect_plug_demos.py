@@ -1,5 +1,5 @@
 """
-Collect VR-teleoperated plug insertion demonstrations with ur_left.
+Collect teleoperated plug insertion demonstrations with ur_left (Meta Quest VR or an Android phone, TELEOP / --teleop).
 
 Only an operator at the station runs this (it moves the robot and the gripper, opens the wrist and scene cameras
 and the headset). Start ~/SensorCommDDS/run_sensors.sh first (the microphone spectrogram):
@@ -13,11 +13,17 @@ Each cycle:
    sheet and hovers above the plug's hole (pick_lube_hover.run_to_hover) without
    further prompts. It still asks if the hold is not confirmed, the big tag is not found (manual window) or the hover
    is unreachable. CONFIRM_EACH_PHASE / --confirm-each-phase: Enter before every phase instead.
-2. VR takeover: you teleoperate from the hover pose with the Meta Quest. The arm and gripper start exactly where they
-   are (holding the plug); nothing moves until you hold grip.
+2. Takeover: you teleoperate from the hover pose. The arm and gripper start exactly where they are (holding the
+   plug); nothing moves until you hold the clutch.
+   --teleop vr (Meta Quest):
      right controller: GRIP = move (clutch), + TRIGGER = precision mode, B = open gripper, A = close gripper
      left controller:  X = start recording / stop and save the episode
                        Y = cancel the episode being recorded; when not recording: end the takeover without an episode
+   --teleop phone (Android, airo-teleop web UI over the USB tether: https://<laptop IP on the tether>:4443, accept
+   the certificate warning, enter AR, then touch MOVE once to calibrate; the phone top points along
+   PHONE_FORWARD_AXIS):
+     hold MOVE = move (clutch), "precision" toggle = precision mode, hold A = close / B = open gripper
+     START = start recording, STOP = save the episode, CANCEL = cancel it; q (keyboard) ends the takeover
      keyboard (with the wrist camera window focused): Enter = X, d = cancel, q = end the takeover
    After a saved episode (or Y / q when not recording) the takeover ends.
 3. Enter: the arm lifts LIFT_AFTER_M straight up (release the plug first, B). Then reset the sheet (take the plug
@@ -92,6 +98,13 @@ TRANSLATION_SCALE = 1.0
 ROTATION_SCALE = 1.0
 PRECISION_SCALE = 0.25  # trigger held: motion scaled by this too
 HEADSET_IP = None  # None = USB
+
+# teleop device: "vr" (Meta Quest, settings above) or "phone" (Android web UI of airo-teleop, settings below)
+TELEOP = "phone"
+PHONE_FORWARD_AXIS = "+y"  # robot base axis the top of the phone points to at the start (as OPERATOR_FORWARD_AXIS)
+PHONE_TRANSLATION_SCALE = 0.5  # airo-teleop's default for the phone
+PHONE_ROTATION_SCALE = 1.0
+PHONE_PRECISION_SCALE = 0.25  # "precision" toggle on: motion scaled by this too
 
 # left-controller buttons in VrTeleopDevice's raw state
 X_INDEX, Y_INDEX, ENABLED_INDEX = 22, 23, 26
@@ -379,6 +392,28 @@ def left_buttons(raw_state):
     return bool(raw_state[X_INDEX] > 0.5), bool(raw_state[Y_INDEX] > 0.5)
 
 
+# the record controls of each teleop device, for the status messages
+CONTROLS = {
+    "vr": {"move": "hold GRIP to move", "start": "X", "stop": "X", "cancel": "Y", "end": "Y"},
+    "phone": {"move": "hold MOVE to move", "start": "START", "stop": "STOP", "cancel": "CANCEL", "end": "q"},
+}
+
+
+def teleop_kind(device):
+    """ "vr" for the Quest (raw state vector), "phone" for the airo-teleop phone (raw inputs dict)."""
+    return "vr" if hasattr(device, "get_raw_state") else "phone"
+
+
+def record_buttons(device):
+    """(start, stop, cancel) held on the teleop device. VR: X is start and stop, Y cancel (left_buttons). Phone: the
+    web UI's START / STOP / CANCEL buttons."""
+    if teleop_kind(device) == "vr":
+        x, y = left_buttons(device.get_raw_state())
+        return x, x, y
+    raw_inputs = getattr(device, "last_raw_inputs", None) or {}
+    return tuple(bool(raw_inputs.get(name)) for name in ("startRecording", "stopRecording", "cancelRecording"))
+
+
 def show(window, observation, recording, n_episodes, status):
     vis = cv2.cvtColor(observation["wrist_image"], cv2.COLOR_RGB2BGR)
     if "scene_image" in observation:
@@ -394,7 +429,7 @@ def show(window, observation, recording, n_episodes, status):
 
 
 def takeover(env, agent, recorder, hole_pose, frequency=FREQUENCY):  # noqa: C901
-    """VR teleop from the current pose until an episode is saved or the operator ends it.
+    """Teleop (VR or phone) from the current pose until an episode is saved or the operator ends it.
 
     `hole_pose`: the target hole (4x4, base frame, z = sheet normal), recorded with every step (hole_observation).
 
@@ -408,21 +443,24 @@ def takeover(env, agent, recorder, hole_pose, frequency=FREQUENCY):  # noqa: C90
     # the gripper already holds the plug at this width (force-limited grip): do not re-send it as a position target
     env._last_gripper_command = float(np.asarray(env.get_gripper_opening()).ravel()[0])
     device = agent.teleop_device
-    window = "VR takeover (X / Enter: record start/stop, Y / d: cancel, q: end)"
+    c = CONTROLS[teleop_kind(device)]
+    window = "takeover (Enter: record start/stop, d: cancel, q: end)"
     cv2.namedWindow(window, cv2.WINDOW_NORMAL)
     control_period = 1.0 / frequency
     target_pose, target_gripper = env.get_robot_pose_se3(), env.get_gripper_opening()
-    recording, n_steps, previous_buttons, warned_stale = False, 0, (True, True), False
-    status = "hold GRIP to move; X starts recording"
+    recording, n_steps, previous_buttons, warned_stale = False, 0, (True, True, True), False
+    status = f"{c['move']}; {c['start']} starts recording"
     print(f"\n[takeover] {status}")
     try:
         while True:
             cycle_end = time.time() + control_period
             observation = env.get_observations()
             action = agent.get_action(observation)
-            x, y = left_buttons(device.get_raw_state())
-            x_pressed, y_pressed = x and not previous_buttons[0], y and not previous_buttons[1]
-            previous_buttons = (x, y)  # starts as pressed: a button held when the takeover starts does not count
+            buttons = record_buttons(device)
+            start_pressed, stop_pressed, cancel_pressed = (
+                b and not before for b, before in zip(buttons, previous_buttons)
+            )
+            previous_buttons = buttons  # starts as pressed: a button held when the takeover starts does not count
             key = show(window, observation, recording, recorder.n_recorded_episodes, status)
             stale = stale_sensors(observation)
             if stale and not warned_stale:
@@ -432,14 +470,14 @@ def takeover(env, agent, recorder, hole_pose, frequency=FREQUENCY):  # noqa: C90
                 view = {**observation, **hole_observation(hole_pose, euler_state_to_se3(observation["robot_pose"]))}
                 log_step(view, recording, recorder.n_recorded_episodes, status, gripper_target=action[-1])
 
-            if x_pressed or key in ENTER_KEYS:
+            if (start_pressed and not recording) or (stop_pressed and recording) or key in ENTER_KEYS:
                 if not recording:
                     recorder.start_episode()
-                    recording, n_steps, status = True, 0, "recording: X saves, Y cancels"
+                    recording, n_steps, status = True, 0, f"recording: {c['stop']} saves, {c['cancel']} cancels"
                     log_status(f"episode {recorder.n_recorded_episodes}: recording")
                 elif n_steps == 0:
                     recorder.delete_episode()  # nothing recorded yet: an empty episode cannot be saved
-                    recording, status = False, "empty episode dropped; X records again, Y ends the takeover"
+                    recording, status = False, f"empty episode dropped; {c['start']} records again, {c['end']} ends"
                 else:
                     recording = False
                     recorder.save_episode()
@@ -447,10 +485,10 @@ def takeover(env, agent, recorder, hole_pose, frequency=FREQUENCY):  # noqa: C90
                     print(f"[takeover] episode saved: {n_steps} steps ({recorder.n_recorded_episodes} this session)")
                     return "saved"
                 print(f"[takeover] {status}")
-            elif y_pressed or key == ord("d") or key == ord("q"):
+            elif cancel_pressed or key == ord("d") or key == ord("q"):
                 if recording:
                     recorder.delete_episode()
-                    recording, status = False, "episode cancelled; X records again, Y ends the takeover"
+                    recording, status = False, f"episode cancelled; {c['start']} records again, {c['end']} ends"
                     print(f"[takeover] {status}")
                     if key == ord("q"):
                         return "ended"
@@ -486,6 +524,32 @@ def takeover(env, agent, recorder, hole_pose, frequency=FREQUENCY):  # noqa: C90
             recorder.delete_episode()
 
 
+def make_teleop_agent(env, teleop):
+    """The VR (Meta Quest) or phone (Android web UI) agent for the arm and gripper of `env`; both return
+    [absolute pose (9), gripper width]."""
+    from robot_imitation_glue.agents.airo_teleop_agent import make_phone_agent, make_vr_agent
+
+    if teleop == "vr":
+        return make_vr_agent(
+            env, hand=VR_HAND, operator_forward_axis=OPERATOR_FORWARD_AXIS, translation_scale=TRANSLATION_SCALE,
+            rotation_scale=ROTATION_SCALE, precision_scale=PRECISION_SCALE, ip_address=HEADSET_IP,
+        )  # fmt: skip
+    from airo_teleop_phone.config_phone import PhoneConfig, PhoneOS
+
+    from robot_imitation_glue.ur5station.plugs import gripper as gripper_module
+
+    print(
+        "[phone] open https://<this laptop's IP on the USB tether>:4443 on the phone (accept the certificate "
+        "warning), start AR, then touch MOVE once: that calibrates the phone. The top of the phone points along "
+        f"the robot's {PHONE_FORWARD_AXIS} axis."
+    )
+    return make_phone_agent(
+        env, PhoneConfig(phone_os=PhoneOS.ANDROID), phone_forward_axis=PHONE_FORWARD_AXIS,
+        gripper_speed=gripper_module.GRIPPER_SPEED, translation_scale=PHONE_TRANSLATION_SCALE,
+        rotation_scale=PHONE_ROTATION_SCALE, precision_scale=PHONE_PRECISION_SCALE,
+    )  # fmt: skip
+
+
 def lift(ur_left, height=LIFT_AFTER_M):
     pose = ur_left.get_tcp_pose()
     pose[2, 3] += height
@@ -500,6 +564,7 @@ def main():  # noqa: C901
     pick_lube_hover.add_arguments(parser, plug_type=PLUG_TYPE, target_hole=None, lubricate=LUBRICATE)
     parser.add_argument("--dataset", default=DATASET_DIR, help="LeRobot dataset dir (appended to if it exists)")
     parser.add_argument("--frequency", type=float, default=FREQUENCY)
+    parser.add_argument("--teleop", choices=("vr", "phone"), default=TELEOP)
     parser.add_argument("--spectrogram", action=argparse.BooleanOptionalAction, default=RECORD_SPECTROGRAM)
     parser.add_argument("--tof", action=argparse.BooleanOptionalAction, default=RECORD_TOF)
     parser.add_argument("--scene-camera", action=argparse.BooleanOptionalAction, default=RECORD_SCENE_CAMERA)
@@ -515,7 +580,6 @@ def main():  # noqa: C901
 
     from airo_robots.manipulators.hardware.ur_rtde import URrtde
 
-    from robot_imitation_glue.agents.airo_teleop_agent import make_vr_agent
     from robot_imitation_glue.collect_data import example_recording_observation
     from robot_imitation_glue.dataset_recorder import LeRobotDatasetRecorder
     from robot_imitation_glue.ur5station.plugs import gripper as gripper_module
@@ -535,10 +599,7 @@ def main():  # noqa: C901
         ur_left, gripper, camera, spectrogram=spectrogram, tof=tof, scene_camera=scene_camera,
         scene_depth=args.scene_camera and args.scene_depth,
     )  # fmt: skip
-    agent = make_vr_agent(
-        env, hand=VR_HAND, operator_forward_axis=OPERATOR_FORWARD_AXIS, translation_scale=TRANSLATION_SCALE,
-        rotation_scale=ROTATION_SCALE, precision_scale=PRECISION_SCALE, ip_address=HEADSET_IP,
-    )  # fmt: skip
+    agent = make_teleop_agent(env, args.teleop)
     # + target_pose / target_gripper (collect_data) and hole / hole_in_tcp
     example = {**example_recording_observation(env, agent), **hole_observation(np.eye(4), np.eye(4))}
     recorder = LeRobotDatasetRecorder(
@@ -584,7 +645,10 @@ def main():  # noqa: C901
                     raise SystemExit("[ft] no F/T bias captured at home this cycle; not recording uncorrected F/T")
                 log["wrench_bias"] = env.wrench_bias.tolist()
                 hole_pose = np.asarray(log["hole_pose_in_base"])
-                log_status(f"cycle {cycle}: hovering above hole {hole['index']} -- VR takeover (X records)")
+                log_status(
+                    f"cycle {cycle}: hovering above hole {hole['index']} -- {args.teleop} takeover "
+                    f"({CONTROLS[args.teleop]['start']} records)"
+                )
                 result = takeover(env, agent, recorder, hole_pose, args.frequency)
                 log_status(f"cycle {cycle}: takeover ended ({result}), {recorder.n_recorded_episodes} saved")
                 log.update({"takeover": result, "episodes_this_session": recorder.n_recorded_episodes})

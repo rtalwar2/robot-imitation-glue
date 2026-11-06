@@ -375,3 +375,43 @@ def test_rerun_blueprint_builds_for_every_stream_combination():
     for scene in (False, True):
         for extra in ({}, {"scene_depth": scene, "spectrogram": False, "tof": True}):
             demos.rerun_blueprint(scene=scene, **extra)
+
+
+class FakePhoneDevice:
+    """The airo-teleop phone: record buttons in `last_raw_inputs`, advanced by FakeAgent like FakeDevice."""
+
+    def __init__(self, presses):
+        self.presses, self.i = presses, -1
+
+    @property
+    def last_raw_inputs(self):
+        return {name: True for name in self.presses[min(self.i, len(self.presses) - 1)]}
+
+
+def make_phone(presses, actions):
+    robot = FakeRobot()
+    env = demos.PlugStation(robot, FakeGripper(), FakeCamera())
+    return env, robot, FakeAgent(FakePhoneDevice(presses), actions), FakeRecorder()
+
+
+def test_phone_start_and_stop_buttons_record_and_save():
+    presses = [(), ("startRecording",), (), (), ("stopRecording",)]
+    env, robot, agent, recorder = make_phone(presses, [action(0.2)] * 5)
+    assert demos.takeover(env, agent, recorder, HOLE) == "saved"
+    assert recorder.started == 1 and recorder.saved == 1 and len(recorder.steps) == 3
+
+
+def test_phone_start_while_recording_and_stop_while_idle_do_nothing():
+    presses = [(), ("stopRecording",), (), ("startRecording",), (), ("startRecording",), (), ("stopRecording",)]
+    env, robot, agent, recorder = make_phone(presses, [action(0.2)] * 8)
+    assert demos.takeover(env, agent, recorder, HOLE) == "saved"
+    assert recorder.started == 1 and len(recorder.steps) == 4
+
+
+def test_phone_cancel_drops_the_episode(monkeypatch):
+    presses = [(), ("startRecording",), (), ("cancelRecording",), ()]
+    env, robot, agent, recorder = make_phone(presses, [action(0.2)] * 5)
+    keys = iter([255] * 5 + [ord("q")])  # q on the keyboard ends the takeover (the phone has no end button)
+    monkeypatch.setattr(demos, "show", lambda *a, **k: next(keys))
+    assert demos.takeover(env, agent, recorder, HOLE) == "ended"
+    assert recorder.started == 1 and recorder.deleted == 1 and recorder.saved == 0
