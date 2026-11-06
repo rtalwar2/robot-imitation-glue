@@ -18,3 +18,16 @@ experimenter, who has seen the scene camera).
   0.2 mm/N is far softer than the rubber alone should be: the 2 mm sheet / its mount deflects too. Robot signals
   cannot split plug vs sheet compliance -- a candidate place where the scene camera (which sees the sheet move)
   adds information.
+
+### 2026-11-07, M1 pre-registration (written BEFORE any fit)
+- Split of the 12 raw demos: fit = episodes 0, 2, 4, 6, 8, 10; held-out = 1, 3, 5, 9, 11; ep7 (dropped plug,
+  recovered) = stress case, reported separately. Same split for every later twin (A, B, oracle).
+- M1a, reduced-order oracle physics (`oracle_reduced.py`, numpy, driven by the MEASURED TCP pose and gripper):
+  - force: Fz = k * max(0, z_c - z_tcp) (plug + sheet compliance; the UR is rigid in contact, see above)
+  - insertion: a lip of N = 8 segments around the hole; during a push the force is shared over the segments with an
+    off-centre lever: F_i = F/N * max(0, 1 + lam * (d . u_i) / R), d = TCP xy - plug centre, R = 10 mm (hole radius);
+    plug centre = gripper xy at the release + a fitted constant bias; a segment snaps through once F_i > f_snap,
+    for good. Partially in = first segment through, seated = all through.
+  - parameters: k, z_c, lam, f_snap, bias (2). Fit (oracle: uses the seat labels) on the fit episodes.
+- Kill criterion (fixed now): on the 5 held-out demos, Fz RMSE <= 30 % of the real peak Fz AND |seat frame error|
+  <= 10 frames on >= 4/5. If the oracle fails, M2 (A vs B) is moot; report it.
