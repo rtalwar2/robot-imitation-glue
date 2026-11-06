@@ -16,8 +16,9 @@ collect_data records the absolute target of every step (`target_pose` [xyz, rot6
 `--cameras`: the images to keep, as `observation.images.<name>`; all other images are dropped
 `--state-extras`: recorded vectors appended to `observation.state`, after the state (e.g. `hole_in_tcp`, the target
     hole's position and normal in the TCP frame, recorded by ur5station/plugs/collect_plug_demos.py); the eef state
-    stays first, so the UMI relative actions are unaffected (e.g. also `wrench_corrected`, the force-torque reading;
-    lerobot's diffusion policy only conditions on `observation.state`, so a force input has to go in here)
+    stays first, so the UMI relative actions are unaffected. `key:0,1,3` appends only those entries (e.g.
+    `hole_in_tcp:0,1,3,4,5`: the hole's x, y and normal, without its z). Force-torque (`wrench_corrected`) goes in
+    here too: lerobot's diffusion policy only conditions on `observation.state`
 `--audio`: a recorded spectrogram image (e.g. `spectogram_values`, recorded by collect_plug_demos), kept as
     `observation.audio.spectogram_values`, the key the diffusion_audio policy's audio encoder reads. Its mean / std
     over the prepared frames go to `audio_stats.json` in the new dataset: the policy's `audio_norm_mean/std`
@@ -112,6 +113,12 @@ def wrap_roll(state) -> np.ndarray:
     return state
 
 
+def parse_state_extra(extra: str) -> tuple[str, tuple[int, ...] | None]:
+    """`key` -> (key, None): the whole vector; `key:0,1,3` -> (key, (0, 1, 3)): those entries only."""
+    key, _, indices = extra.partition(":")
+    return key, tuple(int(i) for i in indices.split(",")) if indices else None
+
+
 def _stack(frames: pd.DataFrame, key: str) -> np.ndarray:
     """(N, D) array of a feature; lerobot stores 1-element features as a scalar per frame."""
     values = np.stack(frames[key].to_numpy()).astype(np.float64)
@@ -194,6 +201,7 @@ def prepare_dataset(  # noqa: C901
         raise ValueError(
             "--action umi needs --state eef, the relative actions are expressed in the frame of that pose"
         )
+    extras = [parse_state_extra(extra) for extra in state_extras]
     lookup = actions_lookup(root, action, keep_idle, IK_SOLVERS[ik] if ik else None)
     action_dim = len(next(a for a in lookup.values() if a is not None))
     renamed = {"state": "observation.state", **{camera: f"observation.images.{camera}" for camera in cameras}}
@@ -212,11 +220,15 @@ def prepare_dataset(  # noqa: C901
         kept["action"] = {**features["action"], "shape": (action_dim,)}
         if state == "joints":
             kept["observation.state"] = {**features["state"], "shape": (features["joints"]["shape"][0] + 1,)}
-        for key in state_extras:
+        extra_dim = 0
+        for key, indices in extras:
             if key not in features or len(features[key]["shape"]) != 1:
                 raise ValueError(f"--state-extras {key}: not a recorded vector feature of {root}")
+            size = features[key]["shape"][0]
+            if indices is not None and not all(0 <= i < size for i in indices):
+                raise ValueError(f"--state-extras {key}: indices {indices} out of range for its {size} values")
+            extra_dim += size if indices is None else len(indices)
         if state_extras:
-            extra_dim = sum(features[key]["shape"][0] for key in state_extras)
             state_feature = kept["observation.state"]
             kept["observation.state"] = {
                 **state_feature,
@@ -237,7 +249,9 @@ def prepare_dataset(  # noqa: C901
             new_frame["observation.state"] = concatenate_state(frame["joints"].numpy(), frame["gripper_state"].numpy())
         if state_extras:
             parts = [np.asarray(new_frame["observation.state"], dtype=np.float32).reshape(-1)]
-            parts += [np.asarray(frame[key], dtype=np.float32).reshape(-1) for key in state_extras]
+            for key, indices in extras:
+                values = np.asarray(frame[key], dtype=np.float32).reshape(-1)
+                parts.append(values if indices is None else values[list(indices)])
             new_frame["observation.state"] = np.concatenate(parts)
         new_frame["action"] = frame_action
         if audio:

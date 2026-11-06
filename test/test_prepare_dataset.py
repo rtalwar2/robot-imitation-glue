@@ -213,3 +213,16 @@ def test_wrap_roll_keeps_the_rotation_and_drop_episodes(tmp_path):
     actions, dataset = _actions(tmp_path / "new")
     assert dataset.meta.total_episodes == 2 and len(actions) == 6
     np.testing.assert_allclose(dataset[0]["observation.state"].numpy(), prepare.wrap_roll(START_STATE), atol=1e-6)
+
+
+def test_state_extras_can_select_entries(tmp_path):
+    assert prepare.parse_state_extra("hole_in_tcp") == ("hole_in_tcp", None)
+    assert prepare.parse_state_extra("hole_in_tcp:0,1,3") == ("hole_in_tcp", (0, 1, 3))
+    _record(tmp_path / "raw", n_episodes=1)
+    prepare.prepare_dataset(tmp_path / "raw", tmp_path / "new", action="umi", umi_drop_n_last_frames=1,
+                            state_extras=["hole_in_tcp:0,1,3,4,5"])  # fmt: skip
+    _, dataset = _actions(tmp_path / "new")
+    np.testing.assert_allclose(dataset[0]["observation.state"].numpy()[len(START_STATE) :],
+                               HOLE_IN_TCP[[0, 1, 3, 4, 5]], atol=1e-6)  # fmt: skip
+    with pytest.raises(ValueError, match="out of range"):
+        prepare.prepare_dataset(tmp_path / "raw", tmp_path / "bad", action="umi", state_extras=["hole_in_tcp:6"])
