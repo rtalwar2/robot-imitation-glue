@@ -1,0 +1,6 @@
+v1_base: LOO seat within 10 frames 0/6, rmse 0.11, errors [None, -49, None, None, -108, None]
+v2_recentre: LOO seat within 10 frames 0/6, rmse 0.11, errors [None, -48, None, None, -113, None]
+v3_tilt: LOO seat within 10 frames 2/6, rmse 0.10, errors [-179, -48, None, -1, None, -5]
+v4_fatigue: LOO seat within 10 frames 1/6, rmse 0.11, errors [None, -48, None, -3, -20, None]
+v5_recentre_fatigue: LOO seat within 10 frames 0/6, rmse 0.12, errors [None, -48, None, None, -107, None]
+v6_all: LOO seat within 10 frames 0/6, rmse 0.13, errors [-181, -50, None, None, None, None]

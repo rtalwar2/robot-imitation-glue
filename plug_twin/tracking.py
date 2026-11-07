@@ -33,11 +33,19 @@ def main():
         contact = data[data.fz > 10]
     slope, intercept = np.polyfit(contact.fz, contact.dz_mm, 1)
     result = {
-        "free_air_dz_mm": {"median": float(free.dz_mm.median()), "p05": float(free.dz_mm.quantile(0.05)),
-                           "p95": float(free.dz_mm.quantile(0.95)), "n": int(len(free))},
-        "contact_dz_mm_vs_fz": {"slope_mm_per_N": float(slope), "intercept_mm": float(intercept),
-                                "stiffness_N_per_mm": float(1 / slope) if slope else None, "n": int(len(contact)),
-                                "fz_sign_used": "negative" if (contact.fz < 0).all() else "positive"},
+        "free_air_dz_mm": {
+            "median": float(free.dz_mm.median()),
+            "p05": float(free.dz_mm.quantile(0.05)),
+            "p95": float(free.dz_mm.quantile(0.95)),
+            "n": int(len(free)),
+        },
+        "contact_dz_mm_vs_fz": {
+            "slope_mm_per_N": float(slope),
+            "intercept_mm": float(intercept),
+            "stiffness_N_per_mm": float(1 / slope) if slope else None,
+            "n": int(len(contact)),
+            "fz_sign_used": "negative" if (contact.fz < 0).all() else "positive",
+        },
         "contact_dz_mm": {"median": float(contact.dz_mm.median()), "min": float(contact.dz_mm.min())},
     }
     json.dump(result, open(OUT, "w"), indent=2)

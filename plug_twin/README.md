@@ -39,3 +39,24 @@ experimenter, who has seen the scene camera).
 - The held-out set has now been seen once. Protocol from here (so the held-out test stays honest): further oracle
   STRUCTURES are compared by leave-one-out CV on the 6 fit episodes only; exactly one final oracle is then evaluated
   once on the held-out set, and that result is the M1 verdict. Every variant tried is listed here.
+
+### 2026-11-07, M1 VERDICT: the reduced oracle FAILS the pre-registered kill criterion
+- LOO-CV on the 6 fit episodes (`oracle_variants.py`, `out/oracle_variants.log`), seat within +-10 frames:
+  v1 base 0/6, v2 re-centre 0/6, v3 tilt 2/6, v4 fatigue 1/6, v5 re-centre+fatigue 0/6, v6 all 0/6; force RMSE
+  10-13 % of peak in every variant.
+- Final oracle = v3 (TCP-tilt lever), fitted on the 6 fit episodes, ONE held-out evaluation (`final_oracle.py`,
+  `out/final_oracle.json`): force RMSE 8-12 % of peak on 5/5 (pass); seat within +-10 frames 1/5 (ep5 -4; eps 1, 3,
+  9, 11 never seat in the model) => FAIL. The fit episodes are matched almost exactly (4/6 within 2 frames):
+  the model memorises, it does not predict.
+- What the model CAN predict on held-out: the first partial insertion (346 vs 345, 369 vs 376, 510 vs 513; 548 vs
+  576) and the force profile. What it cannot: which later push completes the seating.
+- Scene-camera resting offset (`scene_offset.py`): the plug resting on the hole looks centred from below (< 0.1 mm)
+  in every episode -- the dark disk at rest is the hole, so this measurement gives the twin nothing; the release vs
+  tag-hole offset only shows the known tag bias (~(-10, -9) mm).
+- Interpretation (not yet decided -- user's call, the gate is pre-registered):
+  1. as specified (deterministic replay, +-10 frames) the plug twin is not reachable with a reduced model driven by
+     robot signals, even with the labels in the fit => M2 as designed is moot;
+  2. seating looks stochastic given the robot trajectory: a stochastic twin (a per-push seating hazard) judged on
+     distributional calibration (likelihood / Brier of seating per push, seat-push index) is the natural
+     reformulation -- a CHANGE of the M1 criterion that must be pre-registered anew;
+  3. a full MuJoCo snap-fit with the real plug shape might predict more, at much higher cost, with no evidence yet.

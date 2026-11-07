@@ -44,10 +44,22 @@ def main():
     print(df.round(2).to_string(index=False))
     held = df[df.gripper_mm > 15]  # pushing while still holding the plug vs with closed empty fingers
     print("\npushes:", len(df), " with closed fingers:", int((df.gripper_mm < 15).sum()))
-    print("stiffness N/mm median (closed fingers):", round(df[df.gripper_mm < 15].stiffness_N_per_mm.median(), 1),
-          " IQR", df[df.gripper_mm < 15].stiffness_N_per_mm.quantile([0.25, 0.75]).round(1).tolist())
-    print("travel mm median:", round(df.travel_mm.median(), 2), " peak Fz median:", round(df.peak_fz.median(), 1),
-          " max:", round(df.peak_fz.max(), 1), " held-plug pushes:", len(held))
+    print(
+        "stiffness N/mm median (closed fingers):",
+        round(df[df.gripper_mm < 15].stiffness_N_per_mm.median(), 1),
+        " IQR",
+        df[df.gripper_mm < 15].stiffness_N_per_mm.quantile([0.25, 0.75]).round(1).tolist(),
+    )
+    print(
+        "travel mm median:",
+        round(df.travel_mm.median(), 2),
+        " peak Fz median:",
+        round(df.peak_fz.median(), 1),
+        " max:",
+        round(df.peak_fz.max(), 1),
+        " held-plug pushes:",
+        len(held),
+    )
     json.dump(df.describe().to_dict(), open("plug_twin/out/pushes_summary.json", "w"), indent=1)
 
 
