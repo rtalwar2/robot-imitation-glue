@@ -31,3 +31,11 @@ experimenter, who has seen the scene camera).
   - parameters: k, z_c, lam, f_snap, bias (2). Fit (oracle: uses the seat labels) on the fit episodes.
 - Kill criterion (fixed now): on the 5 held-out demos, Fz RMSE <= 30 % of the real peak Fz AND |seat frame error|
   <= 10 frames on >= 4/5. If the oracle fails, M2 (A vs B) is moot; report it.
+
+### 2026-11-07, M1a oracle v1 result (`oracle_reduced.py`, `out/oracle_reduced.json`)
+- Fit (DE, 6 params): k = 5.6 N/mm, z_c = 90.4 mm, lam = 0.40, f_snap = 6.4 N/segment, plug-centre bias (-12.4, 0.7) mm.
+- Held-out: Fz RMSE 8-12 % of peak on 5/5 (passes the 30 % bar easily) but seat frame within +-10 frames on only
+  1/5 (3/5 never seat in the model, ep5 63 frames early) => v1 FAILS the kill criterion.
+- The held-out set has now been seen once. Protocol from here (so the held-out test stays honest): further oracle
+  STRUCTURES are compared by leave-one-out CV on the 6 fit episodes only; exactly one final oracle is then evaluated
+  once on the held-out set, and that result is the M1 verdict. Every variant tried is listed here.
