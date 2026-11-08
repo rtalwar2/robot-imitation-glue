@@ -89,3 +89,8 @@ permanent).
 - B1 (`camera.py`, `out/camera_check.png`): the wrist camera model (fx = 931/4 at 320x180, hand-eye pose from
   camera_pose_left_wrist.json) projects the tag-estimated hole rim onto the real target hole in the hover, high and
   final frames, a few mm off (the known tag error) -> usable for back-projecting a photo texture of the sheet.
+- B2 (`hole_register.py`, `out/hole_register.png`): per-episode hole centre from the FIRST wrist frame (the see-through
+  hole is the bright opening nearest the projected tag estimate; its centroid's camera ray intersected with the
+  tag's sheet plane). Sits on the opening in 12/12 episodes; the projected 10 mm rim matches the opening's size
+  (confirms fx). The tag estimate is off by (-3..-18, -2.5..-6) mm, mean ~(-10, -4) mm: a consistent bias plus a few
+  mm per episode. Uses only per-recording inputs (robot pose, first wrist frame, tag), so it is legal for any twin.
