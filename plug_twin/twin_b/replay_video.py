@@ -1,0 +1,68 @@
+"""A full twin B replay of a recorded demo's MOTION: the physics decides the plug's state, the renderer shows it,
+the audio follows the twin's own snaps. Side by side with the real wrist camera and spectrogram.
+usage (~/tools/splat_env): python plug_twin/twin_b/replay_video.py <episode> [fit|held-out]
+"""
+
+import json
+import sys
+from pathlib import Path
+
+import av
+import cv2
+import numpy as np
+
+sys.path.insert(0, str(Path(__file__).resolve().parent))
+import audio  # noqa: E402
+import physics  # noqa: E402
+import render  # noqa: E402
+
+STATE_NAMES = {0: "on the hole", 1: "partly in", 2: "seated"}
+
+
+def main(ep, tag):
+    z = np.load(f"{audio.CACHE}/ep{ep}.npz")
+    pose, grip, fz_real = z["pose"].astype(float), z["grip"].astype(float), z["wrench"][:, 2]
+    sim = physics.simulate(pose, grip)
+    spec = audio.generate(sim["fz"], sim["plug_state"], sim["events"], grip, pose)
+    labels = json.load(open(audio.LABELS))
+    seat_real = labels[str(ep)]["seated_frame"]
+    seat_twin = next((t for t, k in sim["events"] if k == "seat_snap"), None)
+    path = Path(__file__).resolve().parents[1] / f"out/show/twin_replay_ep{ep}_{tag}.mp4"
+    out = av.open(str(path), "w")
+    s = out.add_stream("libx264", rate=10)
+    s.width, s.height, s.pix_fmt = 1280, 512, "yuv420p"
+    for t in range(len(pose)):
+        held = t < sim["release"]
+        img = render.render_wrist(
+            pose[t], grip[t], sim["plug_pose"][t], plug_in_gripper=held, plug_state=sim["plug_state"][t]
+        )
+        top = cv2.resize(np.hstack([z["wrist"][t], img]), (1280, 360))
+        specs = [
+            cv2.applyColorMap(np.ascontiguousarray(w.T[::-1]), cv2.COLORMAP_VIRIDIS)[..., ::-1]
+            for w in (z["spec"][t], spec[t])
+        ]
+        bottom = cv2.resize(np.hstack(specs), (1280, 152))
+        frame = np.vstack([top, bottom])
+        state = "in gripper" if held else STATE_NAMES[int(sim["plug_state"][t])]
+        cv2.putText(
+            frame,
+            f"REAL ep{ep} ({tag}) f{t}  Fz {fz_real[t]:.0f} N  seat@{seat_real}",
+            (8, 22),
+            0,
+            0.55,
+            (255, 255, 0),
+            2,
+        )
+        cv2.putText(
+            frame, f"TWIN B  {state}  Fz {sim['fz'][t]:.0f} N  seat@{seat_twin}", (648, 22), 0, 0.55, (0, 255, 255), 2
+        )
+        for p in s.encode(av.VideoFrame.from_ndarray(np.ascontiguousarray(frame), format="rgb24")):
+            out.mux(p)
+    for p in s.encode():
+        out.mux(p)
+    out.close()
+    print(path, "twin seat", seat_twin, "real seat", seat_real, "events", sim["events"][:12])
+
+
+if __name__ == "__main__":
+    main(int(sys.argv[1]), sys.argv[2] if len(sys.argv) > 2 else "fit")

@@ -4,6 +4,7 @@ real frames (instead of a hand-made dark disk with the hole's back-light leaking
 Starting from the empty-cell splat (splat_pruned.pt), fine-tune one copy per state on the FIT episodes' frames of that
 state (states from the scene-camera labels -- B uses the instrumentation):
   "on_hole": from the release (+3) until the first push (Fz > 5 N): the plug rests on the hole, not inserted
+  "partial": from the labelled partial insertion (+2) until the seat (-1): one side of the lip through
   "seated":  from the seated frame (+3) to the end of the episode (incl. the lift: many views of the seated plug)
 Only the fingers are masked out of the loss: the finger sprite at the frame's gripper width (twin_b/render), dilated.
 Runs in ~/tools/splat_env. Outputs out/splat/state_{on_hole,seated}.pt + val renders.
@@ -23,6 +24,8 @@ import camera  # noqa: E402
 import render  # noqa: E402
 import train_splat as ts  # noqa: E402
 
+STATES = [s for s in sys.argv[1:]] or ["on_hole", "seated"]
+
 LABELS = "outputs/plugs/seat_labels/seat_labels.json"
 STEPS = 4000
 
@@ -34,6 +37,9 @@ def state_frames(z, ep, state, labels):
         first_push = release + int(np.argmax(fz[release:] > 5.0))
         return list(range(release + 3, first_push))
     seat = labels[str(ep)]["seated_frame"]
+    if state == "partial":
+        partial = labels[str(ep)]["partially_in_frame"]
+        return [] if partial is None else list(range(partial + 2, seat - 1))
     return list(range(seat + 3, len(fz)))
 
 
@@ -56,7 +62,7 @@ def main():
     base = torch.load("plug_twin/out/splat/splat_pruned.pt")
     K = torch.tensor(camera.K, dtype=torch.float32, device=dev)
     T_tcp_cam = camera.tcp_T_camera()
-    for state in ("on_hole", "seated"):
+    for state in STATES:
         imgs, vms, masks, val = [], [], [], []
         for ep in ts.FIT:
             z = np.load(f"{ts.CACHE}/ep{ep}.npz")

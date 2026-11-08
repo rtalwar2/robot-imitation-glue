@@ -37,12 +37,12 @@ def main():
         seat = labels[str(ep)]["seated_frame"]
         for f in range(max(release - 60, 0), len(grip), 2):
             if f < release - 2:
-                b, state = HELD, 0
+                b, state = HELD, "empty"
             elif f < release:
                 continue
             else:
                 b = next((b for b in BINS_MM if b[0] < grip[f] <= b[1]), None)
-                state = 2 if f >= seat else 1
+                state = 2 if f >= seat else 0  # renderer states: "empty", 0 on the hole, 1 partly in, 2 seated
             if b is None:
                 continue
             bg = render._render_layers(z["pose"][f], None, state)

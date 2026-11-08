@@ -26,7 +26,9 @@ PARTIAL_TILT_DEG = 8.0
 
 
 def _params():
-    return json.load(open(ROOT / "out/final_reversible.json"))["params"]
+    """the parameters fitted with the twin's own convention (one triangulated hole) if present (fit_twin_physics.py)."""
+    path = ROOT / "out/final_reversible_tri.json"
+    return json.load(open(path if path.exists() else ROOT / "out/final_reversible.json"))["params"]
 
 
 def _hole():

@@ -36,12 +36,17 @@ FINGER_BOXES = {"left": (120, 140, 152), "right": (180, 206, 152)}
 
 # background splat per plug state (state_splats.py): 0 = not released / no plug on the hole (the empty cell),
 # 1 = on the hole or partially in (the "on_hole" splat), 2 = seated
-STATE_SPLATS = {0: "out/splat/splat_pruned.pt", 1: "out/splat/state_on_hole.pt", 2: "out/splat/state_seated.pt"}
+STATE_SPLATS = {
+    "empty": "out/splat/splat_pruned.pt",
+    0: "out/splat/state_on_hole.pt",
+    1: "out/splat/state_partial.pt",
+    2: "out/splat/state_seated.pt",
+}  # in the gripper -> empty cell; physics plug_state 0 / 1 / 2
 
 
-@lru_cache(maxsize=3)
-def _scene(plug_state=0):
-    p = torch.load(ROOT / STATE_SPLATS[int(plug_state)])
+@lru_cache(maxsize=4)
+def _scene(plug_state="empty"):
+    p = torch.load(ROOT / STATE_SPLATS[plug_state])
     return {k: v.to(DEVICE) for k, v in p.items()}
 
 
@@ -65,7 +70,7 @@ def _plug_gaussians(plug_pose, n=1500, seed=0):
     return world, colours
 
 
-def _render_layers(robot_pose, plug_pose=None, plug_state=0):
+def _render_layers(robot_pose, plug_pose=None, plug_state="empty"):
     p = _scene(plug_state)
     means, colours = p["means"], torch.sigmoid(p["colors"])
     scales, quats, opac = p["scales"].exp(), F.normalize(p["quats"], dim=-1), torch.sigmoid(p["opacities"])
@@ -131,11 +136,12 @@ def _finger_sprite(width_mm):
 def render_wrist(robot_pose, gripper_state, plug_pose, hole=None, plug_in_gripper=False, plug_state=None):
     """(180, 320, 3) uint8 RGB wrist image. The released plug, the hole's collar and whether light comes through the
     hole come from the state's splat (learned from the real frames of that state) when `plug_state` (0/1/2) is
-    given; without it, the older hand-made dark disk at `plug_pose` is drawn on the empty cell. `hole` is accepted for
+    given (the physics' state: 0 on the hole, 1 partly in, 2 seated); without it, the older hand-made dark disk at
+    `plug_pose` is drawn on the empty cell. `hole` is accepted for
     the shared interface (the splats contain the sheet)."""
     width_mm = float(np.asarray(gripper_state).ravel()[0]) * 1000
     if plug_state is not None:
-        image = _render_layers(robot_pose, None, 0 if plug_in_gripper else plug_state)
+        image = _render_layers(robot_pose, None, "empty" if plug_in_gripper else int(plug_state))
     else:
         image = _render_layers(robot_pose, None if plug_in_gripper else plug_pose)
     sprite = _sprite() if plug_in_gripper else finger_sprite(width_mm)
