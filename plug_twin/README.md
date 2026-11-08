@@ -94,3 +94,12 @@ permanent).
   tag's sheet plane). Sits on the opening in 12/12 episodes; the projected 10 mm rim matches the opening's size
   (confirms fx). The tag estimate is off by (-3..-18, -2.5..-6) mm, mean ~(-10, -4) mm: a consistent bias plus a few
   mm per episode. Uses only per-recording inputs (robot pose, first wrist frame, tag), so it is legal for any twin.
+
+### 2026-11-08, M1 (re-registered) verdict for the reversible oracle (`oracle_reversible.py`, `out/oracle_reversible.json`)
+- Held-out: force 5/5, not too easy 5/5, order 5/5, ENDS SEATED 2/5 (eps 1, 3, 9 never seat: too hard) -> FAIL
+  (needs >= 4/5). Stress ep7 (dropped plug) seats at 1118 vs 1120 real. Fit: 6/6 seated, ep0 too early.
+- Fitted: k 5.9 N/mm, z_c 90.2 mm, lam 0.19, tilt lever -1.3, thresholds lognormal mu 1.53 (4.6 N/segment) with
+  sigma -> 0 (the fit removed the randomness), f_rock 55 N, p_pop 0.63; plug centre = release point + (-21, +13) mm.
+- Likely cause: the plug centre. The constant offset from the release point stands in for the hole position, which
+  B2 shows varies by up to 15 mm between episodes. Next (fit episodes only, LOO): plug centre = the registered hole
+  centre (B2, from the first wrist frame -- legal for any twin).
