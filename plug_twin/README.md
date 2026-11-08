@@ -121,3 +121,7 @@ permanent).
   (`out/sprites/held.png`). "closed" (empty fingers): the lift frames are poorly covered by the splat, so background
   leaks in; a brightness segmentation of the fingers in the held sprite also failed (mid-grey, shaded). To do: finger
   outlines placed by hand on the held sprite, shifted inward by ~21 px (12 mm per finger at ~13 cm).
+- Plug-centre LOO on the fit episodes (`oracle_reversible_loo.py`): release+offset: ends seated 2/6, not too easy
+  5/6, both 1/6; registered hole: ends seated 4/6, not too easy 4/6, both 2/6 -> the hole-centred structure is the
+  final one; ONE held-out evaluation (`final_reversible.py`). Note: the held-out set was looked at for v1 and the
+  first reversible version, so this is its third use; no further structures will be tried on it.
