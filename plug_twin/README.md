@@ -60,3 +60,20 @@ experimenter, who has seen the scene camera).
      distributional calibration (likelihood / Brier of seating per push, seat-push index) is the natural
      reformulation -- a CHANGE of the M1 criterion that must be pre-registered anew;
   3. a full MuJoCo snap-fit with the real plug shape might predict more, at much higher cost, with no evidence yet.
+
+### 2026-11-08, M1 re-registered with the user (written BEFORE any new fit)
+Why: the goal is a twin that responds to pushing like reality, not one that predicts which push seats the plug (the
+demos are not optimal: early pushes often did nothing, and segments that snapped could pop back out -- visible in the
+labels as "passing partials", ep0 561-567, ep7 1110-1119, ep10 584-590, which oracle v1 ignored by making snaps
+permanent).
+- Model change (oracle v2): reversible lip segments -- a segment that snapped through can pop back out (e.g. when the
+  opposite side is loaded / the plug rocks, or on unloading while only partly in); stochastic thresholds allowed.
+- New M1 criterion on the 5 held-out demos (same split), replaying the real motions (for a stochastic twin: the
+  majority outcome over 20 seeds):
+  1. force: Fz RMSE <= 30 % of the real peak (as before);
+  2. ends seated: the twin's plug is seated at the end of the replay on >= 4/5 (reality: 5/5);
+  3. not too easy: the twin does not seat before the real first partial insertion (or, without one, before the real
+     seat - 50 frames) on >= 4/5;
+  4. order: partly in before fully in wherever the real plug was partly in first.
+  "Pushes needed" is NOT a criterion (non-expert demos). The demos only contain successes, so they cannot show
+  the twin fails when reality fails: the M0 real rollouts (with failures) are the second check once they exist.
