@@ -127,3 +127,10 @@ permanent).
   first reversible version, so this is its third use; no further structures will be tried on it.
 - B4b (`closed_sprite.py`): closed fingers = the held sprite's two finger regions (hand-placed boxes, plug pixels
   removed) shifted 22 px (12 mm) inward each; they meet at the image centre like the real closed fingers.
+- B5 (`hole_triangulate.py`): hole centre triangulated from 119 rays (the see-through opening tracked during the
+  descent of the fit episodes; median ray miss 0.38 mm): (353.1, 208.3, 104.6) mm, bootstrap std over episodes
+  (0.6, 0.1, 2.7) mm. Agrees with the ArUco tag estimates (mean z ~101 mm). The splat's depth was NOT usable (a plane
+  fit to it came out nearly vertical, 7 cm off; narrow baseline) -- dropped.
+  Consequence: every push starts at TCP z ~90 mm, i.e. ~15 mm BELOW the sheet, so the recorded TCP is not the
+  fingertips: it sits ~2 cm beyond them (as if set at the tip of a held object). The twin carries a fitted
+  TCP-to-fingertip offset along tool z; rendering is unaffected (the hand-eye pose is relative to the same TCP).
