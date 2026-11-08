@@ -77,3 +77,15 @@ permanent).
   4. order: partly in before fully in wherever the real plug was partly in first.
   "Pushes needed" is NOT a criterion (non-expert demos). The demos only contain successes, so they cannot show
   the twin fails when reality fails: the M0 real rollouts (with failures) are the second check once they exist.
+
+### 2026-11-08, setup of the A vs B build (user decision)
+- Twin A: built by a FRESH agent the user starts in ~/plug_twin_A (empty memory), from `BRIEF.md` (neutral: no scene
+  camera, no seat labels, none of this log) and `data/plugs_big_round_black_2026-11-06_no_scene` = the 6 fit
+  episodes (0, 2, 4, 6, 8, 10) without scene_image (videos, features, stats removed; loads with LeRobotDataset).
+  Same deliverable interface as B: twin.simulate(robot_pose, gripper_state) -> fz, plug_state, plug_pose;
+  twin.render_wrist(...). Its session transcript is audited afterwards for reads outside ~/plug_twin_A.
+- Twin B: built here (with everything: scene camera, seat labels, the user's strategy notes), fitted on the same 6
+  fit episodes; the 5 held-out episodes score both.
+- B1 (`camera.py`, `out/camera_check.png`): the wrist camera model (fx = 931/4 at 320x180, hand-eye pose from
+  camera_pose_left_wrist.json) projects the tag-estimated hole rim onto the real target hole in the hover, high and
+  final frames, a few mm off (the known tag error) -> usable for back-projecting a photo texture of the sheet.
