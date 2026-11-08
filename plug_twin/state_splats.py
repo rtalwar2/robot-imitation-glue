@@ -97,15 +97,15 @@ def main():
                 1 - ts.ssim((image * m).permute(2, 0, 1)[None], (I[i] * m).permute(2, 0, 1)[None])
             )
             loss.backward()
-            # local fine-tuning: a plug state only changes the cell near the hole. Gaussians farther than LOCAL_RADIUS_M
-            # keep the empty cell's values exactly (no gradient -> no update, no densification there), so the state
-            # splat = the empty cell + an adapted hole region, with no seam and no floaters elsewhere
+            # mostly-local fine-tuning: a plug state changes the geometry only near the hole. Gaussians farther than
+            # LOCAL_RADIUS_M keep their position and are not densified (densification there made speckle floaters),
+            # but may still adapt colour / opacity / scale (fully freezing them also froze the empty cell's own flaws,
+            # e.g. the shadow smudge in the lifted views: val error 9-16 instead of 5-8)
             far = torch.linalg.norm(params["means"] - hole_t, dim=1) >= LOCAL_RADIUS_M
-            for k in params:
-                if params[k].grad is not None:
-                    params[k].grad[far] = 0.0
+            if params["means"].grad is not None:
+                params["means"].grad[far] = 0.0  # far Gaussians do not move (colour / opacity / scale still adapt)
             if info.get("means2d") is not None and info["means2d"].grad is not None:
-                info["means2d"].grad[..., far, :] = 0.0
+                info["means2d"].grad[..., far, :] = 0.0  # ... and are never split / cloned: no new floaters there
             strategy.step_post_backward(params, opts, st, step, info)
             for o in opts.values():
                 o.step()

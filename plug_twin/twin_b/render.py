@@ -45,7 +45,10 @@ STATE_SPLATS = {
 }  # in the gripper -> empty cell; physics plug_state 0 / 1 / 2
 
 
-LOCAL_RADIUS_M = 0.06  # a plug state only changes the cell near the hole: elsewhere every state uses the empty cell
+LOCAL_RADIUS_M = 0.06
+SPLICE_LOCAL = (
+    False  # splicing state splats onto the empty cell left a seam: the state splats are trained locally instead
+)
 
 
 @lru_cache(maxsize=4)
@@ -54,7 +57,7 @@ def _scene(plug_state="empty"):
     Gaussians outside (the fine-tuning otherwise leaves floaters, e.g. speckle at the top border, far from the hole).
     """
     p = torch.load(ROOT / STATE_SPLATS[plug_state])
-    if plug_state != "empty":
+    if plug_state != "empty" and SPLICE_LOCAL:
         base = torch.load(ROOT / STATE_SPLATS["empty"])
         hole = torch.tensor(json.load(open(ROOT / "out/hole_triangulated.json"))["hole_centre"], dtype=torch.float32)
         near = torch.linalg.norm(p["means"] - hole, dim=1) < LOCAL_RADIUS_M

@@ -181,3 +181,8 @@ visual realism and treat seating as a calibrated stochastic event.
   border) -> state splats are now fine-tuned LOCALLY (Gaussians > 6 cm from the hole frozen at the empty cell, no
   densification there; splicing after the fact left a dark seam); (b) every lip segment emitted a "partial_snap" and
   pulled in a real snap block -> too many clicks; now only the 0 -> partly-in transition is a click event.
+- B13: state splats fine-tuned with the far Gaussians (> 6 cm from the hole) kept in place and never densified, but
+  free to adapt colour / opacity / scale: val err on_hole 4.47, partial 4.83, seated 7.36 per 255 (fully freezing
+  them gave 9.1 / 13.3 / 16.1; unconstrained 4.6 / 4.7 / 7.5 but speckle floaters). Replays re-rendered: no speckle,
+  no seam; one partial click + the seat click in the twin audio. Remaining visual nits: a small white spot in the
+  open-finger sprite, a few dark specks (SAM 3 masks would clean the sprites; access requested from the user).
