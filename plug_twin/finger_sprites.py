@@ -20,7 +20,8 @@ import camera  # noqa: E402
 import render  # noqa: E402
 import train_splat as ts  # noqa: E402
 
-BINS_MM = [(-1, 2), (2, 10), (10, 20), (28, 50)]  # closed, nearly closed, half open, open (24 mm = the held sprite)
+BINS_MM = [(-1, 2), (2, 10), (10, 20), (28, 50)]  # closed, nearly closed, half open, open
+HELD = "held"  # the plug in the gripper (hover frames before the release), background = the empty cell
 THRESH = 0.10
 BOX = (90, 230, 110)  # x0, x1, y0
 
@@ -28,17 +29,22 @@ BOX = (90, 230, 110)  # x0, x1, y0
 def main():
     labels = json.load(open("outputs/plugs/seat_labels/seat_labels.json"))
     camera.tcp_T_camera()
-    acc = {b: ([], []) for b in BINS_MM}
+    acc = {b: ([], []) for b in [*BINS_MM, HELD]}
     for ep in ts.FIT:
         z = np.load(f"{ts.CACHE}/ep{ep}.npz")
         grip = z["grip"] * 1000
         release = int(np.argmax(grip > np.median(grip[:40]) + 3))
         seat = labels[str(ep)]["seated_frame"]
-        for f in range(release, len(grip), 2):
-            b = next((b for b in BINS_MM if b[0] < grip[f] <= b[1]), None)
+        for f in range(max(release - 60, 0), len(grip), 2):
+            if f < release - 2:
+                b, state = HELD, 0
+            elif f < release:
+                continue
+            else:
+                b = next((b for b in BINS_MM if b[0] < grip[f] <= b[1]), None)
+                state = 2 if f >= seat else 1
             if b is None:
                 continue
-            state = 2 if f >= seat else 1
             bg = render._render_layers(z["pose"][f], None, state)
             real = z["wrist"][f].astype(np.float32) / 255
             fg = cv2.GaussianBlur(np.abs(real - bg).mean(axis=2), (5, 5), 0) > THRESH
@@ -47,21 +53,26 @@ def main():
             acc[b][0].append(real)
             acc[b][1].append(fg & box)
     previews, info = [], {}
-    for (lo, hi), (colours, fgs) in acc.items():
+    for key, (colours, fgs) in acc.items():
+        lo, hi = (None, None) if key == HELD else key
         if not colours:
             continue
         colours, fgs = np.stack(colours), np.stack(fgs)
         freq = fgs.mean(axis=0)
         colour = np.nan_to_num(np.nanmedian(np.where(fgs[..., None], colours, np.nan), axis=0))
-        alpha = np.clip((freq - 0.3) / 0.3, 0, 1)  # 0 below 30 % of the frames, solid above 60 %
+        alpha = np.clip((freq - 0.45) / 0.2, 0, 1)  # 0 below 45 % of the frames, solid above 65 %
+        # keep only what is connected to the bottom edge (the gripper enters the image there): no detached ghosts
+        n, lab = cv2.connectedComponents((alpha > 0).astype(np.uint8))
+        bottom = set(np.unique(lab[-2:, :])) - {0}
+        alpha[~np.isin(lab, list(bottom))] = 0.0
         rgba = np.dstack([colour, alpha])
-        name = f"fingers_{lo}-{hi}mm"
+        name = "held" if key == HELD else f"fingers_{lo}-{hi}mm"
         cv2.imwrite(
             f"plug_twin/out/sprites/{name}.png", cv2.cvtColor((rgba * 255).astype(np.uint8), cv2.COLOR_RGBA2BGRA)
         )
         info[name] = {
             "frames": len(colours),
-            "width_mm": [lo, hi],
+            "width_mm": [24, 24] if key == HELD else [lo, hi],
             "coverage_pct": round(float((alpha > 0).mean() * 100), 2),
         }
         c = (colour * alpha[..., None] + 0.3 * (1 - alpha[..., None]))[110:, 80:240]

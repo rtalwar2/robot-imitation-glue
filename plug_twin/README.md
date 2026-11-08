@@ -162,3 +162,13 @@ visual realism and treat seating as a calibrated stochastic event.
   against the state splats; light-grey fingers + part of the dark jaws. Twin frames now closely match real ones
   (`out/show/fingers_check.png`, incl. held-out ep3). Remaining: speckle at the top border in some views; partially
   inserted / tilted plug poses are not represented yet (they use the on_hole splat).
+- B9 (`twin_b/physics.py`): simulate() of the shared interface on the reversible model (plug state per frame, plug
+  pose -- resting 6 mm above seated, partly in tilted 8 deg towards the inserted side -- and snap / pop events).
+  With the registered-hole parameters it seated only 2/6 fit episodes, because the twin uses ONE triangulated hole
+  (static cell); refitting with that convention (`fit_twin_physics.py`, fit episodes; it also prints held-out numbers,
+  informational only -- the M1 verdict stands).
+- B10 (`twin_b/audio.py`): spectrogram from the REAL recordings: 3546 blocks of new rows (median 11 per frame) with
+  context (plug state, Fz, gripper / TCP speed) + 18 seat-snap and 12 partial-snap blocks; the twin appends the
+  nearest-context block per frame (its own snap events take real snap blocks). Replay of fit ep10 with the real
+  states: newest-rows loudness tracks the real one (corr 0.79, mean 165 vs 166), at the seat 185.5 vs 188.6 real.
+- SAM 3 (user offer): supported by transformers 5.22.2, but facebook/sam3 is gated (no access for ramen-noodels yet).
