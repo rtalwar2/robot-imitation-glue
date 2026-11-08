@@ -34,9 +34,14 @@ HELD_WIDTH_MM = 24.0
 FINGER_BOXES = {"left": (120, 140, 152), "right": (180, 206, 152)}
 
 
-@lru_cache(maxsize=1)
-def _scene():
-    p = torch.load(ROOT / "out/splat/splat_pruned.pt")
+# background splat per plug state (state_splats.py): 0 = not released / no plug on the hole (the empty cell),
+# 1 = on the hole or partially in (the "on_hole" splat), 2 = seated
+STATE_SPLATS = {0: "out/splat/splat_pruned.pt", 1: "out/splat/state_on_hole.pt", 2: "out/splat/state_seated.pt"}
+
+
+@lru_cache(maxsize=3)
+def _scene(plug_state=0):
+    p = torch.load(ROOT / STATE_SPLATS[int(plug_state)])
     return {k: v.to(DEVICE) for k, v in p.items()}
 
 
@@ -60,8 +65,8 @@ def _plug_gaussians(plug_pose, n=1500, seed=0):
     return world, colours
 
 
-def _render_layers(robot_pose, plug_pose=None):
-    p = _scene()
+def _render_layers(robot_pose, plug_pose=None, plug_state=0):
+    p = _scene(plug_state)
     means, colours = p["means"], torch.sigmoid(p["colors"])
     scales, quats, opac = p["scales"].exp(), F.normalize(p["quats"], dim=-1), torch.sigmoid(p["opacities"])
     if plug_pose is not None:
@@ -90,6 +95,25 @@ def _render_layers(robot_pose, plug_pose=None):
     return img[0].clamp(0, 1).cpu().numpy()
 
 
+FINGER_BINS_MM = [(-1, 2), (2, 10), (10, 20), (28, 50)]  # finger_sprites.py: sprites cut from real frames per width
+
+
+@lru_cache(maxsize=8)
+def _finger_bin_sprite(lo, hi):
+    path = ROOT / f"out/sprites/fingers_{lo}-{hi}mm.png"
+    if not path.exists():
+        return None
+    return cv2.cvtColor(cv2.imread(str(path), cv2.IMREAD_UNCHANGED), cv2.COLOR_BGRA2RGBA).astype(np.float32) / 255
+
+
+def finger_sprite(width_mm):
+    """The real-frame sprite of the fingers at this width (nearest width bin); the shifted held sprite as fallback."""
+    centres = [((lo + hi) / 2, (lo, hi)) for lo, hi in FINGER_BINS_MM]
+    _, (lo, hi) = min(centres, key=lambda c: abs(c[0] - width_mm))
+    sprite = _finger_bin_sprite(lo, hi)
+    return sprite if sprite is not None else _finger_sprite(width_mm)
+
+
 def _finger_sprite(width_mm):
     held = _sprite()
     h, w = held.shape[:2]
@@ -104,12 +128,17 @@ def _finger_sprite(width_mm):
     return out
 
 
-def render_wrist(robot_pose, gripper_state, plug_pose, hole=None, plug_in_gripper=False):
-    """(180, 320, 3) uint8 RGB wrist image. `plug_pose`: (7,) xyz + quaternion (w, x, y, z), base frame; `hole` is
-    accepted for the shared interface (the splat already contains the sheet)."""
+def render_wrist(robot_pose, gripper_state, plug_pose, hole=None, plug_in_gripper=False, plug_state=None):
+    """(180, 320, 3) uint8 RGB wrist image. The released plug, the hole's collar and whether light comes through the
+    hole come from the state's splat (learned from the real frames of that state) when `plug_state` (0/1/2) is
+    given; without it, the older hand-made dark disk at `plug_pose` is drawn on the empty cell. `hole` is accepted for
+    the shared interface (the splats contain the sheet)."""
     width_mm = float(np.asarray(gripper_state).ravel()[0]) * 1000
-    image = _render_layers(robot_pose, None if plug_in_gripper else plug_pose)
-    sprite = _sprite() if plug_in_gripper else _finger_sprite(width_mm)
+    if plug_state is not None:
+        image = _render_layers(robot_pose, None, 0 if plug_in_gripper else plug_state)
+    else:
+        image = _render_layers(robot_pose, None if plug_in_gripper else plug_pose)
+    sprite = _sprite() if plug_in_gripper else finger_sprite(width_mm)
     a = sprite[..., 3:4]
     image = sprite[..., :3] * a + image * (1 - a)
     return (image * 255).astype(np.uint8)

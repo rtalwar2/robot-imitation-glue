@@ -152,3 +152,13 @@ evaluated on the held-out episodes (used three times now).
 Open (user's decision): report as negative / richer physics (MuJoCo snap-fit with the plug's real shape, the
 TCP-to-fingertip offset, contact patch) judged on NEW held-out data (the M0 real rollouts) / continue B for its
 visual realism and treat seating as a calibrated stochastic event.
+- B7 (`state_splats.py`, user feedback 2026-11-08: "plug, fingers and hole can be much better; the sim still shows the
+  light through the hole while the plug is on it"): per-state splats fine-tuned from the empty-cell splat on the fit
+  episodes' frames of that state (scene-camera labels: "on_hole" = release..first push, "seated" = seat..end incl.
+  the lift), fingers + jaw area masked. The plug on the hole, the hole's collar and the closed hole now come from
+  the real frames: val err 4.6 (on_hole) / 7.5 (seated) per 255; no back-light; the lifted views' shadow smudge
+  is gone. The renderer picks the background splat by plug state (0 empty / 1 on the hole or partly in / 2 seated).
+- B8 (`finger_sprites.py`): finger sprites per width bin (closed, 2-10, 10-20, open) cut from the real frames
+  against the state splats; light-grey fingers + part of the dark jaws. Twin frames now closely match real ones
+  (`out/show/fingers_check.png`, incl. held-out ep3). Remaining: speckle at the top border in some views; partially
+  inserted / tilted plug poses are not represented yet (they use the on_hole splat).
