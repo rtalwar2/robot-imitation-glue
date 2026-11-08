@@ -103,3 +103,9 @@ permanent).
 - Likely cause: the plug centre. The constant offset from the release point stands in for the hole position, which
   B2 shows varies by up to 15 mm between episodes. Next (fit episodes only, LOO): plug centre = the registered hole
   centre (B2, from the first wrist frame -- legal for any twin).
+- B3b (`train_splat.py`, ~/tools/splat_env: torch 2.7.1+cu126, gsplat 1.5.3 prebuilt): Gaussian splat of the cell from
+  the 678 pre-release wrist frames of the 6 fit episodes, directly in the robot base frame (the sheet is static:
+  registered hole xy std 1.6 / 0.2 mm), plug + fingers masked. 7000 steps on the 4090 (~few min), 206k Gaussians.
+  Held-back frames (every 10th, n=74): mean |err| 7.7/255 (the flat texture: 11-33). It reproduces the formed panel
+  (the fold, scratches, the second hole, the collar, lamp highlights) -- `out/splat/val_grid.png`. Artefacts: blobs in
+  the never-seen masked bottom centre (to prune), speckle at the top border.

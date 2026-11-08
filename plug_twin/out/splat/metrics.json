@@ -1,0 +1,7 @@
+{
+  "val_mean_abs_err_0_255": 7.702560827538774,
+  "n_val": 74,
+  "n_train": 678,
+  "gaussians": 206324,
+  "steps": 7000
+}
