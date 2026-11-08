@@ -48,6 +48,9 @@ PLUG_TYPE = demos.PLUG_TYPE
 POLICY = "lerobot"  # "lerobot" (diffusion / diffusion_audio, a pretrained_model dir) or "dit" (policy.ckpt)
 CHECKPOINT = None  # e.g. outputs/train/plugs/plugs_light_umi_rel_wrist_scene/checkpoints/last/pretrained_model
 DEVICE = "cuda"
+# record the scene camera in every rollout, also for policies that do not take it as input: it is the instrumentation
+# that can score the rollouts automatically afterwards (seated / partially in / not in; scorer still to be written)
+RECORD_SCENE_CAMERA = True
 EVAL_DATASET_DIR = f"datasets/eval_plugs_{PLUG_TYPE}_{date.today().isoformat()}"
 LOG_DIR = "outputs/plugs/eval"
 FREQUENCY = demos.FREQUENCY  # Hz: must be the recording rate, the relative proprioception is one step back
@@ -78,10 +81,11 @@ class PolicyObservation:
     Stateful: the relative proprioception is the previous step's pose in the current frame, so call reset() at the
     start of every rollout and step() once per control step (at the recording rate)."""
 
-    def __init__(self, state_extras=STATE_EXTRAS):
+    def __init__(self, state_extras=STATE_EXTRAS, include_scene=True):
         from robot_imitation_glue.lerobot_dataset.prepare_dataset import parse_state_extra
 
         self.extras = [parse_state_extra(extra) for extra in state_extras]
+        self.include_scene = include_scene  # the scene image is recorded anyway; only policies that use it get it
         self.reset()
 
     def reset(self):
@@ -109,7 +113,7 @@ class PolicyObservation:
             parts.append(vector if indices is None else vector[list(indices)])
         policy_observation = {STATE_KEY: np.concatenate(parts).astype(np.float32), EEF_POSE_KEY: pose}
         policy_observation[WRIST_KEY] = observation["wrist_image"]
-        if "scene_image" in observation:
+        if self.include_scene and "scene_image" in observation:
             policy_observation[SCENE_KEY] = observation["scene_image"]
         if "spectogram_values" in observation:
             # stored as a video in the dataset: decoded back to [0, 1]
@@ -271,13 +275,17 @@ def main():  # noqa: C901
     parser.add_argument("--inference-steps", type=int, default=INFERENCE_STEPS, help="DDIM steps (lerobot)")
     parser.add_argument("--dataset", default=EVAL_DATASET_DIR, help="eval rollouts are recorded here")
     parser.add_argument("--record", action=argparse.BooleanOptionalAction, default=True)
+    parser.add_argument(
+        "--scene-camera", action=argparse.BooleanOptionalAction, default=RECORD_SCENE_CAMERA,
+        help="record the scene camera even if the policy does not use it (automatic seated scoring)",
+    )  # fmt: skip
     parser.add_argument("--confirm-each-phase", action="store_true", default=demos.CONFIRM_EACH_PHASE)
     args = parser.parse_args()
     setup = pick_lube_hover.load_setup(args)
     hole = setup["hole"]
 
     agent, inputs, state_dim = load_policy(args.policy, args.checkpoint, args.device, args.inference_steps)
-    policy_observation = PolicyObservation()
+    policy_observation = PolicyObservation(include_scene=SCENE_KEY in inputs)
     if state_dim != policy_observation.state_dim:
         raise SystemExit(
             f"the policy's state has {state_dim} values, this script builds {policy_observation.state_dim} "
@@ -293,11 +301,12 @@ def main():  # noqa: C901
     from robot_imitation_glue.ur5station.plugs import gripper as gripper_module
     from robot_imitation_glue.ur5station.plugs import register_holes
 
-    demos.start_rerun(scene=use_scene, spectrogram=use_audio)
+    record_scene = use_scene or args.scene_camera
+    demos.start_rerun(scene=record_scene, spectrogram=use_audio)
     ur_left = URrtde(ip_address=args.robot_ip)
     camera = register_holes.WristCamera(depth=True)
     scene_publisher = scene_camera = None
-    if use_scene:
+    if record_scene:
         scene_publisher, scene_camera = demos.start_scene_camera()
     gripper = gripper_module.make_gripper()
     spectrogram, _ = demos.start_sensors(use_audio, False)

@@ -64,3 +64,9 @@ def test_rollout_stop_reasons():
     away[0, 3] += 0.30
     assert "hole" in ev.rollout_stop_reason(ok, away, away, HOLE, 1.0)
     assert "time" in ev.rollout_stop_reason(ok, pose, pose, HOLE, ev.MAX_ROLLOUT_S + 1)
+
+
+def test_scene_image_only_for_policies_that_use_it():
+    with_scene = ev.PolicyObservation(include_scene=True).step(_observation(0.2), HOLE)
+    without = ev.PolicyObservation(include_scene=False).step(_observation(0.2), HOLE)
+    assert ev.SCENE_KEY in with_scene and ev.SCENE_KEY not in without
