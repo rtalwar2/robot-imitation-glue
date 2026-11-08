@@ -134,3 +134,9 @@ permanent).
   Consequence: every push starts at TCP z ~90 mm, i.e. ~15 mm BELOW the sheet, so the recorded TCP is not the
   fingertips: it sits ~2 cm beyond them (as if set at the tip of a held object). The twin carries a fitted
   TCP-to-fingertip offset along tool z; rendering is unaffected (the hand-eye pose is relative to the same TCP).
+- B6 (`twin_b/render.py`): the wrist renderer = splat background + released plug (dark rubber Gaussian disk at
+  plug_pose; the splat's see-through-hole light inside the hole cylinder is removed under it) + gripper sprite (held,
+  or the fingers shifted by the gripper width). `out/twin_b_render_check.png` (real above sim; held / pushing /
+  seated): held matches; pushing/seated now show the dark plug under the closed fingers like real, but the sim plug
+  is a bit small / high, has a warm highlight remnant at its edge, and lacks the dark collar ring -- next: fit the
+  plug's size, height and shading to the push frames of the fit episodes.

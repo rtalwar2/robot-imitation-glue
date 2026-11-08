@@ -47,7 +47,9 @@ def main():
             if n % 12 == 0 and len(tiles) < 6:
                 tiles.append(np.hstack([images[i], img]))
     grid = np.vstack([np.hstack(tiles[k : k + 2]) for k in range(0, len(tiles) - 1, 2)])
-    cv2.imwrite("plug_twin/out/splat/val_grid_pruned.png", cv2.cvtColor((grid * 255).astype(np.uint8), cv2.COLOR_RGB2BGR))
+    cv2.imwrite(
+        "plug_twin/out/splat/val_grid_pruned.png", cv2.cvtColor((grid * 255).astype(np.uint8), cv2.COLOR_RGB2BGR)
+    )
     result = {"kept": int(keep.sum()), "removed_unseen": int((~seen).sum()), "removed_transparent": int((seen & ~opaque).sum()),
               "val_mean_abs_err_0_255": float(np.mean(errs))}  # fmt: skip
     json.dump(result, open("plug_twin/out/splat/prune.json", "w"), indent=2)

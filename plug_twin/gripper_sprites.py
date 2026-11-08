@@ -48,7 +48,9 @@ def main():
         for ep in ts.FIT:
             z = np.load(f"{ts.CACHE}/ep{ep}.npz")
             for f in frames_for(z, state):
-                vm = torch.tensor(np.linalg.inv(camera.base_T_tcp(z["pose"][f].astype(float)) @ T), dtype=torch.float32, device=dev)
+                vm = torch.tensor(
+                    np.linalg.inv(camera.base_T_tcp(z["pose"][f].astype(float)) @ T), dtype=torch.float32, device=dev
+                )
                 with torch.no_grad():
                     bg = ts.render(P, vm, K)[0].clamp(0, 1).cpu().numpy()
                 real = z["wrist"][f].astype(np.float32) / 255
@@ -68,7 +70,9 @@ def main():
         alpha[~box] = 0.0  # the fingers (and the held plug) can only be in the bottom centre
         rgba = np.dstack([colour, alpha])
         cv2.imwrite(str(OUT / f"{state}.png"), cv2.cvtColor((rgba * 255).astype(np.uint8), cv2.COLOR_RGBA2BGRA))
-        print(state, len(colours), "frames, sprite covers", round(float((alpha > 0).mean() * 100), 1), "% of the image")
+        print(
+            state, len(colours), "frames, sprite covers", round(float((alpha > 0).mean() * 100), 1), "% of the image"
+        )
         crop = (colour * alpha[..., None] * 255).astype(np.uint8)[110:, 80:240]
         previews.append(cv2.resize(crop, (crop.shape[1] * 3, crop.shape[0] * 3), interpolation=cv2.INTER_NEAREST))
     cv2.imwrite(str(OUT / "preview.png"), cv2.cvtColor(np.hstack(previews), cv2.COLOR_RGB2BGR))

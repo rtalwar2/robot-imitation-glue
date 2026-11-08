@@ -76,9 +76,18 @@ def main():
     result = {"hole_centre": p.tolist(), "n_rays": int(keep.sum()), "median_miss_mm": float(np.median(miss(p, origins[keep], dirs[keep])) * 1000),
               "bootstrap_std_mm": (boot.std(0) * 1000).round(2).tolist(), "per_episode_mm": per_ep}  # fmt: skip
     json.dump(result, open("plug_twin/out/hole_triangulated.json", "w"), indent=2)
-    print("hole centre (mm):", np.round(p * 1000, 1), "rays", keep.sum(), "median ray miss", round(result["median_miss_mm"], 2), "mm")
+    print(
+        "hole centre (mm):",
+        np.round(p * 1000, 1),
+        "rays",
+        keep.sum(),
+        "median ray miss",
+        round(result["median_miss_mm"], 2),
+        "mm",
+    )
     print("bootstrap std over episodes (mm):", result["bootstrap_std_mm"])
-    print("per-episode triangulation (mm):"); [print(" ", e, v) for e, v in per_ep.items()]
+    print("per-episode triangulation (mm):")
+    [print(" ", e, v) for e, v in per_ep.items()]
 
 
 if __name__ == "__main__":

@@ -33,13 +33,20 @@ def main():
     fit_eps = [episodes[e] for e in base.FIT]
     params = differential_evolution(lambda q: np.mean([rv.loss(shift(q, ep), [ep]) for ep in fit_eps]), bounds,
                                     seed=0, maxiter=150, popsize=20, tol=1e-8, polish=False).x  # fmt: skip
-    report = {"structure": "reversible, plug centre = registered hole", "params": dict(zip(rv.NAMES, map(float, params)))}
+    report = {
+        "structure": "reversible, plug centre = registered hole",
+        "params": dict(zip(rv.NAMES, map(float, params))),
+    }
     for group, eps in (("fit", base.FIT), ("held_out", base.HELD_OUT), ("stress", base.STRESS)):
         report[group] = [rv.criteria(shift(params, episodes[e]), episodes[e]) for e in eps]
         print(f"\n{group}:\n" + pd.DataFrame(report[group]).round(2).to_string(index=False))
     held = report["held_out"]
-    counts = {c: int(sum(r[c] for r in held)) for c in ("pass_force", "pass_seated", "pass_not_too_easy", "pass_order")}
-    passed = counts["pass_force"] == 5 and all(counts[c] >= 4 for c in ("pass_seated", "pass_not_too_easy", "pass_order"))
+    counts = {
+        c: int(sum(r[c] for r in held)) for c in ("pass_force", "pass_seated", "pass_not_too_easy", "pass_order")
+    }
+    passed = counts["pass_force"] == 5 and all(
+        counts[c] >= 4 for c in ("pass_seated", "pass_not_too_easy", "pass_order")
+    )
     report["verdict"] = {**{c: f"{n}/5" for c, n in counts.items()}, "PASS": bool(passed)}
     print("\nM1 (re-registered) FINAL verdict:", report["verdict"])
     json.dump(report, open("plug_twin/out/final_reversible.json", "w"), indent=2, default=str)

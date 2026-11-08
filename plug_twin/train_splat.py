@@ -63,7 +63,9 @@ def ssim(a, b):
 
 def init_gaussians(centre, n=60000, device="cuda"):
     rng = np.random.default_rng(0)
-    patch = centre + np.column_stack([rng.uniform(-0.15, 0.15, n), rng.uniform(-0.15, 0.15, n), rng.normal(0, 0.01, n)])
+    patch = centre + np.column_stack(
+        [rng.uniform(-0.15, 0.15, n), rng.uniform(-0.15, 0.15, n), rng.normal(0, 0.01, n)]
+    )
     above = centre + np.column_stack([rng.uniform(-0.15, 0.15, n // 4), rng.uniform(-0.15, 0.15, n // 4),
                                       rng.uniform(0.0, 0.15, n // 4)])  # fmt: skip
     means = np.concatenate([patch, above]).astype(np.float32)
@@ -133,7 +135,9 @@ def main():
                 import cv2
 
                 pair = np.hstack([images[i], image.clamp(0, 1).cpu().numpy()])
-                cv2.imwrite(str(OUT / f"val_{saved}.png"), cv2.cvtColor((pair * 255).astype(np.uint8), cv2.COLOR_RGB2BGR))
+                cv2.imwrite(
+                    str(OUT / f"val_{saved}.png"), cv2.cvtColor((pair * 255).astype(np.uint8), cv2.COLOR_RGB2BGR)
+                )
                 saved += 1
     torch.save({k: v.detach().cpu() for k, v in params.items()}, OUT / "splat.pt")
     metrics = {"val_mean_abs_err_0_255": float(np.mean(errors)), "n_val": len(errors), "n_train": len(train_idx),

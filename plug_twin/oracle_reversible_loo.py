@@ -49,9 +49,27 @@ def main():
             ep = episodes[left_out]
             c = rv.criteria(shift(fit, ep), ep)
             rows.append({k: (bool(v) if isinstance(v, (bool, np.bool_)) else v) for k, v in c.items()})
-            print(mode, "left out", left_out, {k: c[k] for k in ("p_seated", "p_too_easy", "rmse_frac", "median_seat", "seat_true")}, flush=True)
-        report[mode] = {"rows": rows, "seated": sum(r["pass_seated"] for r in rows), "not_too_easy": sum(r["pass_not_too_easy"] for r in rows)}
-        print(mode, "LOO: ends seated", report[mode]["seated"], "/6, not too easy", report[mode]["not_too_easy"], "/6", flush=True)
+            print(
+                mode,
+                "left out",
+                left_out,
+                {k: c[k] for k in ("p_seated", "p_too_easy", "rmse_frac", "median_seat", "seat_true")},
+                flush=True,
+            )
+        report[mode] = {
+            "rows": rows,
+            "seated": sum(r["pass_seated"] for r in rows),
+            "not_too_easy": sum(r["pass_not_too_easy"] for r in rows),
+        }
+        print(
+            mode,
+            "LOO: ends seated",
+            report[mode]["seated"],
+            "/6, not too easy",
+            report[mode]["not_too_easy"],
+            "/6",
+            flush=True,
+        )
         json.dump(report, open(OUT, "w"), indent=2, default=str)
 
 
