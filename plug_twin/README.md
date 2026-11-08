@@ -125,3 +125,5 @@ permanent).
   5/6, both 1/6; registered hole: ends seated 4/6, not too easy 4/6, both 2/6 -> the hole-centred structure is the
   final one; ONE held-out evaluation (`final_reversible.py`). Note: the held-out set was looked at for v1 and the
   first reversible version, so this is its third use; no further structures will be tried on it.
+- B4b (`closed_sprite.py`): closed fingers = the held sprite's two finger regions (hand-placed boxes, plug pixels
+  removed) shifted 22 px (12 mm) inward each; they meet at the image centre like the real closed fingers.
