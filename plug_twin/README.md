@@ -109,3 +109,9 @@ permanent).
   Held-back frames (every 10th, n=74): mean |err| 7.7/255 (the flat texture: 11-33). It reproduces the formed panel
   (the fold, scratches, the second hole, the collar, lamp highlights) -- `out/splat/val_grid.png`. Artefacts: blobs in
   the never-seen masked bottom centre (to prune), speckle at the top border.
+- B3c (`prune_splat.py`): pruned 47k Gaussians whose centre never lands in an unmasked training pixel + 53k nearly
+  transparent ones (107k kept); val err 8.0/255. The grey blobs are gone; a dark smudge remains below the hole in some
+  views -- most likely the gripper's moving SHADOW (and view-dependent lamp highlights) that a view-independent
+  (colour-only) splat can only explain with floaters. A temporal-variance mask did NOT isolate the gripper (dark
+  sheet regions are also static); dropped. To do later: view-dependent colour (SH degree 3), shadow handling.
+  Next: render plug + fingers (they cover that region) and composite over the splat.
