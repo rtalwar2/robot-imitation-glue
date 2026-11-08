@@ -27,6 +27,7 @@ import train_splat as ts  # noqa: E402
 STATES = [s for s in sys.argv[1:]] or ["on_hole", "seated"]
 
 LABELS = "outputs/plugs/seat_labels/seat_labels.json"
+LOCAL_RADIUS_M = 0.06
 STEPS = 4000
 
 
@@ -73,6 +74,9 @@ def main():
                 val.append(f % 10 == 5)
         imgs, vms, masks, val = map(np.stack, (imgs, vms, masks, val))
         params = torch.nn.ParameterDict({k: torch.nn.Parameter(v.clone().to(dev)) for k, v in base.items()})
+        hole_t = torch.tensor(
+            json.load(open("plug_twin/out/hole_triangulated.json"))["hole_centre"], dtype=torch.float32, device=dev
+        )
         lrs = {"means": 5e-5, "scales": 3e-3, "quats": 1e-3, "opacities": 3e-2, "colors": 2.5e-3}
         opts = {k: torch.optim.Adam([params[k]], lr=lr, eps=1e-15) for k, lr in lrs.items()}
         strategy = DefaultStrategy(
@@ -93,6 +97,15 @@ def main():
                 1 - ts.ssim((image * m).permute(2, 0, 1)[None], (I[i] * m).permute(2, 0, 1)[None])
             )
             loss.backward()
+            # local fine-tuning: a plug state only changes the cell near the hole. Gaussians farther than LOCAL_RADIUS_M
+            # keep the empty cell's values exactly (no gradient -> no update, no densification there), so the state
+            # splat = the empty cell + an adapted hole region, with no seam and no floaters elsewhere
+            far = torch.linalg.norm(params["means"] - hole_t, dim=1) >= LOCAL_RADIUS_M
+            for k in params:
+                if params[k].grad is not None:
+                    params[k].grad[far] = 0.0
+            if info.get("means2d") is not None and info["means2d"].grad is not None:
+                info["means2d"].grad[..., far, :] = 0.0
             strategy.step_post_backward(params, opts, st, step, info)
             for o in opts.values():
                 o.step()

@@ -72,8 +72,10 @@ def simulate(robot_pose, gripper_state, hole=None, fps=10, seed=0):
                 if inside.all():
                     seated = True
                     events.append((t, "seat_snap"))
+                elif new.any() and inside.sum() == new.sum():
+                    events.append((t, "partial_snap"))  # only the 0 -> partly-in transition (one audible event)
                 elif new.any():
-                    events.append((t, "partial_snap"))
+                    events.append((t, "segment"))  # further lip segments through: no separate click
         state[t] = 2 if seated else (1 if inside.any() else 0)
         if inside.any() and not seated:
             side[t] = U[inside].mean(axis=0)

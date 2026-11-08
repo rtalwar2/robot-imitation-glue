@@ -172,3 +172,12 @@ visual realism and treat seating as a calibrated stochastic event.
   nearest-context block per frame (its own snap events take real snap blocks). Replay of fit ep10 with the real
   states: newest-rows loudness tracks the real one (corr 0.79, mean 165 vs 166), at the seat 185.5 vs 188.6 real.
 - SAM 3 (user offer): supported by transformers 5.22.2, but facebook/sam3 is gated (no access for ramen-noodels yet).
+- B11: physics refit with the twin's convention (one triangulated hole; `fit_twin_physics.py` ->
+  out/final_reversible_tri.json): fit 5/6 seated (seat within 2-10 frames), held-out (informational) 2/5 -- unchanged
+  verdict. Full replays (`twin_b/replay_video.py`: physics -> plug state -> render + audio): fit ep4 twin seat 305 vs
+  real 303; held-out ep3 first partial 351 (real ~345), more segments at 410-414 (real seat 415) but the last does
+  not snap -> not seated.
+- B12, from looking at the replays: (a) the partial splat added floaters far from the hole (speckle at the top
+  border) -> state splats are now fine-tuned LOCALLY (Gaussians > 6 cm from the hole frozen at the empty cell, no
+  densification there; splicing after the fact left a dark seam); (b) every lip segment emitted a "partial_snap" and
+  pulled in a real snap block -> too many clicks; now only the 0 -> partly-in transition is a click event.

@@ -8,6 +8,7 @@ Layers, back to front:
 Needs ~/tools/splat_env (torch + gsplat) and a CUDA GPU.
 """
 
+import json
 import sys
 from functools import lru_cache
 from pathlib import Path
@@ -44,9 +45,21 @@ STATE_SPLATS = {
 }  # in the gripper -> empty cell; physics plug_state 0 / 1 / 2
 
 
+LOCAL_RADIUS_M = 0.06  # a plug state only changes the cell near the hole: elsewhere every state uses the empty cell
+
+
 @lru_cache(maxsize=4)
 def _scene(plug_state="empty"):
+    """The state's splat, composed LOCALLY: its Gaussians within LOCAL_RADIUS_M of the hole + the empty-cell splat's
+    Gaussians outside (the fine-tuning otherwise leaves floaters, e.g. speckle at the top border, far from the hole).
+    """
     p = torch.load(ROOT / STATE_SPLATS[plug_state])
+    if plug_state != "empty":
+        base = torch.load(ROOT / STATE_SPLATS["empty"])
+        hole = torch.tensor(json.load(open(ROOT / "out/hole_triangulated.json"))["hole_centre"], dtype=torch.float32)
+        near = torch.linalg.norm(p["means"] - hole, dim=1) < LOCAL_RADIUS_M
+        far_base = torch.linalg.norm(base["means"] - hole, dim=1) >= LOCAL_RADIUS_M
+        p = {k: torch.cat([p[k][near], base[k][far_base]]) for k in p}
     return {k: v.to(DEVICE) for k, v in p.items()}
 
 
