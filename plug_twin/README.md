@@ -194,3 +194,11 @@ visual realism and treat seating as a calibrated stochastic event.
   real 175-189 (fit ep0/10, held-out ep3). A subagent is reviewing further audio improvements.
 - SAM 3 (access granted): "black rubber plug" finds the plug in wrist frames, "metal jaw" the fingers + dark jaws
   (the "gripper finger" prompts found nothing). `sam3_masks.py` masks all fit frames -> exact sprites + splat masks.
+- B15 scene render (`twin_b/scene.py`): the fixed scene camera cannot be splatted, so it is retrieved from the
+  fit episodes' real scene frames by context (plug stage, Fz, push offset from the hole, TCP tilt) with continuity;
+  frames aligned on the hole (the camera drifted a few px between episodes; hole_geom.json). Held-out (aligned):
+  mean |twin - real| ep3 4.1 / ep5 5.1 vs a per-stage median image 4.4 / 4.8 -- about level; frame-to-frame change
+  1.2-1.4 vs real 0.7-0.8 (retrieval switches flicker). Not yet better than the stage median; to improve together
+  with the audio advice (blending at switches, better context).
+- Memory note: indexing an np.load()ed npz per frame (z["scene"][f]) decompresses the whole array every time; that
+  (plus float64 medians over thousands of frames) got two analysis runs OOM-killed. Arrays are loaded once now.
