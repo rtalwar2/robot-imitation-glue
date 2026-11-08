@@ -11,7 +11,11 @@ import sys
 
 import numpy as np
 
-CACHE = sys.argv[1] if len(sys.argv) > 1 else "/tmp/claude-1002/-home-rtalwar-robot-imitation-glue-plugs/372213f6-c6a0-4780-89bd-50d6aada71d8/scratchpad/seat_labels"
+CACHE = (
+    sys.argv[1]
+    if len(sys.argv) > 1
+    else "/tmp/claude-1002/-home-rtalwar-robot-imitation-glue-plugs/372213f6-c6a0-4780-89bd-50d6aada71d8/scratchpad/seat_labels"
+)
 OUT = "plug_twin/out/scene_offset.json"
 DARK = 60  # grey level: the plug / hole interior is dark, the lit sheet bright
 
@@ -42,7 +46,9 @@ def main():
         result[ep] = {"release": release, "first_push": first_push,
                       "rest_offset_mm_img": np.nanmedian(rest, axis=0).round(2).tolist(),
                       "per_frame_offset_mm_img": np.round(offsets, 2).tolist()}  # fmt: skip
-        print(ep, "release", release, "first push", first_push, "rest offset (img, mm)", result[ep]["rest_offset_mm_img"])
+        print(
+            ep, "release", release, "first push", first_push, "rest offset (img, mm)", result[ep]["rest_offset_mm_img"]
+        )
     json.dump(result, open(OUT, "w"))
 
 

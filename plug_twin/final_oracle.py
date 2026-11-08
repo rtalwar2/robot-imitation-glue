@@ -47,7 +47,11 @@ def main():
     held = report["held_out"]
     within = sum(r["seat_err"] is not None and abs(r["seat_err"]) <= 10 for r in held)
     rmse_ok = all(r["rmse_frac"] <= 0.30 for r in held)
-    report["verdict"] = {"seat_within_10": f"{within}/5", "rmse_all_le_30pct": rmse_ok, "PASS": within >= 4 and rmse_ok}
+    report["verdict"] = {
+        "seat_within_10": f"{within}/5",
+        "rmse_all_le_30pct": rmse_ok,
+        "PASS": within >= 4 and rmse_ok,
+    }
     print("\nM1 verdict:", report["verdict"], "\nparams:", {k: round(v, 3) for k, v in report["params"].items()})
     json.dump(report, open("plug_twin/out/final_oracle.json", "w"), indent=2)
 
