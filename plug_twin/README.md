@@ -140,3 +140,15 @@ permanent).
   seated): held matches; pushing/seated now show the dark plug under the closed fingers like real, but the sim plug
   is a bit small / high, has a warm highlight remnant at its edge, and lacks the dark collar ring -- next: fit the
   plug's size, height and shading to the push frames of the fit episodes.
+
+### 2026-11-08, M1 FINAL verdict (re-registered criterion): FAIL
+`final_reversible.py` (reversible oracle, plug centre = registered hole; chosen by LOO on the fit episodes), ONE
+held-out evaluation: force 5/5, not too easy 5/5, order 5/5, ENDS SEATED 2/5 (ep3 and ep9 never seat, ep11 in 25 %
+of the seeds; ep1 seats ~100 frames early, ep5 on time). Fit episodes 6/6 seated. Stress ep7 seats too early (0.9).
+Over the three oracle structures the pattern is the same: force, order and "not too easy" generalise; WHETHER a
+held-out push sequence seats the plug does not -- a reduced model driven by the TCP trajectory (+ the registered hole)
+does not capture what makes the plug go in, even with the scene-camera labels in the fit. No further structures are
+evaluated on the held-out episodes (used three times now).
+Open (user's decision): report as negative / richer physics (MuJoCo snap-fit with the plug's real shape, the
+TCP-to-fingertip offset, contact patch) judged on NEW held-out data (the M0 real rollouts) / continue B for its
+visual realism and treat seating as a calibrated stochastic event.
