@@ -186,3 +186,11 @@ visual realism and treat seating as a calibrated stochastic event.
   them gave 9.1 / 13.3 / 16.1; unconstrained 4.6 / 4.7 / 7.5 but speckle floaters). Replays re-rendered: no speckle,
   no seam; one partial click + the seat click in the twin audio. Remaining visual nits: a small white spot in the
   open-finger sprite, a few dark specks (SAM 3 masks would clean the sprites; access requested from the user).
+- B14 audio (user: "distinct blocks" in the twin spectrogram, many differences): independent 11-row blocks from
+  different recordings jumped in level / texture at every seam. Now concatenative: keep playing the real continuation
+  while its context is within 0.05 of the best match (max 1 s per run), else switch with a 4-row cross-fade; snap
+  events insert the loudest block of one real snap, un-faded. Sweep on fit eps (margin x run): margin 0.05 + run 10
+  -> row-to-row jump 1.92 vs real 1.97 (no seams; was 2.19), loudness corr 0.91 (was 0.79). Seat click 181-189 vs
+  real 175-189 (fit ep0/10, held-out ep3). A subagent is reviewing further audio improvements.
+- SAM 3 (access granted): "black rubber plug" finds the plug in wrist frames, "metal jaw" the fingers + dark jaws
+  (the "gripper finger" prompts found nothing). `sam3_masks.py` masks all fit frames -> exact sprites + splat masks.
