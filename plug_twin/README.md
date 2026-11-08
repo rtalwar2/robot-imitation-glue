@@ -115,3 +115,9 @@ permanent).
   (colour-only) splat can only explain with floaters. A temporal-variance mask did NOT isolate the gripper (dark
   sheet regions are also static); dropped. To do later: view-dependent colour (SH degree 3), shadow handling.
   Next: render plug + fingers (they cover that region) and composite over the splat.
+- B4a (`gripper_sprites.py`): the gripper is rigid in the camera frame, so it is a photo sprite: foreground =
+  |real - splat background| > 0.12, colour = per-pixel median, alpha = foreground frequency. "held" (plug between the
+  fingers, 348 hover frames): clean -- the black ribbed plug with its highlight and both grey fingers
+  (`out/sprites/held.png`). "closed" (empty fingers): the lift frames are poorly covered by the splat, so background
+  leaks in; a brightness segmentation of the fingers in the held sprite also failed (mid-grey, shaded). To do: finger
+  outlines placed by hand on the held sprite, shifted inward by ~21 px (12 mm per finger at ~13 cm).
