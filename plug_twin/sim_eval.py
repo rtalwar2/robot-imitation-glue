@@ -115,14 +115,28 @@ def main():
             writer = None
             if a.video:
                 import av
+                import cv2
 
                 container = av.open(str(out_dir / f"{name}_seed{seed}.mp4"), "w")
                 stream = container.add_stream("libx264", rate=10)
-                stream.width, stream.height, stream.pix_fmt = 640, 180, "yuv420p"
+                stream.width, stream.height, stream.pix_fmt = 1280, 512, "yuv420p"
+                frame_no = [0]
 
-                def writer(o, stream=stream, container=container):
-                    frame = np.hstack([o["wrist_image"], o["scene_image"]])
-                    for p in stream.encode(av.VideoFrame.from_ndarray(frame, format="rgb24")):
+                def writer(o, stream=stream, container=container, frame_no=frame_no):
+                    top = cv2.resize(np.hstack([o["wrist_image"], o["scene_image"]]), (1280, 360))
+                    spec = (o["spectogram_values"][:, :, 0] * 255).astype(np.uint8)
+                    spec = cv2.applyColorMap(np.ascontiguousarray(spec.T[::-1]), cv2.COLORMAP_VIRIDIS)[..., ::-1]
+                    frame = np.vstack([top, cv2.resize(spec, (1280, 152))])
+                    tw = o["twin"]
+                    state = "in gripper" if not tw["released"] else ["on the hole", "partly in", "SEATED"][tw["plug_state"]]
+                    txt = (f"t {frame_no[0] / 10:5.1f}s  plug: {state}  Fz {o['wrench_corrected'][2]:5.1f} N  "
+                           f"gripper {o['gripper_state'][0] * 1000:4.1f} mm")  # fmt: skip
+                    cv2.putText(frame, "TWIN wrist (policy input)", (8, 22), 0, 0.6, (255, 255, 0), 2)
+                    cv2.putText(frame, "TWIN scene camera", (648, 22), 0, 0.6, (255, 255, 0), 2)
+                    cv2.putText(frame, txt, (8, 350), 0, 0.6, (0, 255, 255), 2)
+                    cv2.putText(frame, "TWIN spectrogram (policy input)", (8, 380), 0, 0.5, (255, 255, 255), 1)
+                    frame_no[0] += 1
+                    for p in stream.encode(av.VideoFrame.from_ndarray(np.ascontiguousarray(frame), format="rgb24")):
                         container.mux(p)
 
             row = rollout(conn, agent, pobs, seed, writer, offset=not a.no_offset)
