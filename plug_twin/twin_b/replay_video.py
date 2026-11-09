@@ -3,6 +3,7 @@ the audio follows the twin's own snaps. Side by side with the real wrist camera 
 usage (~/tools/splat_env, activated): python plug_twin/twin_b/replay_video.py <episode> [fit|held-out] [--mj]
   --mj: the MuJoCo physics (mj_physics.py) instead of the reduced model (physics.py)
   --posed (with --mj): the plug rendered where MuJoCo puts it (render_wrist_posed) instead of per-state splats
+  --cell (with --mj): the B22 renderer (render_wrist_twin: one cell splat from all frames + the shape plug)
 """
 
 import json
@@ -21,14 +22,14 @@ import render  # noqa: E402
 STATE_NAMES = {0: "on the hole", 1: "partly in", 2: "seated"}
 
 
-def main(ep, tag, use_mj=False, posed=False):
+def main(ep, tag, use_mj=False, posed=False, cell=False):
     z = np.load(f"{audio.CACHE}/ep{ep}.npz")
     pose, grip, fz_real = z["pose"].astype(float), z["grip"].astype(float), z["wrench"][:, 2]
     if use_mj:
         import mj_physics
 
         sim = mj_physics.simulate(pose, grip)
-        tag += "_mj" + ("_posed" if posed else "")
+        tag += "_mj" + ("_posed" if posed else "") + ("_cell" if cell else "")
     else:
         sim = physics.simulate(pose, grip)
     spec = audio.generate(sim["fz"], sim["plug_state"], sim["events"], grip, pose, release=sim["release"], exclude=ep)  # never its own audio
@@ -42,7 +43,9 @@ def main(ep, tag, use_mj=False, posed=False):
     schedule = render.background_schedule(sim["plug_state"], pose) if posed else None
     for t in range(len(pose)):
         held = t < sim["release"]
-        if posed:
+        if cell:
+            img = render.render_wrist_twin(pose[t], grip[t], sim["plug_pose"][t], sim["plug_offset"][t], held)
+        elif posed:
             img = render.render_wrist_posed(pose[t], grip[t], sim["plug_pose"][t], sim["plug_offset"][t], held,
                                             background=schedule[t])  # fmt: skip
         else:
@@ -79,4 +82,5 @@ def main(ep, tag, use_mj=False, posed=False):
 
 if __name__ == "__main__":
     args = [a for a in sys.argv[1:] if not a.startswith("--")]
-    main(int(args[0]), args[1] if len(args) > 1 else "fit", use_mj="--mj" in sys.argv, posed="--posed" in sys.argv)
+    main(int(args[0]), args[1] if len(args) > 1 else "fit", use_mj="--mj" in sys.argv, posed="--posed" in sys.argv,
+         cell="--cell" in sys.argv)

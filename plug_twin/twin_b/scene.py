@@ -78,29 +78,43 @@ def library():
     return np.stack(frames), np.array(ctx), np.array(nxt), hole_xy
 
 
-def render_scene(stage, fz, robot_pose, seed=0, fade=FADE, continue_margin=None, max_run=None):
-    """at a retrieval switch the previous recording keeps playing (its real continuation) and cross-fades into the new
+class SceneStream:
+    """render_scene one frame at a time (closed-loop sim): step(stage_t, fz_t, robot_pose_t) -> (180, 320, 3) uint8.
+    At a retrieval switch the previous recording keeps playing (its real continuation) and cross-fades into the new
     match over `fade` frames, instead of cutting (cuts were the twin's flicker)."""
-    frames, ctx, nxt, hole_xy = library()
-    margin = CONTINUE_MARGIN if continue_margin is None else continue_margin
-    max_run = MAX_RUN if max_run is None else max_run
-    rng = np.random.default_rng(seed)
-    c_all = _context(np.asarray(stage), np.asarray(fz, float), np.asarray(robot_pose, float), hole_xy)
-    out, current, run, old, age = [], -1, 0, -1, fade
-    for t in range(len(c_all)):
-        d = np.linalg.norm(ctx - c_all[t], axis=1)
-        follow = nxt[current] if current >= 0 else -1
-        if follow >= 0 and run < max_run and d[follow] <= d.min() + margin:
-            idx, run = follow, run + 1
+
+    def __init__(self, seed=0, fade=FADE, continue_margin=None, max_run=None):
+        self.frames, self.ctx, self.nxt, self.hole_xy = library()
+        self.margin = CONTINUE_MARGIN if continue_margin is None else continue_margin
+        self.max_run = MAX_RUN if max_run is None else max_run
+        self.fade = fade
+        self.rng = np.random.default_rng(seed)
+        self.current, self.run, self.old, self.age = -1, 0, -1, fade
+
+    def step(self, stage_t, fz_t, robot_pose_t):
+        c = _context(np.array([stage_t]), np.array([fz_t], float), np.asarray(robot_pose_t, float)[None], self.hole_xy)
+        return self.step_context(c[0])
+
+    def step_context(self, c_t):
+        frames, ctx, nxt, fade = self.frames, self.ctx, self.nxt, self.fade
+        d = np.linalg.norm(ctx - c_t, axis=1)
+        follow = nxt[self.current] if self.current >= 0 else -1
+        if follow >= 0 and self.run < self.max_run and d[follow] <= d.min() + self.margin:
+            idx, self.run = follow, self.run + 1
         else:
-            idx, run = rng.choice(np.argsort(d)[:5]), 0
+            idx, self.run = self.rng.choice(np.argsort(d)[:5]), 0
             if follow >= 0:
-                old, age = follow, 0  # fade out of the old recording's continuation
-        current = idx
+                self.old, self.age = follow, 0  # fade out of the old recording's continuation
+        self.current = idx
         frame = frames[idx]
-        if old >= 0 and age < fade:
-            w = (age + 1) / (fade + 1)
-            frame = (w * frame.astype(np.float32) + (1 - w) * frames[old].astype(np.float32)).astype(np.uint8)
-            old, age = (nxt[old], age + 1) if nxt[old] >= 0 else (-1, fade)
-        out.append(frame)
-    return np.stack(out)
+        if self.old >= 0 and self.age < fade:
+            w = (self.age + 1) / (fade + 1)
+            frame = (w * frame.astype(np.float32) + (1 - w) * frames[self.old].astype(np.float32)).astype(np.uint8)
+            self.old, self.age = (nxt[self.old], self.age + 1) if nxt[self.old] >= 0 else (-1, fade)
+        return frame
+
+
+def render_scene(stage, fz, robot_pose, seed=0, fade=FADE, continue_margin=None, max_run=None):
+    stream = SceneStream(seed, fade, continue_margin, max_run)
+    c_all = _context(np.asarray(stage), np.asarray(fz, float), np.asarray(robot_pose, float), stream.hole_xy)
+    return np.stack([stream.step_context(c) for c in c_all])

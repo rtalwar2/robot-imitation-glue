@@ -141,45 +141,47 @@ def library():
     return blocks, np.array(ctx), np.array(kinds), np.array(eps), np.array(nxt), first, clicks
 
 
-def generate(fz, plug_state, events, gripper_state, robot_pose, seed=0, release=None, exclude=None, return_blocks=False):
-    """(T, 298, 128) uint8 spectrogram windows for a twin rollout (+ the per-frame new rows if return_blocks)."""
-    blocks, ctx, kinds, eps, nxt, first, clicks = library()
-    rng = np.random.default_rng(seed)
-    grip = np.asarray(gripper_state, float).ravel()
-    release = release_frame(grip) if release is None else release
-    stage = audio_stage(plug_state, release)
-    q = context(fz, grip, robot_pose, stage, 0.0)  # the twin's Fz is 0 without contact
-    ok = (kinds == "") & (eps != exclude)
-    cand = np.flatnonzero(ok)
-    eps_left = [e for e in FIT if e != exclude]
-    event_at = {}
-    for t, k in events:
-        if k in ("seat_snap", "partial_snap", "pop"):
-            event_at.setdefault(t, []).append("partial_snap" if k == "pop" else k)
-    rows = [first[eps_left[rng.integers(len(eps_left))]].astype(np.float32)]
-    out = [rows[0].astype(np.uint8)]
-    last_used = np.full(len(blocks), -(10**6))
-    current, run, pending = -1, 0, []
-    for t in range(1, len(q)):
-        d = np.linalg.norm(ctx[cand] - q[t], axis=1) + REPEAT_PENALTY * (t - last_used[cand] < NO_REPEAT)
-        follow = nxt[current] if current >= 0 else -1
-        if (follow >= 0 and ok[follow] and run < MAX_RUN
-                and np.linalg.norm(ctx[follow] - q[t]) <= d.min() + CONTINUE_MARGIN):  # fmt: skip
-            idx, switched, run = follow, False, run + 1
+class AudioStream:
+    """the generator one frame at a time (closed-loop sim): step(q_t, events_t) -> the (298, 128) uint8 window."""
+
+    def __init__(self, seed=0, exclude=None):
+        self.lib = library()
+        blocks, ctx, kinds, eps, nxt, first, clicks = self.lib
+        self.rng = np.random.default_rng(seed)
+        self.exclude = exclude
+        self.ok = (kinds == "") & (eps != exclude)
+        self.cand = np.flatnonzero(self.ok)
+        eps_left = [e for e in FIT if e != exclude]
+        self.rows = [first[eps_left[self.rng.integers(len(eps_left))]].astype(np.float32)]
+        self.window = self.rows[0].astype(np.uint8)
+        self.last_used = np.full(len(blocks), -(10**6))
+        self.current, self.run, self.pending, self.t = -1, 0, [], 0
+
+    def step(self, q_t, events_t=()):
+        """q_t: this frame's context (context(...)[t]); events_t: this frame's twin events (kinds)."""
+        blocks, ctx, kinds, eps, nxt, first, clicks = self.lib
+        rng, cand, ok = self.rng, self.cand, self.ok
+        self.t += 1
+        t = self.t
+        d = np.linalg.norm(ctx[cand] - q_t, axis=1) + REPEAT_PENALTY * (t - self.last_used[cand] < NO_REPEAT)
+        follow = nxt[self.current] if self.current >= 0 else -1
+        if (follow >= 0 and ok[follow] and self.run < MAX_RUN
+                and np.linalg.norm(ctx[follow] - q_t) <= d.min() + CONTINUE_MARGIN):  # fmt: skip
+            idx, switched, self.run = follow, False, self.run + 1
         else:
-            idx, switched, run = cand[rng.choice(np.argsort(d)[:K])], True, 0
-        current, last_used[idx] = idx, t
+            idx, switched, self.run = cand[rng.choice(np.argsort(d)[:K])], True, 0
+        self.current, self.last_used[idx] = idx, t
         block = blocks[idx].astype(np.float32).copy()
         if switched and len(block) > 1:
             w = np.linspace(0.0, 1.0, min(CROSSFADE_ROWS, len(block)) + 1)[1:, None]
-            block[: len(w)] = w * block[: len(w)] + (1 - w) * rows[-1][-1]
-        for kind in event_at.get(t, []):
-            pool = [c for e, c in clicks[kind] if e != exclude]
+            block[: len(w)] = w * block[: len(w)] + (1 - w) * self.rows[-1][-1]
+        for kind in events_t:
+            pool = [c for e, c in clicks[kind] if e != self.exclude]
             tmpl = pool[rng.integers(len(pool))] if pool else None
             if tmpl is not None:  # None = a real snap of this kind that made no audible click
-                pending.append([tmpl, int(rng.integers(0, max(1, len(block) - CLICK_PRE)))])
+                self.pending.append([tmpl, int(rng.integers(0, max(1, len(block) - CLICK_PRE)))])
         still = []
-        for tmpl, pos in pending:  # click rows mixed in the power domain, continuing into the next blocks
+        for tmpl, pos in self.pending:  # click rows mixed in the power domain, continuing into the next blocks
             if pos < len(block):
                 n = min(len(tmpl), len(block) - pos)
                 block[pos : pos + n] = _from_db(np.logaddexp(_to_db(block[pos : pos + n]), _to_db(tmpl[:n])))
@@ -188,8 +190,31 @@ def generate(fz, plug_state, events, gripper_state, robot_pose, seed=0, release=
                 pos -= len(block)
             if len(tmpl):
                 still.append([tmpl, pos])
-        pending = still
+        self.pending = still
         block = np.clip(block, 0, 255)
-        rows.append(block)
-        out.append(np.concatenate([out[-1], block.astype(np.uint8)])[-ROWS:])
-    return (np.stack(out), [r.astype(np.uint8) for r in rows]) if return_blocks else np.stack(out)
+        self.rows.append(block)
+        self.window = np.concatenate([self.window, block.astype(np.uint8)])[-ROWS:]
+        return self.window
+
+
+def event_kinds(events):
+    """{frame: [click kinds]} of the twin's events (a pop-back clicks like a partial snap)."""
+    out = {}
+    for t, k in events:
+        if k in ("seat_snap", "partial_snap", "pop"):
+            out.setdefault(t, []).append("partial_snap" if k == "pop" else k)
+    return out
+
+
+def generate(fz, plug_state, events, gripper_state, robot_pose, seed=0, release=None, exclude=None, return_blocks=False):
+    """(T, 298, 128) uint8 spectrogram windows for a twin rollout (+ the per-frame new rows if return_blocks)."""
+    grip = np.asarray(gripper_state, float).ravel()
+    release = release_frame(grip) if release is None else release
+    stage = audio_stage(plug_state, release)
+    q = context(fz, grip, robot_pose, stage, 0.0)  # the twin's Fz is 0 without contact
+    stream = AudioStream(seed, exclude)
+    event_at = event_kinds(events)
+    out = [stream.window]
+    for t in range(1, len(q)):
+        out.append(stream.step(q[t], event_at.get(t, [])))
+    return (np.stack(out), [r.astype(np.uint8) for r in stream.rows]) if return_blocks else np.stack(out)

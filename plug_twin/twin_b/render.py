@@ -305,3 +305,71 @@ def render_wrist(robot_pose, gripper_state, plug_pose, hole=None, plug_in_grippe
     a = sprite[..., 3:4]
     image = sprite[..., :3] * a + image * (1 - a)
     return (image * 255).astype(np.uint8)
+
+
+# B22: one plug-free cell splat from all frames (cell_splat.py: view-balanced; held-out error 9 -> 16 at 0 -> 40 mm
+# from the training views, vs 15 -> 30 for the old per-state splats) + the plug as Gaussians on its known shape
+# (plug_splat.py), posed by the physics. One render path for every plug state and every camera pose.
+CELL_SPLAT = "out/splat/cell.pt"
+PLUG_SHAPE = "out/splat/plug_shape.pt"
+
+
+@lru_cache(maxsize=1)
+def _cell():
+    p = torch.load(ROOT / CELL_SPLAT)
+    return {"means": p["means"].to(DEVICE), "quats": F.normalize(p["quats"], dim=-1).to(DEVICE),
+            "scales": p["scales"].exp().to(DEVICE), "opacities": torch.sigmoid(p["opacities"]).to(DEVICE),
+            "colors": torch.sigmoid(p["colors"]).to(DEVICE)}  # fmt: skip
+
+
+def cell_without_hole_light(c, hole):
+    """the cell splat minus its Gaussians in the hole's cylinder (the see-through light, whose depth is poor: it
+    floats in front of a plug on the hole)."""
+    rel = c["means"] - hole
+    keep = ~((torch.linalg.norm(rel[:, :2], dim=1) < HOLE_CLEAR_RADIUS_M) & (rel[:, 2] > -HOLE_CLEAR_DEPTH_M)
+             & (rel[:, 2] < 0.012))  # fmt: skip
+    return {k: v[keep] for k, v in c.items()}
+
+
+@lru_cache(maxsize=1)
+def _cell_cleared():
+    hole = torch.tensor(json.load(open(ROOT / "out/hole_triangulated.json"))["hole_centre"], dtype=torch.float32,
+                        device=DEVICE)  # fmt: skip
+    return cell_without_hole_light(_cell(), hole)
+
+
+@lru_cache(maxsize=1)
+def _plug_shape():
+    p = torch.load(ROOT / PLUG_SHAPE)
+    return {"means": p["means"].to(DEVICE), "quats": F.normalize(p["quats"], dim=-1).to(DEVICE),
+            "scales": p["scales"].exp().to(DEVICE), "opacities": torch.sigmoid(p["opacities"]).to(DEVICE),
+            "colors": torch.sigmoid(p["colors"]).to(DEVICE)}  # fmt: skip
+
+
+def render_wrist_twin(robot_pose, gripper_state, plug_pose=None, plug_offset=None, plug_in_gripper=False):
+    """(180, 320, 3) uint8: the cell + the plug at the physics' pose (plug_offset (3,) m from its seated pose, rotation
+    from plug_pose's (w, x, y, z) quaternion) + the finger sprite; before the release the held sprite (the plug in the
+    gripper is rigid in the camera) over the cell."""
+    c = _cell() if plug_in_gripper else _cell_cleared()
+    parts = [c]
+    if not plug_in_gripper:
+        pl = _plug_shape()
+        hole = torch.tensor(json.load(open(ROOT / "out/hole_triangulated.json"))["hole_centre"], dtype=torch.float32,
+                            device=DEVICE)  # fmt: skip
+        q = np.asarray(plug_pose[3:7], float)
+        R = torch.tensor(Rotation.from_quat(q[[1, 2, 3, 0]]).as_matrix(), dtype=torch.float32, device=DEVICE)
+        t = torch.tensor(np.asarray(plug_offset, float), dtype=torch.float32, device=DEVICE)
+        parts.append({**pl, "means": (pl["means"] - hole) @ R.T + hole + t,
+                      "quats": _quat_mul(torch.tensor(q, dtype=torch.float32, device=DEVICE), pl["quats"])})  # fmt: skip
+    cat = {k: torch.cat([p[k] for p in parts]) for k in c}
+    view = np.linalg.inv(camera.base_T_tcp(np.asarray(robot_pose, float)) @ camera.tcp_T_camera())
+    K = torch.tensor(camera.K, dtype=torch.float32, device=DEVICE)
+    with torch.no_grad():
+        img, _, _ = rasterization(cat["means"], cat["quats"], cat["scales"], cat["opacities"], cat["colors"],
+                                  torch.tensor(view, dtype=torch.float32, device=DEVICE)[None], K[None],
+                                  camera.WIDTH, camera.HEIGHT, packed=False)  # fmt: skip
+    image = img[0].clamp(0, 1).cpu().numpy()
+    width_mm = float(np.asarray(gripper_state).ravel()[0]) * 1000
+    sprite = _sprite() if plug_in_gripper else finger_sprite(width_mm)
+    a = sprite[..., 3:4]
+    return ((sprite[..., :3] * a + image * (1 - a)) * 255).astype(np.uint8)

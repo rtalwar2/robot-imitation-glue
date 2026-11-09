@@ -249,6 +249,21 @@ class PlugSim:
             total += on_geom2[2] if g[1] in self.fingers else -on_geom2[2]
         return total
 
+    def finger_wrench(self, tcp_pos):
+        """(6,) contact force on the fingers (world frame, N) and its torque about the TCP (N m)."""
+        d, out, c6 = self.data, np.zeros(6), np.zeros(6)
+        for i in range(d.ncon):
+            con = d.contact[i]
+            g = (con.geom1, con.geom2)
+            if self.fingers[0] not in g and self.fingers[1] not in g:
+                continue
+            mujoco.mj_contactForce(self.model, d, i, c6)
+            f = con.frame.reshape(3, 3).T @ c6[:3]
+            f = f if g[1] in self.fingers else -f
+            out[:3] += f
+            out[3:] += np.cross(con.pos - tcp_pos, f)
+        return out
+
     def step(self):
         self._lip_forces()
         mujoco.mj_step(self.model, self.data)
@@ -257,61 +272,95 @@ class PlugSim:
         return 2 if self.seated else (1 if self.inside.any() else 0)
 
 
+class TwinPhysics:
+    """the MuJoCo twin one 10 Hz frame at a time (closed-loop sim): step(robot_pose (6,), width m) -> dict of this
+    frame. `release`: the frame the gripper lets go (None: detected online, the width opening 3 mm past its median
+    over the first frames)."""
+
+    def __init__(self, params=None, seed=0, fps=10, release=None):
+        p = self.p = _params(params)
+        self.centre = _hole_base() + np.array([p["bias_x"], p["bias_y"], 0.0]) / 1000
+        self.sim = PlugSim(p, seed)
+        self.substeps = int(round(1.0 / fps / DT))
+        self.tip_clear = p["d_tip"] / 1000 + 0.004  # fingertips > 4 mm above the plug's top and the plug at rest
+        self.release, self.t, self.prev, self.widths = release, -1, None, []
+        self.sheet_q = self.sim.model.joint("sheet_z").qposadr[0]
+
+    def _released_now(self, width):
+        if self.release is not None:
+            return self.t == self.release
+        w = np.asarray(self.widths[:40]) * 1000
+        if width * 1000 > np.median(w) + 3:
+            self.release = self.t
+            return True
+        return False
+
+    def step(self, robot_pose, width):
+        sim, p, centre = self.sim, self.p, self.centre
+        self.t += 1
+        self.widths.append(float(width))
+        pose = np.asarray(robot_pose, float)
+        rot = Rotation.from_euler("xyz", pose[3:6])
+        tcp = pose[:3] - centre
+        prev = self.prev if self.prev is not None else (tcp, rot, float(width))
+        self.prev = (tcp, rot, float(width))
+        out = {"fz": 0.0, "wrench": np.zeros(6), "events": []}
+        if not sim.released and self._released_now(width):
+            sim.place_plug(tcp[:2])
+        if not sim.released:
+            out.update(plug_state=0, sheet_dz=0.0, plug_offset=np.zeros(3),
+                       plug_pose=np.concatenate([centre + [0, 0, p["rest_h"] / 1000], [1, 0, 0, 0]]))  # fmt: skip
+            return out
+        plug_top = sim.data.xpos[sim.plug][2] + H_CAP
+        dadr = sim.plug_dadr
+        at_rest = not (sim.seg == TRANSIT).any() and np.abs(sim.data.qvel[dadr : dadr + 6]).max() < 1e-3
+        if (prev[0][2] - self.tip_clear > plug_top and tcp[2] - self.tip_clear > plug_top
+                and self.t > self.release + 3 and at_rest):  # fmt: skip
+            sim.set_fingers(tcp, rot.as_matrix(), width, rot.as_quat()[[3, 0, 1, 2]])  # free air: plug rests
+        else:
+            u = np.arange(1, self.substeps + 1) / self.substeps
+            r = Slerp([0, 1], Rotation.concatenate([prev[1], rot]))(u)
+            r_mats, r_quats = r.as_matrix(), r.as_quat()[:, [3, 0, 1, 2]]
+            pos = (1 - u)[:, None] * prev[0] + u[:, None] * tcp
+            wid = (1 - u) * prev[2] + u * width
+            acc, wacc = 0.0, np.zeros(6)
+            for k in range(self.substeps):
+                sim.set_fingers(pos[k], r_mats[k], wid[k], r_quats[k])
+                sim.step()
+                if k >= self.substeps - 10:
+                    acc += sim.finger_fz()
+                    wacc += sim.finger_wrench(pos[k])
+            out["fz"], out["wrench"] = acc / 10, wacc / 10
+        out["events"] = list(sim.events_now)
+        sim.events_now = []
+        q = sim.data.qpos[sim.plug_qadr : sim.plug_qadr + 7]
+        sheet_dz = float(sim.data.qpos[self.sheet_q])
+        out.update(plug_state=sim.state(), sheet_dz=sheet_dz, plug_pose=np.concatenate([q[:3] + centre, q[3:]]),
+                   plug_offset=q[:3] - np.array([0, 0, sheet_dz]))  # fmt: skip
+        return out
+
+
 def simulate(robot_pose, gripper_state, hole=None, fps=10, seed=0, params=None, snapshots=()):
-    p = _params(params)
     pose = np.asarray(robot_pose, float)
     width = np.asarray(gripper_state, float).ravel()
     T = len(pose)
-    centre = _hole_base() + np.array([p["bias_x"], p["bias_y"], 0.0]) / 1000
-    tcp = pose[:, :3] - centre
-    rots = Rotation.from_euler("xyz", pose[:, 3:6])
-    mats, quats = rots.as_matrix(), rots.as_quat()[:, [3, 0, 1, 2]]
     release = release_frame(width)
-    sim = PlugSim(p, seed)
-    fz, state, plug_pose, sheet_dz, events = np.zeros(T), np.zeros(T, int), np.zeros((T, 7)), np.zeros(T), []
-    snap = {}
-    sheet_q = sim.model.joint("sheet_z").qposadr[0]
-    substeps = int(round(1.0 / fps / DT))
-    tip_clear = p["d_tip"] / 1000 + 0.004  # fingertips more than 4 mm above the plug's top and the plug at rest
-    # (no segment mid-snap): nothing to simulate
+    tw = TwinPhysics(params, seed, fps, release)
+    keys = ("fz", "plug_state", "plug_pose", "sheet_dz", "plug_offset", "wrench")
+    rows, events, snap = {k: [] for k in keys}, [], {}
     for t in range(T):
-        if t == release:
-            sim.place_plug(tcp[t, :2])
-        if not sim.released:
-            plug_pose[t] = np.concatenate([centre + [0, 0, p["rest_h"] / 1000], [1, 0, 0, 0]])
-            continue
-        plug_top = sim.data.xpos[sim.plug][2] + H_CAP
-        a, b = max(t - 1, 0), t
-        at_rest = not (sim.seg == TRANSIT).any() and np.abs(sim.data.qvel[sim.plug_dadr : sim.plug_dadr + 6]).max() < 1e-3
-        if tcp[a, 2] - tip_clear > plug_top and tcp[b, 2] - tip_clear > plug_top and t > release + 3 and at_rest:
-            sim.set_fingers(tcp[b], mats[b], width[b], quats[b])  # free air: the plug rests, skip the physics
-        else:
-            u = np.arange(1, substeps + 1) / substeps
-            r = Slerp([0, 1], Rotation.concatenate([rots[a], rots[b]]))(u)
-            r_mats, r_quats = r.as_matrix(), r.as_quat()[:, [3, 0, 1, 2]]
-            pos = (1 - u)[:, None] * tcp[a] + u[:, None] * tcp[b]
-            wid = (1 - u) * width[a] + u * width[b]
-            acc = 0.0
-            for k in range(substeps):
-                sim.set_fingers(pos[k], r_mats[k], wid[k], r_quats[k])
-                sim.step()
-                if k >= substeps - 10:
-                    acc += sim.finger_fz()
-            fz[t] = acc / 10
-        events += [(t, e) for e in sim.events_now]
-        sim.events_now = []
-        state[t] = sim.state()
-        q = sim.data.qpos[sim.plug_qadr : sim.plug_qadr + 7]
-        plug_pose[t] = np.concatenate([q[:3] + centre, q[3:]])
-        sheet_dz[t] = sim.data.qpos[sheet_q]
-        if t in snapshots:  # MuJoCo state for a debug view (mj_view.py)
-            snap[t] = (sim.data.qpos.copy(), sim.data.mocap_pos.copy(), sim.data.mocap_quat.copy())
-    # the plug's displacement from its seated pose (flange on the sheet, centred on the hole), relative to the sheet:
-    # what the posed wrist render (render.render_wrist_posed) moves the plug's Gaussians by
-    plug_offset = plug_pose[:, :3] - centre - np.column_stack([np.zeros((T, 2)), sheet_dz])
-    plug_offset[:release] = 0.0
-    out = {"fz": fz, "plug_state": state, "plug_pose": plug_pose, "events": events, "release": release,
-           "sheet_dz": sheet_dz, "plug_offset": plug_offset}  # fmt: skip
+        r = tw.step(pose[t], width[t])
+        for k in keys:
+            rows[k].append(r[k])
+        events += [(t, e) for e in r["events"]]
+        if t in snapshots and tw.sim.released:  # MuJoCo state for a debug view (mj_view.py)
+            d = tw.sim.data
+            snap[t] = (d.qpos.copy(), d.mocap_pos.copy(), d.mocap_quat.copy())
+    # plug_offset: the plug's displacement from its seated pose (flange on the sheet, centred on the hole), relative
+    # to the sheet: what the posed wrist render (render.render_wrist_posed) moves the plug's Gaussians by
+    out = {k: np.array(v) for k, v in rows.items()}
+    out["plug_state"] = out["plug_state"].astype(int)
+    out.update(events=events, release=release)
     if snapshots:
-        out["snapshots"], out["model"] = snap, sim.model
+        out["snapshots"], out["model"] = snap, tw.sim.model
     return out
