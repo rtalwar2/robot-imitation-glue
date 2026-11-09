@@ -239,3 +239,17 @@ visual realism and treat seating as a calibrated stochastic event.
 - Wrist-view check of the push compliance: rendering push frames with the camera shifted by Fz / 6.3 N/mm (the sheet
   taking all the travel) is worse than no shift (ep4 7.88 vs 7.13, ep2 11.09 vs 10.79); ~15 N/mm is marginally best.
   So most of the ~8 mm push travel is NOT the sheet moving: MuJoCo puts it in the plug body (k_dome).
+
+### 2026-11-09, notes from a related-work review (session b5: RoboSimStudio, arXiv 2610.18835)
+- Closest prior work: agents (Claude Code / Codex) build a twin in NVIDIA Newton (MuJoCo-Warp + cloth + FEM soft
+  bodies) from a phone video; sim-real agreement judged qualitatively, one task, policy reads sim state. Our A vs B
+  design measured against real data is the step its limitations name as missing -- cite it.
+- M2: give the twin-building agents a per-push feedback table (push index, frames, real vs sim peak Fz, sim plug
+  state, snap / pop events, TCP offset from the hole; arm B also the scene-camera label) built from
+  fit_mj_physics.criteria. It must be identical for both arms apart from that one column.
+- M0 real rollouts are now worth more than another physics structure: fresh held-out data (the current held-out set
+  has been used three times) and the first real FAILURES to check the twin against.
+- A deforming FEM plug in Newton is the route to a real snap-fit, but only after M0: the current fit already shows
+  overfitting signs with 6 fit demos (sigma_in -> 0, rest_h 6.6 mm vs the 2.5 mm start, d_tip 28 vs ~24 mm).
+- The GPU fit's EPA-horizon warnings (~2 per generation of ~1e9 collision calls) are benign; final LOO scores are
+  the CPU reference anyway, and constraint overflow (which would matter) is now flagged per world.
