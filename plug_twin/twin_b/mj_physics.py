@@ -257,7 +257,7 @@ class PlugSim:
         return 2 if self.seated else (1 if self.inside.any() else 0)
 
 
-def simulate(robot_pose, gripper_state, hole=None, fps=10, seed=0, params=None):
+def simulate(robot_pose, gripper_state, hole=None, fps=10, seed=0, params=None, snapshots=()):
     p = _params(params)
     pose = np.asarray(robot_pose, float)
     width = np.asarray(gripper_state, float).ravel()
@@ -269,6 +269,7 @@ def simulate(robot_pose, gripper_state, hole=None, fps=10, seed=0, params=None):
     release = release_frame(width)
     sim = PlugSim(p, seed)
     fz, state, plug_pose, sheet_dz, events = np.zeros(T), np.zeros(T, int), np.zeros((T, 7)), np.zeros(T), []
+    snap = {}
     sheet_q = sim.model.joint("sheet_z").qposadr[0]
     substeps = int(round(1.0 / fps / DT))
     tip_clear = p["d_tip"] / 1000 + 0.004  # fingertips more than 4 mm above the plug's top and the plug at rest
@@ -303,5 +304,10 @@ def simulate(robot_pose, gripper_state, hole=None, fps=10, seed=0, params=None):
         q = sim.data.qpos[sim.plug_qadr : sim.plug_qadr + 7]
         plug_pose[t] = np.concatenate([q[:3] + centre, q[3:]])
         sheet_dz[t] = sim.data.qpos[sheet_q]
-    return {"fz": fz, "plug_state": state, "plug_pose": plug_pose, "events": events, "release": release,
-            "sheet_dz": sheet_dz}  # fmt: skip
+        if t in snapshots:  # MuJoCo state for a debug view (mj_view.py)
+            snap[t] = (sim.data.qpos.copy(), sim.data.mocap_pos.copy(), sim.data.mocap_quat.copy())
+    out = {"fz": fz, "plug_state": state, "plug_pose": plug_pose, "events": events, "release": release,
+           "sheet_dz": sheet_dz}  # fmt: skip
+    if snapshots:
+        out["snapshots"], out["model"] = snap, sim.model
+    return out

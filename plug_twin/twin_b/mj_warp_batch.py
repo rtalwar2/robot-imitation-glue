@@ -245,7 +245,7 @@ def _frames_arrays(pose, grip, bias_mm, T):
             pad(np.asarray(grip, float).ravel()))  # fmt: skip
 
 
-def run_batch(worlds, substeps=mj.SUBSTEPS_PER_FRAME, base_params=None, naconmax_per_world=48, njmax=320, trace=False):
+def run_batch(worlds, substeps=mj.SUBSTEPS_PER_FRAME, base_params=None, naconmax_per_world=96, njmax=1500, trace=False):
     """worlds: list of dict(pose, grip, params, seed). Model constants (k_dome, k_sheet, friction) from base_params
     (default: the worlds' first params)."""
     W = len(worlds)
