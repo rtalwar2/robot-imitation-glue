@@ -1,6 +1,7 @@
 """A full twin B replay of a recorded demo's MOTION: the physics decides the plug's state, the renderer shows it,
 the audio follows the twin's own snaps. Side by side with the real wrist camera and spectrogram.
-usage (~/tools/splat_env): python plug_twin/twin_b/replay_video.py <episode> [fit|held-out]
+usage (~/tools/splat_env, activated): python plug_twin/twin_b/replay_video.py <episode> [fit|held-out] [--mj]
+  --mj: the MuJoCo physics (mj_physics.py) instead of the reduced model (physics.py)
 """
 
 import json
@@ -19,10 +20,16 @@ import render  # noqa: E402
 STATE_NAMES = {0: "on the hole", 1: "partly in", 2: "seated"}
 
 
-def main(ep, tag):
+def main(ep, tag, use_mj=False):
     z = np.load(f"{audio.CACHE}/ep{ep}.npz")
     pose, grip, fz_real = z["pose"].astype(float), z["grip"].astype(float), z["wrench"][:, 2]
-    sim = physics.simulate(pose, grip)
+    if use_mj:
+        import mj_physics
+
+        sim = mj_physics.simulate(pose, grip)
+        tag += "_mj"
+    else:
+        sim = physics.simulate(pose, grip)
     spec = audio.generate(sim["fz"], sim["plug_state"], sim["events"], grip, pose, release=sim["release"], exclude=ep)  # never its own audio
     labels = json.load(open(audio.LABELS))
     seat_real = labels[str(ep)]["seated_frame"]
@@ -65,4 +72,5 @@ def main(ep, tag):
 
 
 if __name__ == "__main__":
-    main(int(sys.argv[1]), sys.argv[2] if len(sys.argv) > 2 else "fit")
+    args = [a for a in sys.argv[1:] if a != "--mj"]
+    main(int(args[0]), args[1] if len(args) > 1 else "fit", use_mj="--mj" in sys.argv)
