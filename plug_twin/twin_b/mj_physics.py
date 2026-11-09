@@ -306,8 +306,12 @@ def simulate(robot_pose, gripper_state, hole=None, fps=10, seed=0, params=None, 
         sheet_dz[t] = sim.data.qpos[sheet_q]
         if t in snapshots:  # MuJoCo state for a debug view (mj_view.py)
             snap[t] = (sim.data.qpos.copy(), sim.data.mocap_pos.copy(), sim.data.mocap_quat.copy())
+    # the plug's displacement from its seated pose (flange on the sheet, centred on the hole), relative to the sheet:
+    # what the posed wrist render (render.render_wrist_posed) moves the plug's Gaussians by
+    plug_offset = plug_pose[:, :3] - centre - np.column_stack([np.zeros((T, 2)), sheet_dz])
+    plug_offset[:release] = 0.0
     out = {"fz": fz, "plug_state": state, "plug_pose": plug_pose, "events": events, "release": release,
-           "sheet_dz": sheet_dz}  # fmt: skip
+           "sheet_dz": sheet_dz, "plug_offset": plug_offset}  # fmt: skip
     if snapshots:
         out["snapshots"], out["model"] = snap, sim.model
     return out

@@ -2,6 +2,7 @@
 the audio follows the twin's own snaps. Side by side with the real wrist camera and spectrogram.
 usage (~/tools/splat_env, activated): python plug_twin/twin_b/replay_video.py <episode> [fit|held-out] [--mj]
   --mj: the MuJoCo physics (mj_physics.py) instead of the reduced model (physics.py)
+  --posed (with --mj): the plug rendered where MuJoCo puts it (render_wrist_posed) instead of per-state splats
 """
 
 import json
@@ -20,14 +21,14 @@ import render  # noqa: E402
 STATE_NAMES = {0: "on the hole", 1: "partly in", 2: "seated"}
 
 
-def main(ep, tag, use_mj=False):
+def main(ep, tag, use_mj=False, posed=False):
     z = np.load(f"{audio.CACHE}/ep{ep}.npz")
     pose, grip, fz_real = z["pose"].astype(float), z["grip"].astype(float), z["wrench"][:, 2]
     if use_mj:
         import mj_physics
 
         sim = mj_physics.simulate(pose, grip)
-        tag += "_mj"
+        tag += "_mj" + ("_posed" if posed else "")
     else:
         sim = physics.simulate(pose, grip)
     spec = audio.generate(sim["fz"], sim["plug_state"], sim["events"], grip, pose, release=sim["release"], exclude=ep)  # never its own audio
@@ -38,11 +39,16 @@ def main(ep, tag, use_mj=False):
     out = av.open(str(path), "w")
     s = out.add_stream("libx264", rate=10)
     s.width, s.height, s.pix_fmt = 1280, 512, "yuv420p"
+    schedule = render.background_schedule(sim["plug_state"], pose) if posed else None
     for t in range(len(pose)):
         held = t < sim["release"]
-        img = render.render_wrist(
-            pose[t], grip[t], sim["plug_pose"][t], plug_in_gripper=held, plug_state=sim["plug_state"][t]
-        )
+        if posed:
+            img = render.render_wrist_posed(pose[t], grip[t], sim["plug_pose"][t], sim["plug_offset"][t], held,
+                                            background=schedule[t])  # fmt: skip
+        else:
+            img = render.render_wrist(
+                pose[t], grip[t], sim["plug_pose"][t], plug_in_gripper=held, plug_state=sim["plug_state"][t]
+            )
         top = cv2.resize(np.hstack([z["wrist"][t], img]), (1280, 360))
         specs = [
             cv2.applyColorMap(np.ascontiguousarray(w.T[::-1]), cv2.COLORMAP_VIRIDIS)[..., ::-1]
@@ -72,5 +78,5 @@ def main(ep, tag, use_mj=False):
 
 
 if __name__ == "__main__":
-    args = [a for a in sys.argv[1:] if a != "--mj"]
-    main(int(args[0]), args[1] if len(args) > 1 else "fit", use_mj="--mj" in sys.argv)
+    args = [a for a in sys.argv[1:] if not a.startswith("--")]
+    main(int(args[0]), args[1] if len(args) > 1 else "fit", use_mj="--mj" in sys.argv, posed="--posed" in sys.argv)

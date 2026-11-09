@@ -194,6 +194,94 @@ def view_support(robot_pose, state):
     return float(np.clip((SUPPORT_MM[1] - d) / (SUPPORT_MM[1] - SUPPORT_MM[0]), 0.0, 1.0))
 
 
+PLUG_IDX = "out/splat/plug_gauss_idx_{}.npy"  # plug Gaussians per state splat (plug_gaussians.py: in the SAM 3 plug
+# mask in > 80 % of that state's views; robust to the splat's poor depth)
+
+
+@lru_cache(maxsize=3)
+def _posed_background(state):
+    """the state splat without its plug, on the device."""
+    p = torch.load(ROOT / STATE_SPLATS[state])
+    keep = torch.ones(len(p["means"]), dtype=torch.bool)
+    keep[torch.tensor(np.load(ROOT / PLUG_IDX.format(STATE_NAMES[state])))] = False
+    return {k: v[keep].to(DEVICE) for k, v in p.items()}
+
+
+@lru_cache(maxsize=1)
+def _posed_plug():
+    """the plug Gaussians of the seated splat (the best-covered plug: seen close up and from far)."""
+    p = torch.load(ROOT / STATE_SPLATS[2])
+    idx = torch.tensor(np.load(ROOT / PLUG_IDX.format("seated")))
+    return {k: v[idx].to(DEVICE) for k, v in p.items()}
+
+
+BACKGROUND_FADE = 5  # frames over which the background cross-fades to the new state's splat after a state change
+
+
+def background_schedule(plug_states, robot_poses, fade=BACKGROUND_FADE):
+    """per frame {state: weight} of the plug-free backgrounds: the current plug state's own splat (best accuracy:
+    trained on that state's frames), cross-faded over `fade` frames after a state change (no jump), and blended into
+    the seated splat where the camera is outside that state splat's training views (view_support)."""
+    out, prev, since = [], None, fade
+    for st, pose in zip(np.asarray(plug_states).astype(int), robot_poses):
+        if prev is not None and st != prev:
+            old, since = prev, 0
+        w_new = min(1.0, (since + 1) / (fade + 1)) if since < fade else 1.0
+        weights = {}
+        for state, w in ((st, w_new), (old if since < fade else st, 1.0 - w_new)):
+            if w <= 0:
+                continue
+            support = 1.0 if state == 2 else view_support(pose, state)
+            weights[state] = weights.get(state, 0.0) + w * support
+            weights[2] = weights.get(2, 0.0) + w * (1.0 - support)
+        out.append({k: v for k, v in weights.items() if v > 0.01})
+        prev, since = st, since + 1
+    return out
+
+
+def _quat_mul(a, b):  # (w, x, y, z), a: (4,), b: (N, 4)
+    w1, x1, y1, z1 = a
+    w2, x2, y2, z2 = b.unbind(-1)
+    return torch.stack([w1 * w2 - x1 * x2 - y1 * y2 - z1 * z2, w1 * x2 + x1 * w2 + y1 * z2 - z1 * y2,
+                        w1 * y2 - x1 * z2 + y1 * w2 + z1 * x2, w1 * z2 + x1 * y2 - y1 * x2 + z1 * w2], dim=-1)  # fmt: skip
+
+
+def render_wrist_posed(robot_pose, gripper_state, plug_pose, plug_offset, plug_in_gripper=False, background=None):
+    """The wrist image with the plug where the PHYSICS puts it: the seated splat's plug Gaussians moved rigidly by the
+    plug's displacement from its seated pose (plug_offset = (dx, dy, dz) m relative to the seated pose and the sheet,
+    rotation = plug_pose's quaternion), on the seated splat without its plug. One render path for every plug state
+    (no switching between state splats). Before the release (plug_in_gripper): the empty cell + the held sprite."""
+    if plug_in_gripper:
+        return render_wrist(robot_pose, gripper_state, None, plug_in_gripper=True, plug_state=0)
+    plug = _posed_plug()
+    hole = torch.tensor(json.load(open(ROOT / "out/hole_triangulated.json"))["hole_centre"], dtype=torch.float32,
+                        device=DEVICE)  # fmt: skip
+    q = np.asarray(plug_pose[3:7], float)
+    R = torch.tensor(Rotation.from_quat(q[[1, 2, 3, 0]]).as_matrix(), dtype=torch.float32, device=DEVICE)
+    t = torch.tensor(np.asarray(plug_offset, float), dtype=torch.float32, device=DEVICE)
+    plug_means = (plug["means"] - hole) @ R.T + hole + t
+    plug_quats = _quat_mul(torch.tensor(q, dtype=torch.float32, device=DEVICE), F.normalize(plug["quats"], dim=-1))
+    view = np.linalg.inv(camera.base_T_tcp(np.asarray(robot_pose, float)) @ camera.tcp_T_camera())
+    K = torch.tensor(camera.K, dtype=torch.float32, device=DEVICE)
+    viewmat = torch.tensor(view, dtype=torch.float32, device=DEVICE)[None]
+    image = 0.0
+    for state, w in (background or {2: 1.0}).items():
+        bg = _posed_background(state)
+        with torch.no_grad():
+            img, _, _ = rasterization(
+                torch.cat([bg["means"], plug_means]),
+                torch.cat([F.normalize(bg["quats"], dim=-1), plug_quats]),
+                torch.cat([bg["scales"], plug["scales"]]).exp(),
+                torch.sigmoid(torch.cat([bg["opacities"], plug["opacities"]])),
+                torch.sigmoid(torch.cat([bg["colors"], plug["colors"]])),
+                viewmat, K[None], camera.WIDTH, camera.HEIGHT, packed=False,
+            )  # fmt: skip
+        image = image + w * img[0].clamp(0, 1).cpu().numpy()
+    sprite = finger_sprite(float(np.asarray(gripper_state).ravel()[0]) * 1000)
+    a = sprite[..., 3:4]
+    return ((sprite[..., :3] * a + image * (1 - a)) * 255).astype(np.uint8)
+
+
 def render_wrist(robot_pose, gripper_state, plug_pose, hole=None, plug_in_gripper=False, plug_state=None):
     """(180, 320, 3) uint8 RGB wrist image. The released plug, the hole's collar and whether light comes through the
     hole come from the state's splat (learned from the real frames of that state) when `plug_state` (0/1/2) is
