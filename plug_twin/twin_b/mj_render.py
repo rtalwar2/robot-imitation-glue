@@ -81,7 +81,6 @@ def _xml():
       <joint name="sheet_z" type="slide" axis="0 0 1"/>
       <inertial pos="0 0 0" mass="1" diaginertia="1 1 1"/>
       <geom type="mesh" mesh="sheet" material="sheet" contype="0" conaffinity="0"/>
-      <geom type="cylinder" size="{M.R_HOLE + 0.0006} 0.001" pos="0 0 -0.001" rgba=".55 .55 .57 1" contype="0" conaffinity="0"/>
     </body>
     <geom type="cylinder" size="0.02 0.0005" pos="0 0 -0.03" material="backlight" contype="0" conaffinity="0"/>
     <body name="plug" pos="0 0 0">
