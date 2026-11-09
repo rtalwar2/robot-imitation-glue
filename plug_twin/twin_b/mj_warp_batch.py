@@ -10,7 +10,8 @@ Differences from the CPU version, by construction equivalent: the plug is parked
 frame (CPU: not simulated), and the fingers are parked out of reach from the release until they have opened (CPU:
 finger contacts switched off); no free-air frame skipping (CPU: an optimisation only).
 
-    run_batch(worlds) -> dict of arrays: fz (W, T), partial (W,), seat_start (W,), seated_end (W,), pops (W,)
+    run_batch(worlds) -> dict of arrays: fz (W, T), partial (W,), seat_start (W,), seated_end (W,), pops (W,),
+                         overflow (W,) bitmask (mjw.OverflowType)
     worlds: list of dict(pose (T,6), grip (T,), params dict, seed)
 """
 
@@ -335,6 +336,9 @@ def run_batch(worlds, substeps=mj.SUBSTEPS_PER_FRAME, base_params=None, naconmax
         "seated_end": seated, "pops": g["pops"].numpy(), "release": release, "T": T,
         "released": g["released"].numpy(), "fingers_free": g["fingers_free"].numpy(),
         "frame": int(g["frame"].numpy()[0]), "naconmax": dw.naconmax, "trace": np.array(tr),
+        # per-world overflow bitmask (mjw.OverflowType: e.g. EPA_HORIZON = a contact computed less accurately in one
+        # step, NEFC = constraints dropped). EPA is ~1 in 1e9 collision calls here; NEFC must stay 0
+        "overflow": dw.overflow.numpy().copy(),
     }  # fmt: skip
 
 

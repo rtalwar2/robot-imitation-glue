@@ -58,12 +58,18 @@ def evaluate(pops, trains):
                     worlds.append(dict(pose=ep.pose, grip=ep.grip, params=p, seed=1000 + s))
                     index.append((f, c, e))
     r = B.run_batch(worlds)
+    nefc = int(B.mjw.OverflowType.NEFC)
+    if (r["overflow"] & nefc).any():  # constraints dropped in some world: its physics is wrong, never trust it
+        print(f"WARNING: constraint overflow in {int(((r['overflow'] & nefc) > 0).sum())} worlds", flush=True)
+    bad = (r["overflow"] & nefc) > 0
     groups = {}
     for w, (f, c, e) in enumerate(index):
         ep = F.EPISODES[e]
         n = len(ep.z)
         after = slice(ep.release, n)
         rmse = np.sqrt(np.mean((r["fz"][w, after] - ep.fz[after]) ** 2)) / ep.fz[after].max()
+        if bad[w]:
+            rmse = 10.0  # a world with dropped constraints counts as a failed rollout
         partial = int(r["partial"][w]) if r["partial"][w] >= 0 else None
         seat = int(r["seat_start"][w]) if r["seated_end"][w] else None
         g = groups.setdefault((f, c, e), ([], []))
