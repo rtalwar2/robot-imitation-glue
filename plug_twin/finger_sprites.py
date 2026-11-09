@@ -1,57 +1,53 @@
-"""B8: finger photo sprites per gripper-width range, cut out of the real frames against the per-state splats.
+"""B8: finger photo sprites per gripper-width range, cut out of the real frames with the SAM 3 masks (sam3_masks.py).
 
-The gripper is rigid in the camera frame except for the finger width. With the state splats (state_splats.py) as the
-background of every phase -- empty cell before the release, plug on the hole until the seat, seated after -- the
-foreground (|real - background| > THRESH) of the FIT episodes' frames is the gripper at that frame's width. Per width
-bin: colour = per-pixel median over the bin's frames where the pixel is foreground, alpha = foreground frequency
-(solid above 0.5), restricted to the bottom-centre gripper box. The plug-in-gripper frames keep their own "held"
-sprite (sprites/held.png). Runs in ~/tools/splat_env. Output: out/sprites/fingers_<lo>-<hi>mm.png + preview.
+The gripper is rigid in the camera frame except for the finger width. Per FIT frame the SAM 3 "metal jaw" mask is the
+gripper (fingers + jaws); frames where SAM 3 missed it or took the whole sheet are skipped (VALID_AREA_PX, must touch
+the bottom edge). Per width bin: colour = per-pixel median over the bin's frames where the pixel is masked, alpha = mask
+frequency (solid above 0.5). The plug-in-gripper frames give the "held" sprite: gripper + the SAM 3 plug mask near the
+bottom edge. Runs in the project env (no splat needed). Output: out/sprites/fingers_<lo>-<hi>mm.png + preview.
 """
 
 import json
-import sys
 
 import cv2
 import numpy as np
 
-sys.path.insert(0, "plug_twin")
-sys.path.insert(0, "plug_twin/twin_b")
-import camera  # noqa: E402
-import render  # noqa: E402
-import train_splat as ts  # noqa: E402
+CACHE = "/tmp/claude-1002/-home-rtalwar-robot-imitation-glue-plugs/372213f6-c6a0-4780-89bd-50d6aada71d8/scratchpad/seat_labels/cache"
+FIT = [0, 2, 4, 6, 8, 10]
 
 BINS_MM = [(-1, 2), (2, 10), (10, 20), (28, 50)]  # closed, nearly closed, half open, open
 HELD = "held"  # the plug in the gripper (hover frames before the release), background = the empty cell
-THRESH = 0.10
-BOX = (90, 230, 110)  # x0, x1, y0
+VALID_AREA_PX = (300, 6000)
+PLUG_Y0 = 110  # the held plug's mask: only below this row (not the hole / a plug seen far away)
+
+
+def gripper_masks(ep):
+    """(T, H, W) bool SAM 3 gripper masks of an episode, and (T,) whether each is valid."""
+    g = np.load(f"plug_twin/out/sam3/ep{ep}.npz")["gripper"] > 0
+    area = g.sum((1, 2))
+    return g, (area > VALID_AREA_PX[0]) & (area < VALID_AREA_PX[1]) & g[:, -3:, :].any((1, 2))
 
 
 def main():
-    labels = json.load(open("outputs/plugs/seat_labels/seat_labels.json"))
-    camera.tcp_T_camera()
     acc = {b: ([], []) for b in [*BINS_MM, HELD]}
-    for ep in ts.FIT:
-        z = np.load(f"{ts.CACHE}/ep{ep}.npz")
+    for ep in FIT:
+        z = np.load(f"{CACHE}/ep{ep}.npz")
         grip = z["grip"] * 1000
         release = int(np.argmax(grip > np.median(grip[:40]) + 3))
-        seat = labels[str(ep)]["seated_frame"]
-        for f in range(max(release - 60, 0), len(grip), 2):
+        gm, valid = gripper_masks(ep)
+        plug = np.load(f"plug_twin/out/sam3/ep{ep}.npz")["plug"] > 0
+        plug[:, :PLUG_Y0] = False
+        for f in np.flatnonzero(valid):
             if f < release - 2:
-                b, state = HELD, "empty"
+                b, fg = HELD, gm[f] | plug[f]
             elif f < release:
                 continue
             else:
-                b = next((b for b in BINS_MM if b[0] < grip[f] <= b[1]), None)
-                state = 2 if f >= seat else 0  # renderer states: "empty", 0 on the hole, 1 partly in, 2 seated
+                b, fg = next((b for b in BINS_MM if b[0] < grip[f] <= b[1]), None), gm[f]
             if b is None:
                 continue
-            bg = render._render_layers(z["pose"][f], None, state)
-            real = z["wrist"][f].astype(np.float32) / 255
-            fg = cv2.GaussianBlur(np.abs(real - bg).mean(axis=2), (5, 5), 0) > THRESH
-            box = np.zeros_like(fg)
-            box[BOX[2] :, BOX[0] : BOX[1]] = True
-            acc[b][0].append(real)
-            acc[b][1].append(fg & box)
+            acc[b][0].append(z["wrist"][f].astype(np.float32) / 255)
+            acc[b][1].append(fg)
     previews, info = [], {}
     for key, (colours, fgs) in acc.items():
         lo, hi = (None, None) if key == HELD else key

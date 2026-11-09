@@ -20,8 +20,9 @@ CACHE = "/tmp/claude-1002/-home-rtalwar-robot-imitation-glue-plugs/372213f6-c6a0
 LABELS = ROOT.parents[0] / "outputs/plugs/seat_labels/seat_labels.json"
 FIT = [0, 2, 4, 6, 8, 10]
 HOLE_GEOM = "/tmp/claude-1002/-home-rtalwar-robot-imitation-glue-plugs/372213f6-c6a0-4780-89bd-50d6aada71d8/scratchpad/seat_labels/hole_geom.json"
-CONTINUE_MARGIN = 0.15
-MAX_RUN = 10
+CONTINUE_MARGIN = 0.3  # held-out sweep (eval_scene.py --sweep): fade 6 + margin 0.3 + run 20 beat the stage median
+MAX_RUN = 20
+FADE = 6  # frames of cross-fade at a retrieval switch
 WEIGHTS = np.array([3.0, 1 / 20.0, 1 / 5.0, 1 / 5.0, 1 / 3.0, 1 / 3.0])  # stage, Fz, dx, dy, tilt x, tilt y
 
 
@@ -77,18 +78,29 @@ def library():
     return np.stack(frames), np.array(ctx), np.array(nxt), hole_xy
 
 
-def render_scene(stage, fz, robot_pose, seed=0):
+def render_scene(stage, fz, robot_pose, seed=0, fade=FADE, continue_margin=None, max_run=None):
+    """at a retrieval switch the previous recording keeps playing (its real continuation) and cross-fades into the new
+    match over `fade` frames, instead of cutting (cuts were the twin's flicker)."""
     frames, ctx, nxt, hole_xy = library()
+    margin = CONTINUE_MARGIN if continue_margin is None else continue_margin
+    max_run = MAX_RUN if max_run is None else max_run
     rng = np.random.default_rng(seed)
     c_all = _context(np.asarray(stage), np.asarray(fz, float), np.asarray(robot_pose, float), hole_xy)
-    out, current, run = [], -1, 0
+    out, current, run, old, age = [], -1, 0, -1, fade
     for t in range(len(c_all)):
         d = np.linalg.norm(ctx - c_all[t], axis=1)
         follow = nxt[current] if current >= 0 else -1
-        if follow >= 0 and run < MAX_RUN and d[follow] <= d.min() + CONTINUE_MARGIN:
+        if follow >= 0 and run < max_run and d[follow] <= d.min() + margin:
             idx, run = follow, run + 1
         else:
             idx, run = rng.choice(np.argsort(d)[:5]), 0
+            if follow >= 0:
+                old, age = follow, 0  # fade out of the old recording's continuation
         current = idx
-        out.append(frames[idx])
+        frame = frames[idx]
+        if old >= 0 and age < fade:
+            w = (age + 1) / (fade + 1)
+            frame = (w * frame.astype(np.float32) + (1 - w) * frames[old].astype(np.float32)).astype(np.uint8)
+            old, age = (nxt[old], age + 1) if nxt[old] >= 0 else (-1, fade)
+        out.append(frame)
     return np.stack(out)

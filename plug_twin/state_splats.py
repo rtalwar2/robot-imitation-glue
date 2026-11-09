@@ -6,7 +6,9 @@ state (states from the scene-camera labels -- B uses the instrumentation):
   "on_hole": from the release (+3) until the first push (Fz > 5 N): the plug rests on the hole, not inserted
   "partial": from the labelled partial insertion (+2) until the seat (-1): one side of the lip through
   "seated":  from the seated frame (+3) to the end of the episode (incl. the lift: many views of the seated plug)
-Only the fingers are masked out of the loss: the finger sprite at the frame's gripper width (twin_b/render), dilated.
+Only the gripper is masked out of the loss: the frame's own SAM 3 gripper mask (sam3_masks.py; fingers + jaws) where
+SAM 3 found it, together with the finger sprite at the frame's width (twin_b/render), dilated; frames without a valid
+SAM 3 mask fall back to the sprite + the jaw box.
 Runs in ~/tools/splat_env. Outputs out/splat/state_{on_hole,seated}.pt + val renders.
 """
 
@@ -21,6 +23,7 @@ from gsplat import DefaultStrategy
 sys.path.insert(0, "plug_twin")
 sys.path.insert(0, "plug_twin/twin_b")
 import camera  # noqa: E402
+import finger_sprites  # noqa: E402
 import render  # noqa: E402
 import train_splat as ts  # noqa: E402
 
@@ -47,13 +50,17 @@ def state_frames(z, ep, state, labels):
 JAW_BOX = (118, 212, 155)  # x0, x1, y0: the dark jaws beside the fingers at the bottom edge (rigid in the camera)
 
 
-def finger_mask(width_m):
-    """1 = supervise: everything except the fingers (sprite at this width, dilated) and the jaw area."""
+def finger_mask(width_m, sam3_gripper=None):
+    """1 = supervise: everything except the gripper (SAM 3 mask of this frame if valid, else the jaw area, + the
+    finger sprite at this width), dilated."""
     sprite = render._finger_sprite(float(width_m) * 1000)
     m = (sprite[..., 3] > 0).astype(np.uint8)
+    if sam3_gripper is not None:
+        m |= sam3_gripper.astype(np.uint8)
+    else:
+        x0, x1, y0 = JAW_BOX
+        m[y0:, x0:x1] = 1
     m = cv2.dilate(m, np.ones((7, 7), np.uint8))
-    x0, x1, y0 = JAW_BOX
-    m[y0:, x0:x1] = 1
     return (1 - m).astype(np.float32)
 
 
@@ -67,10 +74,11 @@ def main():
         imgs, vms, masks, val = [], [], [], []
         for ep in ts.FIT:
             z = np.load(f"{ts.CACHE}/ep{ep}.npz")
+            gm, valid = finger_sprites.gripper_masks(ep)
             for f in state_frames(z, ep, state, labels):
                 imgs.append(z["wrist"][f].astype(np.float32) / 255)
                 vms.append(np.linalg.inv(camera.base_T_tcp(z["pose"][f].astype(float)) @ T_tcp_cam))
-                masks.append(finger_mask(z["grip"][f]))
+                masks.append(finger_mask(z["grip"][f], gm[f] if valid[f] else None))
                 val.append(f % 10 == 5)
         imgs, vms, masks, val = map(np.stack, (imgs, vms, masks, val))
         params = torch.nn.ParameterDict({k: torch.nn.Parameter(v.clone().to(dev)) for k, v in base.items()})

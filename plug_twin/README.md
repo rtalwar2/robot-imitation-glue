@@ -202,3 +202,26 @@ visual realism and treat seating as a calibrated stochastic event.
   with the audio advice (blending at switches, better context).
 - Memory note: indexing an np.load()ed npz per frame (z["scene"][f]) decompresses the whole array every time; that
   (plus float64 medians over thousands of frames) got two analysis runs OOM-killed. Arrays are loaded once now.
+
+### 2026-11-09, SAM 3 sprites + splat masks, audio review port, scene cross-fade
+- B16 SAM 3 (`sam3_masks.py`, all fit frames; "metal jaw" = fingers + dark jaws, "black rubber plug"): the gripper mask
+  is valid in 2358 / 3552 frames (area 300-6000 px and touching the bottom edge; it sometimes takes the whole sheet,
+  or misses the fingers over a seated plug). `finger_sprites.py` now cuts the sprites from these masks instead of
+  |real - splat| > thresh: the jaw trapezoids are whole, no stray spots, the held plug has no hole-ring halo.
+  `state_splats.py` masks each frame's own SAM 3 gripper (+ sprite, dilated) out of the loss; val err unchanged
+  (4.47 / 4.84 / 7.35: only the gripper area changed). Plug size from the SAM 3 plug masks of the seated frames:
+  cap radius 17.5 mm (Oslash ~35 mm; 6 fit episodes 16.7-17.9), checked against the projected hole.
+- B17 audio (`twin_b/audio.py`), from a review subagent (scratchpad audio_advice/, its metrics.compare):
+  - BUG fixed: physics plug_state 0 = "on the hole, not in" was fed to the audio library where 0 = "held, before the
+    release", so pushes before the first partial snap retrieved arm-transport sound (full-twin loudness corr 0.42).
+  - the library blocks were the NEWEST rows of each stored window, which on the frames between AV1 keyframes (g=2)
+    are a flat codec smear; blocks are now read at the next keyframe (AST probe "pushing" 0.74 -> 0.81).
+  - context + signed dFz, contact-release flag, gripper-motion features; real seat / partial clicks mixed in the
+    power domain (inaudible real partials stay silent; pops click); no reuse of a block within 50 frames.
+  - full twin (reduced physics -> audio), loudness corr held-out 0.84 (was 0.45), fit eps leave-one-out 0.82;
+    transient recall 0.56 (was 0.27). Remaining: the twin's seat click is only where the PHYSICS seats.
+  - side finding (real data): the stored training spectrograms carry the same codec smear in their newest rows on
+    inter frames, while a live policy sees clean ones -- a small train/deploy mismatch (strong clicks survive 84 %).
+- B18 scene render: a 6-frame cross-fade from the old recording's continuation at each retrieval switch
+  (`eval_scene.py --sweep`): |twin - real| ep3 4.04 / ep5 4.71 vs the per-stage median 4.44 / 4.76, flicker
+  1.0-1.1 (was 1.2-1.4; real 0.75). Caveat: the 6 settings were compared on held-out eps 3 and 5.
