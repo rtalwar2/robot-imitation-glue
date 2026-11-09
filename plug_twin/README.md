@@ -253,3 +253,21 @@ visual realism and treat seating as a calibrated stochastic event.
   overfitting signs with 6 fit demos (sigma_in -> 0, rest_h 6.6 mm vs the 2.5 mm start, d_tip 28 vs ~24 mm).
 - The GPU fit's EPA-horizon warnings (~2 per generation of ~1e9 collision calls) are benign; final LOO scores are
   the CPU reference anyway, and constraint overflow (which would matter) is now flagged per world.
+
+### 2026-11-09, MuJoCo twin LOO (GPU, fit_mj_physics_warp.py; fit episodes only, held-out untouched)
+- Model: plug as a rigid body (flange Ø35, dome Ø24 on a spring k_dome, stem) on a 24-box ring hole in a sprung
+  sheet; kinematic fingers along the measured TCP; snap-fit lip = 8 latch forces (out / transit / in, pop-back).
+  Two-stage fit (force: k_dome 7.0 N/mm, d_tip; snap: k_lip, thresholds, f_out, d_pop, rest_h, hole bias), loss as
+  oracle_reversible + early-partial penalty, SEAT_PULL 3. GPU batch = CPU reference within 0-2 frames, Fz 0.3-1.6 N.
+- LOO (6 folds x 60 DE generations, ~5 h on the 4090; left-out scored with the CPU reference, 10 seeds):
+  force 6/6 (RMSE 12-24 % of peak; reduced model 9-14 %), ends seated 3/6 (reduced 4/6), not too easy 4/6 (4/6),
+  both 1/6 (2/6), seat within +-10 frames 1/6 (1/6; ep4 305 vs 303), order 6/6.
+- => the MuJoCo structure does NOT predict held-out seating better than the reduced model. The parameters are not
+  identifiable from 6 demos: rest_h 2.5-7.0 mm, k_lip 3.5-10, hole bias at its +-5 mm bound in 2 folds, sigma_in -> 0
+  in 5/6 folds (a deterministic threshold always wins the fit). Same conclusion as M1: whether a push sequence seats
+  the plug is not determined by the robot trajectory as these models see it. The MuJoCo twin's value is elsewhere:
+  closed-loop contact geometry for policy rollouts, a plug pose for the renderer (posed plug: no jumps at state
+  changes), and the path to a soft-body plug -- which should wait for M0 real rollouts (new held-out data, failures).
+- Render (B20): plug posed by the MuJoCo pose, on each state's plug-free splat cross-faded at state changes: frame
+  change at the partial snap 2.2 (state switching 7.3; real 1.8-3.3), |twin-real| 7.82 vs 7.68 (ep4). Removes a
+  sim-only cue (an image jump exactly at the simulated state change) a policy could learn.
