@@ -210,7 +210,7 @@ visual realism and treat seating as a calibrated stochastic event.
   |real - splat| > thresh: the jaw trapezoids are whole, no stray spots, the held plug has no hole-ring halo.
   `state_splats.py` masks each frame's own SAM 3 gripper (+ sprite, dilated) out of the loss; val err unchanged
   (4.47 / 4.84 / 7.35: only the gripper area changed). Plug size from the SAM 3 plug masks of the seated frames:
-  cap radius 17.5 mm (Oslash ~35 mm; 6 fit episodes 16.7-17.9), checked against the projected hole.
+  cap radius 17.5 mm (Ø~35 mm; 6 fit episodes 16.7-17.9), checked against the projected hole.
 - B17 audio (`twin_b/audio.py`), from a review subagent (scratchpad audio_advice/, its metrics.compare):
   - BUG fixed: physics plug_state 0 = "on the hole, not in" was fed to the audio library where 0 = "held, before the
     release", so pushes before the first partial snap retrieved arm-transport sound (full-twin loudness corr 0.42).

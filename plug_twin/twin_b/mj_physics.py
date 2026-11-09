@@ -13,9 +13,9 @@ Model (units: m, N; frame = the hole, origin at the hole centre on the sheet's t
   gripper width; the fingertips sit `d_tip` above the TCP along the tool axis (the recorded TCP is ~2 cm beyond them)
 - the plug's rubber body is a vertical spring `k_dome` between the dome (what the fingers press) and the flange: most
   of the ~8 mm push travel at ~5 N/mm (contact_stiffness.py), since the wrist view shows the sheet hardly moving
-- the sheet (2 mm, Oslash 20 mm hole as a 24-gon ring of boxes) moves on a stiffer vertical spring `k_sheet` (its mount
+- the sheet (2 mm, Ø20 mm hole as a 24-gon ring of boxes) moves on a stiffer vertical spring `k_sheet` (its mount
   deflects a little: the wrist render of push frames fits best with ~15 N/mm, and worse with the full 6 N/mm)
-- the plug: cap Oslash 35 mm (SAM 3 plug masks of the seated frames), 6 mm above the sheet when seated (the user's
+- the plug: cap Ø35 mm (SAM 3 plug masks of the seated frames), 6 mm above the sheet when seated (the user's
   "6 mm protrusion"), a short stem in the hole; a free body (heavy + gravity-compensated: the motion is quasi-static,
   and a realistic 10 g body makes MuJoCo's soft contacts too soft against the kinematic fingers)
 - the lip: N_SEG points around the stem, rest_h below the flange (rest_h = how high the flange rests above the
