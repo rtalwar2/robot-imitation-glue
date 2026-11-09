@@ -15,7 +15,9 @@ import numpy as np
 CACHE = "/tmp/claude-1002/-home-rtalwar-robot-imitation-glue-plugs/372213f6-c6a0-4780-89bd-50d6aada71d8/scratchpad/seat_labels/cache"
 FIT = [0, 2, 4, 6, 8, 10]
 
-BINS_MM = [(-1, 2), (2, 10), (10, 20), (28, 50)]  # closed, nearly closed, half open, open
+# narrow bins where the demos have many frames (a wide bin smears the moving black fingertips below the 45 % alpha
+# cut-off -- they vanished from the 28-50 mm sprite); other widths shift the nearest sprite's fingers (render.py)
+BINS_MM = [(-1, 1.5), (1.5, 4), (4, 7), (9, 13), (33, 39)]
 HELD = "held"  # the plug in the gripper (hover frames before the release), background = the empty cell
 VALID_AREA_PX = (300, 6000)
 PLUG_Y0 = 110  # the held plug's mask: only below this row (not the hole / a plug seen far away)
@@ -30,6 +32,7 @@ def gripper_masks(ep):
 
 def main():
     acc = {b: ([], []) for b in [*BINS_MM, HELD]}
+    widths = {b: [] for b in [*BINS_MM, HELD]}
     for ep in FIT:
         z = np.load(f"{CACHE}/ep{ep}.npz")
         grip = z["grip"] * 1000
@@ -47,6 +50,7 @@ def main():
             if b is None:
                 continue
             acc[b][0].append(z["wrist"][f].astype(np.float32) / 255)
+            widths[b].append(float(grip[f]))
             acc[b][1].append(fg)
     previews, info = [], {}
     for key, (colours, fgs) in acc.items():
@@ -69,6 +73,7 @@ def main():
         info[name] = {
             "frames": len(colours),
             "width_mm": [24, 24] if key == HELD else [lo, hi],
+            "mean_width_mm": float(np.mean(widths[key])),
             "coverage_pct": round(float((alpha > 0).mean() * 100), 2),
         }
         c = (colour * alpha[..., None] + 0.3 * (1 - alpha[..., None]))[110:, 80:240]

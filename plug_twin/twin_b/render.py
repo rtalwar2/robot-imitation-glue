@@ -116,23 +116,52 @@ def _render_layers(robot_pose, plug_pose=None, plug_state="empty"):
     return img[0].clamp(0, 1).cpu().numpy()
 
 
-FINGER_BINS_MM = [(-1, 2), (2, 10), (10, 20), (28, 50)]  # finger_sprites.py: sprites cut from real frames per width
+COMPLETE_SPRITE_MAX_MM = 5.0  # the closed sprites (0, 4 mm; 800+ frames each) have the whole black fingertips; SAM 3
+# misses the fingertips in many open frames, so wider widths shift the closed sprite's fingers instead
 
 
-@lru_cache(maxsize=8)
-def _finger_bin_sprite(lo, hi):
-    path = ROOT / f"out/sprites/fingers_{lo}-{hi}mm.png"
-    if not path.exists():
-        return None
-    return cv2.cvtColor(cv2.imread(str(path), cv2.IMREAD_UNCHANGED), cv2.COLOR_BGRA2RGBA).astype(np.float32) / 255
+@lru_cache(maxsize=1)
+def _finger_sprites():
+    """{mean width mm: RGBA sprite} of the closed-width sprites cut from real frames (finger_sprites.py), the gripper's
+    centre column, and the sideways move of one finger per mm of gripper width (px), measured on the bright silicone
+    pads of the closed vs the open sprite (the open sprite lacks the dark fingertips, which would bias it)."""
+    info = json.load(open(ROOT / "out/sprites/fingers.json"))
+    load = lambda name: cv2.cvtColor(cv2.imread(str(ROOT / f"out/sprites/{name}.png"), cv2.IMREAD_UNCHANGED),  # noqa: E731
+                                     cv2.COLOR_BGRA2RGBA).astype(np.float32) / 255  # fmt: skip
+    all_sprites = {v["mean_width_mm"]: load(name) for name, v in info.items() if name != "held"}
+    ws = sorted(all_sprites)
+    cols = np.arange(camera.WIDTH)
+    pads = lambda s: (s[..., 3] > 0.5) & (s[..., :3].mean(axis=2) > 0.18)  # noqa: E731 (pads ~0.3, black tips ~0.1)
+    closed, opened = pads(all_sprites[ws[0]]), pads(all_sprites[ws[-1]])
+    side = lambda m, a, b: (m[:, a:b].sum(axis=0) @ cols[a:b]) / m[:, a:b].sum()  # noqa: E731 (pad column centroid)
+    pad_cols = np.flatnonzero(closed[camera.HEIGHT - 15 :].any(axis=0))
+    centre = int(round((pad_cols.min() + pad_cols.max()) / 2))  # the gap between the two closed pads
+    right = lambda m: side(m, centre, camera.WIDTH)  # noqa: E731
+    px_per_mm = (right(opened) - right(closed)) / (ws[-1] - ws[0])  # one finger moves half the width change
+    complete = {w: s for w, s in all_sprites.items() if w <= COMPLETE_SPRITE_MAX_MM}
+    return complete, centre, float(px_per_mm)
 
 
 def finger_sprite(width_mm):
-    """The real-frame sprite of the fingers at this width (nearest width bin); the shifted held sprite as fallback."""
-    centres = [((lo + hi) / 2, (lo, hi)) for lo, hi in FINGER_BINS_MM]
-    _, (lo, hi) = min(centres, key=lambda c: abs(c[0] - width_mm))
-    sprite = _finger_bin_sprite(lo, hi)
-    return sprite if sprite is not None else _finger_sprite(width_mm)
+    """The fingers at this width: the nearest real-frame sprite, each finger (with its black fingertip) moved
+    sideways by the remaining width difference."""
+    sprites, centre, px_per_mm = _finger_sprites()
+    w0 = min(sprites, key=lambda w: abs(w - width_mm))
+    src = sprites[w0]
+    shift = int(round((width_mm - w0) * px_per_mm))
+    if shift == 0:
+        return src
+    out = np.zeros_like(src)
+    left, right = src[:, :centre], src[:, centre:]
+    if shift > 0:  # wider: the left finger moves left, the right one right
+        out[:, : centre - shift] = left[:, shift:]
+        out[:, centre + shift :] = right[:, : right.shape[1] - shift]
+    else:
+        s = -shift
+        out[:, s:centre] = np.maximum(out[:, s:centre], left[:, : centre - s])
+        seg = right[:, s:]
+        out[:, centre : centre + seg.shape[1]] = np.where(seg[..., 3:4] > out[:, centre : centre + seg.shape[1], 3:4], seg, out[:, centre : centre + seg.shape[1]])
+    return out
 
 
 def _finger_sprite(width_mm):
@@ -149,6 +178,22 @@ def _finger_sprite(width_mm):
     return out
 
 
+SUPPORT_MM = (15.0, 40.0)  # full weight within 15 mm of a training camera of that state, none beyond 40 mm
+STATE_NAMES = {0: "on_hole", 1: "partial", 2: "seated"}
+
+
+@lru_cache(maxsize=3)
+def _state_cams(state):
+    return np.load(ROOT / f"out/splat/state_{STATE_NAMES[state]}_cams.npy")
+
+
+def view_support(robot_pose, state):
+    """1 = this camera pose is among the state splat's training views, 0 = far from all of them."""
+    c = (camera.base_T_tcp(np.asarray(robot_pose, float)) @ camera.tcp_T_camera())[:3, 3]
+    d = np.linalg.norm(_state_cams(state) - c, axis=1).min() * 1000
+    return float(np.clip((SUPPORT_MM[1] - d) / (SUPPORT_MM[1] - SUPPORT_MM[0]), 0.0, 1.0))
+
+
 def render_wrist(robot_pose, gripper_state, plug_pose, hole=None, plug_in_gripper=False, plug_state=None):
     """(180, 320, 3) uint8 RGB wrist image. The released plug, the hole's collar and whether light comes through the
     hole come from the state's splat (learned from the real frames of that state) when `plug_state` (0/1/2) is
@@ -156,7 +201,15 @@ def render_wrist(robot_pose, gripper_state, plug_pose, hole=None, plug_in_grippe
     `plug_pose` is drawn on the empty cell. `hole` is accepted for
     the shared interface (the splats contain the sheet)."""
     width_mm = float(np.asarray(gripper_state).ravel()[0]) * 1000
-    if plug_state is not None:
+    if plug_state is not None and not plug_in_gripper and int(plug_state) != 2:
+        # the on-hole / partly-in splats only saw close-up push views (a real demo never lifts away before the seat):
+        # outside their training views they are unconstrained (black smears, floaters), so blend into the seated
+        # splat -- the only state seen from far, and from far a partly-in plug looks almost seated
+        w = view_support(robot_pose, int(plug_state))
+        image = _render_layers(robot_pose, None, int(plug_state)) if w > 0 else 0.0
+        if w < 1:
+            image = w * image + (1 - w) * _render_layers(robot_pose, None, 2)
+    elif plug_state is not None:
         image = _render_layers(robot_pose, None, "empty" if plug_in_gripper else int(plug_state))
     else:
         image = _render_layers(robot_pose, None if plug_in_gripper else plug_pose)
