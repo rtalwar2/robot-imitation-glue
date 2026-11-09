@@ -225,3 +225,17 @@ visual realism and treat seating as a calibrated stochastic event.
 - B18 scene render: a 6-frame cross-fade from the old recording's continuation at each retrieval switch
   (`eval_scene.py --sweep`): |twin - real| ep3 4.04 / ep5 4.71 vs the per-stage median 4.44 / 4.76, flicker
   1.0-1.1 (was 1.2-1.4; real 0.75). Caveat: the 6 settings were compared on held-out eps 3 and 5.
+- B19 render fixes (user review of the page):
+  - far views in a not-seated state were broken (black smear, white blob, floaters; held-out ep3 after the lift,
+    where the reduced physics never seated): the on-hole / partly-in splats were trained only on close push views
+    (a real demo never lifts away before the seat). They are now used only within 15-40 mm of their training cameras
+    and blend into the seated splat beyond (`render.view_support`).
+  - the black fingertips (silicone pads on them) vanished in the open-finger sprite: SAM 3's "metal jaw" misses them
+    in many open frames, and a wide width bin smears them below the alpha cut. Fingers are now the closed sprite
+    (800+ frames) with each finger shifted sideways by 0.88 px per mm of gripper width (measured on the pads).
+  - tried and dropped: one exposure per twin rollout for the scene retrieval (per-recording channel gains). Flicker
+    unchanged (0.99 / 1.07 vs 0.98 / 1.10), so the visible switches are content, not exposure; the fix is a layered
+    scene render driven by the MuJoCo plug pose.
+- Wrist-view check of the push compliance: rendering push frames with the camera shifted by Fz / 6.3 N/mm (the sheet
+  taking all the travel) is worse than no shift (ep4 7.88 vs 7.13, ep2 11.09 vs 10.79); ~15 N/mm is marginally best.
+  So most of the ~8 mm push travel is NOT the sheet moving: MuJoCo puts it in the plug body (k_dome).
