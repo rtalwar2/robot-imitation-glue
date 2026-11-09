@@ -108,6 +108,20 @@ def _xml(p):
 </mujoco>"""
 
 
+def plug_damping(p):
+    """damping of the plug's free joint (3 translational, 3 rotational dofs): quasi-static pushes, no ringing of the
+    heavy plug on the lip springs. Depends on k_lip (a per-world value in the GPU batch)."""
+    return np.array([2 * np.sqrt(p["k_lip"] * 1000 * N_SEG * PLUG_MASS)] * 3 + [0.02] * 3)
+
+
+def build_model(p):
+    """the MjModel of these parameters (shared by the CPU reference and the GPU batch, mj_warp_batch.py)."""
+    m = mujoco.MjModel.from_xml_string(_xml(p))
+    a = m.joint("plug").dofadr[0]
+    m.dof_damping[a : a + 6] = plug_damping(p)
+    return m
+
+
 @lru_cache(maxsize=1)
 def _hole_base():
     return np.array(json.load(open(ROOT / "out/hole_triangulated.json"))["hole_centre"])
@@ -132,7 +146,7 @@ class PlugSim:
 
     def __init__(self, p, seed=0):
         self.p = p
-        self.model = mujoco.MjModel.from_xml_string(_xml(p))
+        self.model = build_model(p)
         self.data = mujoco.MjData(self.model)
         self.plug = self.model.body("plug").id
         self.sheet_dof = self.model.joint("sheet_z").dofadr[0]
@@ -150,9 +164,6 @@ class PlugSim:
         self.seated = False
         self.k_lip = p["k_lip"] * 1000
         self.events_now = []
-        # damping on the plug's free joint (quasi-static pushes; no ringing of the heavy plug on the lip springs)
-        self.model.dof_damping[self.plug_dadr : self.plug_dadr + 3] = 2 * np.sqrt(self.k_lip * N_SEG * PLUG_MASS)
-        self.model.dof_damping[self.plug_dadr + 3 : self.plug_dadr + 6] = 0.02
         self.released = False
         self.fingers_free = False  # finger contacts are off from the release until the fingers have opened
 
@@ -260,7 +271,8 @@ def simulate(robot_pose, gripper_state, hole=None, fps=10, seed=0, params=None):
     fz, state, plug_pose, sheet_dz, events = np.zeros(T), np.zeros(T, int), np.zeros((T, 7)), np.zeros(T), []
     sheet_q = sim.model.joint("sheet_z").qposadr[0]
     substeps = int(round(1.0 / fps / DT))
-    tip_clear = p["d_tip"] / 1000 + 0.004  # fingertips more than 4 mm above the plug's top: nothing to simulate
+    tip_clear = p["d_tip"] / 1000 + 0.004  # fingertips more than 4 mm above the plug's top and the plug at rest
+    # (no segment mid-snap): nothing to simulate
     for t in range(T):
         if t == release:
             sim.place_plug(tcp[t, :2])
@@ -269,7 +281,8 @@ def simulate(robot_pose, gripper_state, hole=None, fps=10, seed=0, params=None):
             continue
         plug_top = sim.data.xpos[sim.plug][2] + H_CAP
         a, b = max(t - 1, 0), t
-        if tcp[a, 2] - tip_clear > plug_top and tcp[b, 2] - tip_clear > plug_top and t > release + 3:
+        at_rest = not (sim.seg == TRANSIT).any() and np.abs(sim.data.qvel[sim.plug_dadr : sim.plug_dadr + 6]).max() < 1e-3
+        if tcp[a, 2] - tip_clear > plug_top and tcp[b, 2] - tip_clear > plug_top and t > release + 3 and at_rest:
             sim.set_fingers(tcp[b], mats[b], width[b], quats[b])  # free air: the plug rests, skip the physics
         else:
             u = np.arange(1, substeps + 1) / substeps
