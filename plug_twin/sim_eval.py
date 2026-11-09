@@ -38,13 +38,13 @@ def perturbation(rng, xy_mm=8.0, z_mm=5.0, deg=3.0):
     return d
 
 
-def rollout(conn, agent, pobs, seed, video=None):
+def rollout(conn, agent, pobs, seed, video=None, offset=True):
     from robot_imitation_glue.preprocessing import policy_action_to_abs_se3_converter
 
     rng = np.random.default_rng(10_000 + seed)
     start_ep = START_EPISODES[seed % len(START_EPISODES)]
     conn.send(("reset", {"start_episode": start_ep, "seed": 10_000 + seed, "params_index": int(rng.integers(N_PARAMS)),
-                         "start_offset": perturbation(rng)}))  # fmt: skip
+                         "start_offset": perturbation(rng) if offset else None}))  # fmt: skip
     obs = conn.recv()
     hole_pose = obs["hole_pose"]
     agent.reset()
@@ -53,7 +53,7 @@ def rollout(conn, agent, pobs, seed, video=None):
     from robot_imitation_glue.preprocessing import euler_state_to_se3
 
     target_pose = euler_state_to_se3(obs["robot_pose"])
-    seated_steps, states, reason, seat_t = 0, [], "max steps", None
+    seated_steps, states, reason, seat_t, trace = 0, [], "max steps", None, []
     for t in range(MAX_STEPS):
         if video is not None:
             video(obs)
@@ -73,6 +73,8 @@ def rollout(conn, agent, pobs, seed, video=None):
             new_gripper = last_gripper
         last_gripper = float(new_gripper)
         target_pose = new_pose
+        trace.append([*(new_pose[:3, 3] - hole_pose[:3, 3]) * 1000, new_gripper * 1000, seated,
+                      float(obs["gripper_state"][0]) * 1000, float(obs["wrench_corrected"][2])])
         conn.send(("step", (new_pose, new_gripper)))
         obs = conn.recv()
         states.append(obs["twin"]["plug_state"])
@@ -83,7 +85,8 @@ def rollout(conn, agent, pobs, seed, video=None):
     if not (obs["twin"]["released"]):
         outcome = "not released"
     return {"seed": seed, "start_episode": start_ep, "outcome": outcome, "steps": len(states), "stop": reason,
-            "seat_step": seat_t, "events": obs["twin"]["events"]}  # fmt: skip
+            "seat_step": seat_t, "events": obs["twin"]["events"],
+            "trace [dx dy dz mm, target grip mm, seated, grip mm, fz]": np.round(trace, 2).tolist()}  # fmt: skip
 
 
 def main():
@@ -94,6 +97,7 @@ def main():
     ap.add_argument("--name", default=None)
     ap.add_argument("--port", type=int, default=6011)
     ap.add_argument("--video", action="store_true")
+    ap.add_argument("--no-offset", action="store_true", help="start exactly at the demo start poses")
     a = ap.parse_args()
     name = a.name or Path(a.checkpoint).parent.parent.parent.name + "_" + Path(a.checkpoint).parent.name
     agent, inputs, state_dim = E.load_policy(a.policy, a.checkpoint)
@@ -121,13 +125,13 @@ def main():
                     for p in stream.encode(av.VideoFrame.from_ndarray(frame, format="rgb24")):
                         container.mux(p)
 
-            row = rollout(conn, agent, pobs, seed, writer)
+            row = rollout(conn, agent, pobs, seed, writer, offset=not a.no_offset)
             if a.video:
                 for p in stream.encode():
                     container.mux(p)
                 container.close()
             rows.append(row)
-            print(json.dumps({k: v for k, v in row.items() if k != "events"}), flush=True)
+            print(json.dumps({k: v for k, v in row.items() if k != "events" and not k.startswith("trace")}), flush=True)
     finally:
         conn.send(("close", None))
         server.wait(timeout=30)

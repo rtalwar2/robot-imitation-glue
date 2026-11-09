@@ -272,6 +272,21 @@ class PlugSim:
         return 2 if self.seated else (1 if self.inside.any() else 0)
 
 
+HELD_TOUCH_MM = -17.0  # TCP height above the sheet at which the HELD plug touches down (the 11 demos release at
+# -14.5 .. -17.9 mm, never lower; their Fz before the release stays < 3 N)
+HELD_OFF_HOLE_MM = 16.0  # TCP xy farther than this from the hole: the stem lands on the flat sheet, L_STEM earlier
+
+
+def held_plug_force(tcp_rel, p):
+    """Fz (N) of the plug still in the gripper pressed onto the sheet / the hole's rim: the demos never did this (they
+    release at touchdown), but a policy can; without it the twin let the arm sink through the sheet. The rubber
+    dome (k_dome) is the compliance."""
+    touch = HELD_TOUCH_MM / 1000
+    if np.linalg.norm(tcp_rel[:2]) > HELD_OFF_HOLE_MM / 1000:
+        touch += L_STEM
+    return p["k_dome"] * 1000 * max(touch - tcp_rel[2], 0.0)
+
+
 class TwinPhysics:
     """the MuJoCo twin one 10 Hz frame at a time (closed-loop sim): step(robot_pose (6,), width m) -> dict of this
     frame. `release`: the frame the gripper lets go (None: detected online, the width opening 3 mm past its median
@@ -308,6 +323,8 @@ class TwinPhysics:
         if not sim.released and self._released_now(width):
             sim.place_plug(tcp[:2])
         if not sim.released:
+            out["fz"] = held_plug_force(tcp, p)
+            out["wrench"][2] = out["fz"]
             out.update(plug_state=0, sheet_dz=0.0, plug_offset=np.zeros(3),
                        plug_pose=np.concatenate([centre + [0, 0, p["rest_h"] / 1000], [1, 0, 0, 0]]))  # fmt: skip
             return out
