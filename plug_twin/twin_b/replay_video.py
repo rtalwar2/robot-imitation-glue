@@ -23,7 +23,7 @@ def main(ep, tag):
     z = np.load(f"{audio.CACHE}/ep{ep}.npz")
     pose, grip, fz_real = z["pose"].astype(float), z["grip"].astype(float), z["wrench"][:, 2]
     sim = physics.simulate(pose, grip)
-    spec = audio.generate(sim["fz"], sim["plug_state"], sim["events"], grip, pose)
+    spec = audio.generate(sim["fz"], sim["plug_state"], sim["events"], grip, pose, release=sim["release"], exclude=ep)  # never its own audio
     labels = json.load(open(audio.LABELS))
     seat_real = labels[str(ep)]["seated_frame"]
     seat_twin = next((t for t, k in sim["events"] if k == "seat_snap"), None)
