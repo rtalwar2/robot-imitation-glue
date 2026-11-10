@@ -302,3 +302,32 @@ WHERE a push lands relative to the segments still out.
   pooled fit LOO + held-out), the distribution of pushes-to-seat vs real.
 - Caveat stated up front: the demos stop once seated, so later pushes are censored; and every demo succeeds, so
   failures are only testable on the M0 real rollouts.
+
+### 2026-11-10, M1-S structure selection (LOO on the fit episodes only; held-out untouched)
+`stochastic_snap.py loo <structure>`, out/stochastic_snap_loo_<structure>.json; baseline = constant per-push hazard
+(Brier 0.207, log-lik -0.894 / push).
+| structure | Brier | log-lik / push | in 80 % | ends seated | not too easy | order | force |
+|---|---|---|---|---|---|---|---|
+| lip (reversible lip, thresholds redrawn per push, ML via particle filter) | 0.275 | -1.717 | 2/6 | 3/6 | 4/6 | 4/4 | 6/6 |
+| h1 (per-push hazard: state + peak force) | **0.178** | **-0.862** | 6/6 | 5/6 | 4/6 | 0/4 | 6/6 |
+| h2 (h1 + TCP offset from the hole when partly in) | 0.202 | -0.995 | 5/6 | 5/6 | 4/6 | 0/4 | 6/6 |
+- lip: the ML fit again drives sigma to its floor (0.05-0.11) and p_pop -> 1: an overconfident, wrong model, worse
+  than the baseline. The lever structure does not express what the push-level data show: out -> partly in happens on
+  strong pushes (peak 64-97 N vs 44 N mean for no change), near the centre; partly in -> seated on the next pushes,
+  15-19 mm off-centre (the user's opposite-side push), at moderate force.
+- h2: the offset as a magnitude does not help (the side relative to the inserted part is not observed in the labels).
+- Selected: h1 (the only structure better than the baseline on the primary criterion). Known weakness: order 0/4 on
+  LOO (it seats directly from "out" in about half its samples; reality: partly in first in 4/6), so criterion 5 is
+  expected to fail on held-out too. Next: the ONE held-out evaluation of h1.
+
+### 2026-11-10, M1-S held-out verdict (h1, ONE evaluation; fourth use of the held-out set): FAIL (2 of 6 criteria)
+`stochastic_snap.py final h1`, out/stochastic_snap_final.json. Fitted: a0 0.71, b0 2.14 (per 10 N), q -0.64
+(P(direct to seated | advance) 0.35), a1 1.86, b1 1.24; force k 5.8 N/mm, z_c 90.4 mm.
+1. calibration PASS: Brier 0.091 vs baseline 0.154; log-lik -0.524 vs -0.743 per push (fit: 0.130 vs 0.193).
+2. seat push inside the 80 % interval PASS 5/5.
+3. ends seated FAIL 2/5 (P = 0.62, 0.12, 0.68, 0.43, 0.49: two just under 0.5, ep3 0.12 -- its pushes are weak).
+4. not too easy PASS 5/5.  5. order FAIL 3/5 (as expected from LOO: direct out -> seated too often).  6. force PASS 5/5.
+Stress ep7: calibrated (Brier 0.20 vs 0.28) but too easy (P 0.70 before the real first partial).
+Reading: a per-push hazard on (state, peak force) is a clearly better-calibrated description of seating than the
+no-physics baseline on unseen demos, but it is somewhat too hard at the end of a sequence and seats directly from
+"out" too often. No further structure is scored on these held-out episodes.
