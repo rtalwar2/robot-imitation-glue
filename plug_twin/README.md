@@ -271,3 +271,34 @@ visual realism and treat seating as a calibrated stochastic event.
 - Render (B20): plug posed by the MuJoCo pose, on each state's plug-free splat cross-faded at state changes: frame
   change at the partial snap 2.2 (state switching 7.3; real 1.8-3.3), |twin-real| 7.82 vs 7.68 (ep4). Removes a
   sim-only cue (an image jump exactly at the simulated state change) a policy could learn.
+
+### 2026-11-10, M1-S: stochastic snap-fit model, PRE-REGISTRATION (written BEFORE any fit)
+Why (user, 2026-11-10): seating is not determined by the trajectory as our models see it, so the twin should give a
+calibrated DISTRIBUTION over outcomes per push sequence, not hit the exact seating push. Rendering goes back to plain
+MuJoCo raster (ABC-style low fidelity) meanwhile; photorealism later.
+Demo technique (user): push the released plug with the closed fingers; after a half-seated cue (wrist view or a
+partial snap in the audio) push the OPPOSITE, unseated side; repeat until seated. The model must therefore respond to
+WHERE a push lands relative to the segments still out.
+- Model (`stochastic_snap.py`): the reversible lip of oracle_reversible (8 segments, off-centre lever lam + tilt lever,
+  plug centre = registered hole + a fitted correction in +-5 mm, rock-over pop f_rock, pop at unloading p_pop), but the
+  segment thresholds are REDRAWN at every push (lognormal mu, sigma; sigma >= 0.05 so the model stays stochastic) and
+  the fit is maximum likelihood of the observed push-level outcomes: a particle filter (K = 256) over the pushes of an
+  episode, likelihood factor per push = P(state at the end of the push = real state | the real states so far), state
+  from the seat labels (0 out / 1 partly in from partially_in_frame / 2 seated from seated_frame; transient partials
+  that sprang back count as 0). Force part (k, z_c) as before.
+- Baseline it must beat: a constant per-push hazard (P(0->1), P(1->2), P(0->2) fitted as frequencies over the fit
+  pushes, no physics).
+- Selection on the fit episodes only (LOO over 0, 2, 4, 6, 8, 10). Then ONE evaluation on held-out 1, 3, 5, 9, 11
+  (their fourth use), reported whichever way it goes; stress ep7 separately. Replaying the real motions, K = 256 samples:
+  1. calibration: per-push Brier score of P(seated by the end of push j) on the held-out pushes LOWER than the
+     baseline's, and held-out log-likelihood per push higher than the baseline's (both reported with the numbers);
+  2. seat push inside the 80 % predictive interval of the seat-push index (mass beyond the last real push counts as
+     "later") on >= 4/5;
+  3. ends seated: P(seated by the end of the replay) >= 0.5 on >= 4/5;
+  4. not too easy: P(seated before the real first partial, or before seat - 50 frames without one) <= 0.5 on >= 4/5;
+  5. order: P(partly in before seated) > 0.5 wherever the real plug was partly in first;
+  6. force: Fz RMSE <= 30 % of the real peak on 5/5.
+  PASS = 1 and 6 and >= 4/5 on each of 2-5. Also reported: reliability table (predicted vs observed seat per push,
+  pooled fit LOO + held-out), the distribution of pushes-to-seat vs real.
+- Caveat stated up front: the demos stop once seated, so later pushes are censored; and every demo succeeds, so
+  failures are only testable on the M0 real rollouts.
