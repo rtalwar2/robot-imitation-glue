@@ -5,7 +5,9 @@ trained checkpoints run on it unchanged.
 Per 10 Hz step:
 - robot: the measured TCP pose / gripper width follow the targets with the UR's lag (LAG frames, tracking.py: rigid in
   contact, ~700 N/mm, so no compliance term)
-- physics: mj_physics.TwinPhysics (plug on the hole, snap-fit lip), started at release by the gripper opening
+- physics: mj_physics.TwinPhysics (plug on the hole), started at release by the gripper opening; snap="hazard"
+  (default): the M1-S stochastic push hazard (stochastic_snap.py h1) decides each push's outcome, MuJoCo carries it
+  out; snap="lip": the deterministic-threshold lip
 - wrist image: mj_render.WristRenderer (renderer="mesh", default: real frames projected onto the sheet plane + the
   MuJoCo rubber plug where the physics puts it) or render.render_wrist_twin (renderer="splat": the cell splat + the
   plug Gaussians)
@@ -71,8 +73,9 @@ def pose_to_euler6(target):
 
 
 class TwinEnv:
-    def __init__(self, start_episode=4, seed=0, params=None, exclude_audio=None, render_wrist=True, renderer="mesh"):
-        self.start_episode, self.seed, self.params = start_episode, seed, params
+    def __init__(self, start_episode=4, seed=0, params=None, exclude_audio=None, render_wrist=True, renderer="mesh",
+                 snap="hazard"):
+        self.start_episode, self.seed, self.params, self.snap = start_episode, seed, params, snap
         self.exclude_audio, self.render_wrist, self.renderer = exclude_audio, render_wrist, renderer
 
     def reset(self, start_pose=None, start_width=None):
@@ -87,7 +90,7 @@ class TwinEnv:
         self.hole_pose[:3, :3] = np.column_stack([x, np.cross(n, x), n])
         self.hole_pose[:3, 3] = h[:3]
         self.rng = np.random.default_rng(self.seed)
-        self.physics = mj_physics.TwinPhysics(self.params, self.seed)
+        self.physics = mj_physics.TwinPhysics(self.params, self.seed, snap=self.snap)
         self.scene = scene.SceneStream(self.seed)
         self.audio = audio.AudioStream(self.seed, self.exclude_audio)
         self.targets = deque([(self.pose.copy(), self.width)] * LAG, maxlen=LAG)
@@ -137,5 +140,6 @@ class TwinEnv:
             "gripper_state": np.array([self.width], np.float32),
             "wrench_corrected": wrench,
             "twin": {"plug_state": int(ph["plug_state"]), "released": released, "events": ph["events"],
-                     "plug_pose": ph["plug_pose"], "fz": ph["fz"], "t": self.t},  # fmt: skip
+                     "plug_pose": ph["plug_pose"], "fz": ph["fz"], "t": self.t,
+                     "pushes": self.physics.hazard.pushes if self.physics.hazard else []},  # fmt: skip
         }

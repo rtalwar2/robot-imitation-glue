@@ -39,7 +39,10 @@ import mj_physics as M  # noqa: E402
 ROOT = Path(__file__).resolve().parents[1]
 MESH_DIR = ROOT / "out/mesh"
 SHEET_TEXTURE = MESH_DIR / "sheet_provisional.png"
-SHEET_HALF_MM = (110.0, 90.0)  # texture extent (x, y) around the hole
+TEXTURE_HALF_MM = (110.0, 90.0)  # SHEET_TEXTURE's extent (x, y) around the hole
+SHEET_HALF_MM = (250.0, 250.0)  # the rendered panel: the texture mirror-padded to this (no black frame edges from
+# the start height, ~100 mm above the hole)
+WIDE_TEXTURE = MESH_DIR / "sheet_wide.png"
 WIDTH, HEIGHT = 320, 180
 FY = 931.0 / 4
 RUBBER = 'material="rubber"'
@@ -77,11 +80,29 @@ def write_sheet_mesh(path, grid_mm=2.0, r_hole_mm=M.R_HOLE * 1000):
         f.writelines(f"f {a + 1}/{a + 1} {b + 1}/{b + 1} {c + 1}/{c + 1}\n" for a, b, c in faces)
 
 
+def write_wide_texture():
+    import cv2
+
+    tex = cv2.imread(str(SHEET_TEXTURE))
+    px_x, px_y = tex.shape[1] / (2 * TEXTURE_HALF_MM[0]), tex.shape[0] / (2 * TEXTURE_HALF_MM[1])
+    ax = int(round((SHEET_HALF_MM[0] - TEXTURE_HALF_MM[0]) * px_x))
+    ay = int(round((SHEET_HALF_MM[1] - TEXTURE_HALF_MM[1]) * px_y))
+    wide = cv2.copyMakeBorder(tex, ay, ay, ax, ax, cv2.BORDER_REFLECT_101).astype(np.float32)
+    inside = np.zeros(wide.shape[:2], np.uint8)
+    inside[ay : ay + tex.shape[0], ax : ax + tex.shape[1]] = 1
+    dist = cv2.distanceTransform(1 - inside, cv2.DIST_L2, 5)  # px outside the real texture
+    w = np.clip(dist / (15 * px_x), 0, 1)[..., None]  # 15 mm: from the mirrored texture to a blurred plain sheet
+    plain = 0.5 * cv2.GaussianBlur(wide, (0, 0), 25 * px_x) + 0.5 * np.median(tex.reshape(-1, 3), 0)
+    cv2.imwrite(str(WIDE_TEXTURE), np.clip((1 - w) * wide + w * plain, 0, 255).astype(np.uint8))
+
+
 def _xml():
     MESH_DIR.mkdir(parents=True, exist_ok=True)
-    sheet = MESH_DIR / "sheet.obj"
+    sheet = MESH_DIR / "sheet_wide.obj"
     if not sheet.exists():
-        write_sheet_mesh(sheet)
+        write_sheet_mesh(sheet, grid_mm=2.5)
+    if not WIDE_TEXTURE.exists():
+        write_wide_texture()
     fovy = np.degrees(2 * np.arctan(HEIGHT / 2 / FY))
     lip_z = -0.0025
     return f"""
@@ -89,7 +110,7 @@ def _xml():
   <visual><headlight ambient=".12 .12 .12" diffuse=".2 .2 .2" specular=".05 .05 .05"/>
           <global offwidth="{WIDTH * SS}" offheight="{HEIGHT * SS}"/><quality shadowsize="2048"/></visual>
   <asset>
-    <texture name="sheet" type="2d" file="{SHEET_TEXTURE}"/>
+    <texture name="sheet" type="2d" file="{WIDE_TEXTURE}"/>
     <material name="sheet" texture="sheet" emission="0.7" specular="0" shininess="0" rgba="1 1 1 1"/>
     <mesh name="sheet" file="{sheet}" inertia="shell"/>
     <material name="backlight" rgba="1 .93 .8 1" emission="1"/>

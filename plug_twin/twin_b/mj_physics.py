@@ -27,10 +27,12 @@ Model (units: m, N; frame = the hole, origin at the hole centre on the sheet's t
 """
 
 import json
+import os
 from functools import lru_cache
 from pathlib import Path
 
-import mujoco
+os.environ.setdefault("MUJOCO_GL", "egl")  # before mujoco's import: mj_render's offscreen context needs it
+import mujoco  # noqa: E402
 import numpy as np
 from scipy.spatial.transform import Rotation, Slerp
 
@@ -166,6 +168,15 @@ class PlugSim:
         self.events_now = []
         self.released = False
         self.fingers_free = False  # finger contacts are off from the release until the fingers have opened
+        self.forced = False  # snap="hazard": segments go through only when force_through() says so, no pops
+
+    def force_through(self, mask):
+        """the hazard model's outcome: these segments snap through (TRANSIT; the lip pulls them in)."""
+        new = mask & (self.seg == OUT)
+        if new.any():
+            first = not (self.seg != OUT).any()
+            self.seg[new] = TRANSIT
+            self.events_now.append("partial_snap" if first else "segment")
 
     def place_plug(self, xy):
         """the released plug drops onto the hole: stem in the hole (self-centring lead-in), lip resting on the rim."""
@@ -212,10 +223,11 @@ class PlugSim:
         lifted = s + self.p["rest_h"] / 1000  # > 0: above its seated place (flange on the sheet)
         f[transit] = -p["f_out"]
         f[inn] = -np.minimum(self.k_lip * np.clip(lifted[inn], 0.0, None), p["f_out"])
-        snapped = out & (f > self.thresholds)
+        snapped = out & (f > self.thresholds) & (not self.forced)
         seg[transit & (lifted <= 0.0002)] = IN
-        seg[transit & (s > 0.0005)] = OUT  # pushed back above the rim before it got in
-        popped = inn & (lifted > p["d_pop"] / 1000)
+        if not self.forced:
+            seg[transit & (s > 0.0005)] = OUT  # pushed back above the rim before it got in
+        popped = inn & (lifted > p["d_pop"] / 1000) & (not self.forced)
         if popped.any():
             seg[popped] = OUT
             self.events_now.append("pop")
@@ -292,10 +304,12 @@ class TwinPhysics:
     frame. `release`: the frame the gripper lets go (None: detected online, the width opening 3 mm past its median
     over the first frames)."""
 
-    def __init__(self, params=None, seed=0, fps=10, release=None):
+    def __init__(self, params=None, seed=0, fps=10, release=None, snap="lip"):
         p = self.p = _params(params)
         self.centre = _hole_base() + np.array([p["bias_x"], p["bias_y"], 0.0]) / 1000
         self.sim = PlugSim(p, seed)
+        self.hazard = HazardSnap(seed) if snap == "hazard" else None
+        self.sim.forced = self.hazard is not None
         self.substeps = int(round(1.0 / fps / DT))
         self.tip_clear = p["d_tip"] / 1000 + 0.004  # fingertips > 4 mm above the plug's top and the plug at rest
         self.release, self.t, self.prev, self.widths = release, -1, None, []
@@ -348,6 +362,8 @@ class TwinPhysics:
                     acc += sim.finger_fz()
                     wacc += sim.finger_wrench(pos[k])
             out["fz"], out["wrench"] = acc / 10, wacc / 10
+        if self.hazard is not None:
+            self.hazard.step(self, pose, out["fz"])
         out["events"] = list(sim.events_now)
         sim.events_now = []
         q = sim.data.qpos[sim.plug_qadr : sim.plug_qadr + 7]
@@ -357,12 +373,73 @@ class TwinPhysics:
         return out
 
 
-def simulate(robot_pose, gripper_state, hole=None, fps=10, seed=0, params=None, snapshots=()):
+HAZARD_FIT = Path(__file__).resolve().parents[1] / "out/stochastic_snap_final.json"
+
+
+class HazardSnap:
+    """snap="hazard": the M1-S h1 model (stochastic_snap.py, fitted on the fit episodes) decides the plug's state, push
+    by push; MuJoCo only carries it out (contact force, plug pose, tilt). A push = a run of twin Fz > PUSH_N; at its peak
+    (the first frame the model force k (z_c - TCP z) falls below PEAK_DROP x its running max, or the push ends) one
+    transition is drawn: out -> partly in / seated, partly in -> seated. Partly in = the half of the lip on the pushed
+    side (TCP xy relative to the plug) goes through, so the plug tilts like a half-seated real plug."""
+
+    PUSH_N, PEAK_DROP = 5.0, 0.8
+
+    def __init__(self, seed):
+        fit = json.load(open(HAZARD_FIT))
+        assert fit["structure"] == "h1"
+        self.h = [fit["params"][k] for k in ("a0", "b0", "q", "a1", "b1", "c1")]
+        self.k, self.z_c = fit["force_params"]
+        self.rng = np.random.default_rng(10_007 * (seed + 1))
+        self.state, self.in_push, self.drawn, self.peak, self.pushes = 0, False, False, 0.0, []
+
+    def probs(self, peak):
+        a0, b0, q, a1, b1, _ = self.h
+        sig = lambda x: 1 / (1 + np.exp(-x))  # noqa: E731
+        p_adv, p_seat1 = sig(a0 + b0 * (peak - 60) / 10), sig(a1 + b1 * (peak - 60) / 10)
+        return np.array([[1 - p_adv, p_adv * (1 - sig(q)), p_adv * sig(q)], [0.0, 1 - p_seat1, p_seat1], [0, 0, 1.0]])
+
+    def step(self, tp, pose, fz):
+        sim = tp.sim
+        if not sim.released:
+            return
+        force = self.k * max(self.z_c - pose[2] * 1000, 0.0)
+        if fz > self.PUSH_N:
+            if not self.in_push:
+                self.in_push, self.drawn, self.peak = True, False, 0.0
+            self.peak = max(self.peak, force)
+            if not self.drawn and force < self.PEAK_DROP * self.peak:
+                self._draw(tp, pose)
+        elif self.in_push:
+            if not self.drawn:
+                self._draw(tp, pose)
+            self.in_push = False
+
+    def _draw(self, tp, pose):
+        self.drawn = True
+        if self.state == 2:
+            return
+        P = self.probs(self.peak)[self.state]
+        new = int(self.rng.choice(3, p=P / P.sum()))
+        sim = tp.sim
+        plug_xy = sim.data.xpos[sim.plug][:2]
+        d = (pose[:2] - tp.centre[:2]) - plug_xy
+        ang = np.arctan2(d[1], d[0]) if np.linalg.norm(d) > 0.002 else self.rng.uniform(-np.pi, np.pi)
+        self.pushes.append({"t": tp.t, "peak_model_N": round(self.peak, 1), "from": self.state, "to": max(new, self.state),
+                            "p": P.round(3).tolist(), "side_deg": round(float(np.degrees(ang)), 0)})  # fmt: skip
+        if new <= self.state:
+            return
+        a = np.arange(N_SEG) * 2 * np.pi / N_SEG
+        sim.force_through(np.ones(N_SEG, bool) if new == 2 else np.cos(a - ang) > 0.1)
+        self.state = new
+
+
+def simulate(robot_pose, gripper_state, hole=None, fps=10, seed=0, params=None, snapshots=(), snap_model="lip"):
     pose = np.asarray(robot_pose, float)
     width = np.asarray(gripper_state, float).ravel()
     T = len(pose)
     release = release_frame(width)
-    tw = TwinPhysics(params, seed, fps, release)
+    tw = TwinPhysics(params, seed, fps, release, snap=snap_model)
     keys = ("fz", "plug_state", "plug_pose", "sheet_dz", "plug_offset", "wrench")
     rows, events, snap = {k: [] for k in keys}, [], {}
     for t in range(T):
@@ -377,7 +454,7 @@ def simulate(robot_pose, gripper_state, hole=None, fps=10, seed=0, params=None, 
     # to the sheet: what the posed wrist render (render.render_wrist_posed) moves the plug's Gaussians by
     out = {k: np.array(v) for k, v in rows.items()}
     out["plug_state"] = out["plug_state"].astype(int)
-    out.update(events=events, release=release)
+    out.update(events=events, release=release, pushes=tw.hazard.pushes if tw.hazard else [])
     if snapshots:
         out["snapshots"], out["model"] = snap, tw.sim.model
     return out

@@ -8,6 +8,9 @@ The scripted expert ("demo-tracking with recovery"), per sim episode:
 - pushes: the demo's push cycles (Fz > 5 N runs, each with the retract before it) are played in order; after each cycle
   the expert checks the twin: seated -> on to the demo's ending (retract, lift); not seated and no cycles left ->
   replay the demo's last cycle (up to MAX_EXTRA times). Jumps in the source are blended over BLEND frames.
+- the operator's technique (README, M1-S data: every partly-in -> seated push landed 15-19 mm off-centre): once the
+  plug is PARTLY IN, every following cycle is shifted in xy so its deepest point lands OPPOSITE_MM from the plug centre
+  on the side opposite the one that went in (the hazard twin records the side of the push that made it partly in).
 - physics: one of the leave-one-out fits' parameter sets (fit_mj_physics_warp: the parameters are not identifiable
   from 6 demos, so the twin samples the fits as an ensemble) or the full fit, and a random lip seed
 The episode's seat label is the twin's own seat frame.
@@ -37,6 +40,7 @@ RECOVER_BEFORE_RELEASE = 15
 BLEND = 8
 MAX_EXTRA = 6
 DEEPER_MM = 1.0  # each repeated push goes this much deeper than the previous one (a human pushes harder) ...
+OPPOSITE_MM = 16.0
 MAX_PUSH_N = 80.0  # ... until a push reached this force (the demos peak at <= ~97 N)
 PUSH_N = 5.0
 
@@ -163,8 +167,18 @@ def run_episode(seed, render_wrist=True):
             depth += DEEPER_MM / 1000
         cycle_peak = 0.0
         z_top = demo["T"][a, 2, 3]
+        shift = np.zeros(2)
+        if obs["twin"]["plug_state"] == 1:  # half in: push the side that is still out
+            went_in = next((q for q in reversed(obs["twin"]["pushes"]) if q["to"] == 1), None)
+            if went_in is not None:
+                ang = np.radians(went_in["side_deg"]) + np.pi
+                plug_xy = obs["twin"]["plug_pose"][:2]
+                deepest = a + 1 + int(np.argmin(demo["T"][a + 1 : b + 1, 2, 3]))
+                shift = plug_xy + OPPOSITE_MM / 1000 * np.array([np.cos(ang), np.sin(ang)]) - demo["T"][deepest, :2, 3]
+                jump_from, since_jump = last_T, 0
         for f in range(a + 1, b + 1):
             T = demo["T"][f].copy()
+            T[:2, 3] += shift
             T[2, 3] -= depth * np.clip((z_top - T[2, 3]) / 0.004, 0.0, 1.0)  # deeper only where it pushes
             emit(T, demo["grip"][f])
             cycle_peak = max(cycle_peak, obs["twin"]["fz"])
