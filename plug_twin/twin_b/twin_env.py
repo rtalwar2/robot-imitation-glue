@@ -6,7 +6,9 @@ Per 10 Hz step:
 - robot: the measured TCP pose / gripper width follow the targets with the UR's lag (LAG frames, tracking.py: rigid in
   contact, ~700 N/mm, so no compliance term)
 - physics: mj_physics.TwinPhysics (plug on the hole, snap-fit lip), started at release by the gripper opening
-- wrist image: render.render_wrist_twin (cell splat + the plug on its shape where the physics puts it)
+- wrist image: mj_render.WristRenderer (renderer="mesh", default: real frames projected onto the sheet plane + the
+  MuJoCo rubber plug where the physics puts it) or render.render_wrist_twin (renderer="splat": the cell splat + the
+  plug Gaussians)
 - scene image / spectrogram: retrieval of real frames (scene.SceneStream, audio.AudioStream) by the twin's context
 - wrench_corrected: the twin's Fz; Fx, Fy and the torques retrieved from real contact frames by (Fz, TCP offset from the
   hole) -- the twin's rigid fingers give almost no lateral force (0.1 N vs ~5 N real)
@@ -54,6 +56,13 @@ def lateral_wrench(fz, tcp_xy, rng):
     return val[rng.choice(near)]
 
 
+@lru_cache(maxsize=1)
+def _mesh_renderer():
+    import mj_render
+
+    return mj_render.WristRenderer()
+
+
 def pose_to_euler6(target):
     target = np.asarray(target, float)
     if target.shape == (4, 4):
@@ -62,9 +71,9 @@ def pose_to_euler6(target):
 
 
 class TwinEnv:
-    def __init__(self, start_episode=4, seed=0, params=None, exclude_audio=None, render_wrist=True):
+    def __init__(self, start_episode=4, seed=0, params=None, exclude_audio=None, render_wrist=True, renderer="mesh"):
         self.start_episode, self.seed, self.params = start_episode, seed, params
-        self.exclude_audio, self.render_wrist = exclude_audio, render_wrist
+        self.exclude_audio, self.render_wrist, self.renderer = exclude_audio, render_wrist, renderer
 
     def reset(self, start_pose=None, start_width=None):
         z = np.load(f"{CACHE}/ep{self.start_episode}.npz")
@@ -110,7 +119,10 @@ class TwinEnv:
         stage_scene = 0 if not released else int(ph["plug_state"]) + 1
         scene_image = self.scene.step(stage_scene, ph["fz"], self.pose)
         wrist = None
-        if self.render_wrist:
+        if self.render_wrist and self.renderer == "mesh":
+            wrist = _mesh_renderer().render(self.pose, self.width, ph["plug_offset"], ph["plug_pose"][3:],
+                                            held=not released, sheet_dz=ph["sheet_dz"])  # fmt: skip
+        elif self.render_wrist:
             wrist = render.render_wrist_twin(self.pose, np.array([self.width]), ph["plug_pose"], ph["plug_offset"],
                                               plug_in_gripper=not released)  # fmt: skip
         wrench = np.zeros(6, np.float32)
