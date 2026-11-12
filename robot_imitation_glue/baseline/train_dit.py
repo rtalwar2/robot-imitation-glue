@@ -43,7 +43,7 @@ import math
 from pathlib import Path
 
 import torch
-from torch.utils.data import DataLoader
+from torch.utils.data import ConcatDataset, DataLoader, WeightedRandomSampler
 from tqdm import tqdm
 
 from robot_imitation_glue.baseline.dit_policy import TIME_SAMPLINGS, ASTEncoder, DinoV3Encoder, make_dit_policy
@@ -120,11 +120,11 @@ class DiTDataset(BCDataset):
         return images, proprio, actions, (~is_pad).float()
 
 
-def make_dataset(args) -> DiTDataset:
+def make_dataset(args, root=None) -> DiTDataset:
     """The delta timestamps depend on the fps of the dataset, which is only known once the metadata is read, so
     the dataset is opened twice (the first time only to read the fps, which is cheap)."""
     kwargs = dict(
-        repo_id="local", root=str(args.dataset_root), download_videos=False, video_backend=args.video_backend
+        repo_id="local", root=str(root or args.dataset_root), download_videos=False, video_backend=args.video_backend
     )
     fps = LeRobotDataset(**kwargs).fps
     delta_timestamps = {args.action_key: [i / fps for i in range(args.prediction_horizon)]}
@@ -198,10 +198,24 @@ def train(args) -> None:  # noqa: C901
     output_dir.mkdir(parents=True, exist_ok=True)
 
     dataset = make_dataset(args)
+    stats_dataset = dataset
+    sampler = None
+    if args.mix_dataset_root:
+        # co-training: each sample comes from the mix dataset (e.g. sim demos) with probability --mix-ratio; the
+        # normalization statistics stay those of --dataset-root (the deployment domain)
+        mix = make_dataset(args, root=args.mix_dataset_root)
+        weights = torch.cat([torch.full((len(dataset),), (1 - args.mix_ratio) / len(dataset)),
+                             torch.full((len(mix),), args.mix_ratio / len(mix))])  # fmt: skip
+        dataset = ConcatDataset([dataset, mix])
+        sampler = WeightedRandomSampler(weights, num_samples=len(dataset), replacement=True,
+                                        generator=torch.Generator().manual_seed(args.seed))  # fmt: skip
+        print(f"Mixing {len(stats_dataset)} frames of {args.dataset_root} with {len(mix)} of {args.mix_dataset_root} "
+              f"at mix ratio {args.mix_ratio}")  # fmt: skip
     dataloader = DataLoader(
         dataset,
         batch_size=args.batch_size,
-        shuffle=True,
+        shuffle=sampler is None,
+        sampler=sampler,
         num_workers=args.num_workers,
         pin_memory=True,
         drop_last=True,
@@ -210,7 +224,7 @@ def train(args) -> None:  # noqa: C901
 
     device = torch.device(args.device) if args.device else torch.device("cuda" if torch.cuda.is_available() else "cpu")
     # a separate pass without drop_last, so every frame contributes to the statistics
-    stats_dataloader = DataLoader(dataset, batch_size=args.batch_size, shuffle=False, num_workers=args.num_workers)
+    stats_dataloader = DataLoader(stats_dataset, batch_size=args.batch_size, shuffle=False, num_workers=args.num_workers)
     proprio_normalizer, action_normalizer = compute_normalization_stats(stats_dataloader)
     proprio_normalizer, action_normalizer = proprio_normalizer.to(device), action_normalizer.to(device)
 
@@ -268,7 +282,8 @@ def train(args) -> None:  # noqa: C901
             args.image_size,
             args.crop_ratio,
             extra={"relative_actions": args.relative_actions, "reference_key": args.reference_key, "step": step,
-                   "ema": ema is not None},  # fmt: skip
+                   "ema": ema is not None, "mix_dataset_root": args.mix_dataset_root,
+                   "mix_ratio": args.mix_ratio if args.mix_dataset_root else 0.0},  # fmt: skip
         )
         print(f"Saved checkpoint to {path}")
 
@@ -330,6 +345,12 @@ def parse_args():
     parser.add_argument("--dataset-root", type=str, required=True, help="Path to the dataset root on disk")
     parser.add_argument(
         "--image-keys", type=str, nargs="+", required=True, help="Image feature keys to use as camera inputs"
+    )
+    parser.add_argument(
+        "--mix-dataset-root", type=str, default=None, help="a second dataset (same keys) to co-train on, e.g. sim demos"
+    )
+    parser.add_argument(
+        "--mix-ratio", type=float, default=0.5, help="with --mix-dataset-root: the fraction of samples drawn from it"
     )
     parser.add_argument("--state-key", type=str, default="observation.state", help="Proprioception feature key")
     parser.add_argument("--action-key", type=str, default="action", help="Action feature key")

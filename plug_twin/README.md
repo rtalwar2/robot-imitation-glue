@@ -351,3 +351,18 @@ twin with h1 would be far too easy for these policies. The demos cannot show it 
   predicts policy outcomes).
 - Decision: h3 replaces h1 in the twin if (1) its CV log-lik per rollout beats h1's, and (2) its fitted c1 > 0 (pushing
   elsewhere helps) in at least 4 of 5 folds. Otherwise h1 stays, refitted on demos + rollouts, and this is reported.
+
+### 2026-11-12, M1-L verdict: h3 ADOPTED (both pre-registered conditions met)
+`push_location.py`, out/push_location.json. 31 labelled policy rollouts (17 not in, 14 partly in, 0 seated; 3.3
+pushes per rollout by the M1-S push definition: continuous pressing is one push) + the 6 fit demos.
+- 5-fold CV log-lik per held-out rollout: h1 -0.959, **h3 -0.854**; c1 > 0 in 5/5 folds (1.86-2.06 per 5 mm).
+- Fitted on all (h3): a0 -1.04, b0 0.50, q -2.08, a1 1.87, b1 0.78, c1 2.09. At 60 N, partly in -> seated:
+  same spot (dist 0) P ~ 0.01, dist 15 mm 0.87, 30 mm ~ 1.0. Out -> advance at 60 N: 0.26 (harder than the demo-only
+  fit: the policies' weak pushes rarely get the plug in), direct to seated 0.11 of that (fixes M1-S's "order" failure).
+- The demos alone are far too optimistic about the policies: h1 fitted on the demos predicts 54 % of the rollouts end
+  seated (observed 0 %), log-lik -2.91 per rollout.
+- Not a criterion, reported: neither model beats predicting the label frequencies (-0.69 per rollout, in-sample), so
+  rollout OUTCOMES are still poorly predicted from (force, location) of the pushes alone.
+Twin: mj_physics.HazardSnap uses h3 (the partly-in push's TCP xy is remembered; dist from it at each later push).
+Sim demos regenerated with it (out/sim_demos_h3, 300 episodes, expert pushes OPPOSITE_MM = 16 mm from the plug
+centre opposite the side that went in; depth capped on the model force at 95 N): 267/299 seat.

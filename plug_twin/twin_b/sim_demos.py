@@ -15,8 +15,8 @@ The scripted expert ("demo-tracking with recovery"), per sim episode:
   from 6 demos, so the twin samples the fits as an ensemble) or the full fit, and a random lip seed
 The episode's seat label is the twin's own seat frame.
 
-    ~/tools/splat_env: python plug_twin/twin_b/sim_demos.py <n_episodes> [first_seed=0]
-outputs: out/sim_demos/ep{seed:05d}.npz (+ index.json)
+    ~/tools/splat_env: python plug_twin/twin_b/sim_demos.py <n_episodes> [first_seed=0] [out_dir=out/sim_demos]
+outputs: <out_dir>/ep{seed:05d}.npz
 """
 
 import glob
@@ -41,7 +41,8 @@ BLEND = 8
 MAX_EXTRA = 6
 DEEPER_MM = 1.0  # each repeated push goes this much deeper than the previous one (a human pushes harder) ...
 OPPOSITE_MM = 16.0
-MAX_PUSH_N = 80.0  # ... until a push reached this force (the demos peak at <= ~97 N)
+MAX_PUSH_N = 95.0  # ... until a push reached this model force (k (z_c - TCP z), the hazard's force; demos peak
+# at 64-97 N on the pushes that got the plug partly in)
 PUSH_N = 5.0
 
 
@@ -181,7 +182,8 @@ def run_episode(seed, render_wrist=True):
             T[:2, 3] += shift
             T[2, 3] -= depth * np.clip((z_top - T[2, 3]) / 0.004, 0.0, 1.0)  # deeper only where it pushes
             emit(T, demo["grip"][f])
-            cycle_peak = max(cycle_peak, obs["twin"]["fz"])
+        pushes = obs["twin"]["pushes"]
+        cycle_peak = pushes[-1]["peak_model_N"] if pushes else 0.0
         i += 1
         if obs["twin"]["plug_state"] == 2:
             break
@@ -196,16 +198,17 @@ def run_episode(seed, render_wrist=True):
     seat = int(np.argmax(states == 2)) if (states == 2).any() else None
     info = {"seed": seed, "source_episode": src, "params_index": p_index, "offset_mm": (D[:3, 3] * 1000).round(2).tolist(),
             "extra_cycles": extra, "seated_frame": seat, "seated_end": bool(states[-1] == 2), "frames": len(states),
-            "events": env.events, "hole": np.r_[env.hole_pose[:3, 3], env.hole_pose[:3, 2]].tolist()}  # fmt: skip
+            "events": env.events, "hole": np.r_[env.hole_pose[:3, 3], env.hole_pose[:3, 2]].tolist(),
+            "pushes": env.physics.hazard.pushes if env.physics.hazard else []}  # fmt: skip
     return rec, info
 
 
-def save(rec, info):
-    OUT.mkdir(parents=True, exist_ok=True)
+def save(rec, info, out=OUT):
+    out.mkdir(parents=True, exist_ok=True)
     T = np.stack(rec["target_T"])
     target_pose = np.column_stack([T[:, :3, 3], T[:, :3, 0], T[:, :3, 1]]).astype(np.float32)
     np.savez_compressed(
-        OUT / f"ep{info['seed']:05d}.npz",
+        out / f"ep{info['seed']:05d}.npz",
         wrist_image=np.stack(rec["wrist_image"]), scene_image=np.stack(rec["scene_image"]),
         spectogram_values=np.stack(rec["spectogram_values"]), robot_pose=np.stack(rec["robot_pose"]),
         gripper_state=np.stack(rec["gripper_state"]), wrench_corrected=np.stack(rec["wrench_corrected"]),
@@ -217,9 +220,12 @@ def save(rec, info):
 def main():
     n = int(sys.argv[1])
     first = int(sys.argv[2]) if len(sys.argv) > 2 else 0
+    out = Path(sys.argv[3]) if len(sys.argv) > 3 else OUT
     for seed in range(first, first + n):
+        if (out / f"ep{seed:05d}.npz").exists():
+            continue
         rec, info = run_episode(seed)
-        save(rec, info)
+        save(rec, info, out)
         print(json.dumps({k: v for k, v in info.items() if k != "events"}), flush=True)
 
 

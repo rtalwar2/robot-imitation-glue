@@ -2,7 +2,8 @@
 dataset's keys, so prepare_dataset builds the training data exactly as for the real demos; plus the seat labels JSON
 (the twin's seat frame per episode) for prepare_dataset --seated-labels.
 
-    uv run --frozen python plug_twin/sim_to_lerobot.py <out dataset dir> [--all]   (default: only episodes that seat)
+    uv run --frozen python plug_twin/sim_to_lerobot.py <out dataset dir> [--all] [--sim-dir out/sim_demos]
+    (default: only episodes that seat)
 """
 
 import argparse
@@ -58,8 +59,9 @@ def main():
     ap = argparse.ArgumentParser()
     ap.add_argument("out", type=Path)
     ap.add_argument("--all", action="store_true", help="also the episodes the twin never seats")
+    ap.add_argument("--sim-dir", type=Path, default=SIM_DIR)
     a = ap.parse_args()
-    files = sorted(glob.glob(str(SIM_DIR / "ep*.npz")))
+    files = sorted(glob.glob(str(a.sim_dir / "ep*.npz")))
     recorder, labels, n = None, {}, 0
     for f in files:
         z = np.load(f)

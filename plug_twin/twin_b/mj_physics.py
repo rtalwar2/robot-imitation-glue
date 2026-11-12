@@ -374,10 +374,11 @@ class TwinPhysics:
 
 
 HAZARD_FIT = Path(__file__).resolve().parents[1] / "out/stochastic_snap_final.json"
+LOCATION_FIT = Path(__file__).resolve().parents[1] / "out/push_location.json"
 
 
 class HazardSnap:
-    """snap="hazard": the M1-S h1 model (stochastic_snap.py, fitted on the fit episodes) decides the plug's state, push
+    """snap="hazard": the M1-L h3 model (push location; README 2026-11-12) if adopted, else the M1-S h1 model (stochastic_snap.py, fitted on the fit episodes) decides the plug's state, push
     by push; MuJoCo only carries it out (contact force, plug pose, tilt). A push = a run of twin Fz > PUSH_N; at its peak
     (the first frame the model force k (z_c - TCP z) falls below PEAK_DROP x its running max, or the push ends) one
     transition is drawn: out -> partly in / seated, partly in -> seated. Partly in = the half of the lip on the pushed
@@ -387,16 +388,20 @@ class HazardSnap:
 
     def __init__(self, seed):
         fit = json.load(open(HAZARD_FIT))
-        assert fit["structure"] == "h1"
-        self.h = [fit["params"][k] for k in ("a0", "b0", "q", "a1", "b1", "c1")]
         self.k, self.z_c = fit["force_params"]
+        loc = json.load(open(LOCATION_FIT)) if LOCATION_FIT.exists() else {}
+        if loc.get("ADOPT_h3"):  # M1-L: h3 (push location), fitted on the fit demos + the real policy rollouts
+            self.h, self.model = [loc["h3_all"][k] for k in ("a0", "b0", "q", "a1", "b1", "c1")], "h3"
+        else:
+            self.h, self.model = [fit["params"][k] for k in ("a0", "b0", "q", "a1", "b1", "c1")], "h1"
         self.rng = np.random.default_rng(10_007 * (seed + 1))
         self.state, self.in_push, self.drawn, self.peak, self.pushes = 0, False, False, 0.0, []
+        self.peak_xy, self.partial_xy = None, None  # mm, base frame: this push's peak / the push that made it partly in
 
-    def probs(self, peak):
-        a0, b0, q, a1, b1, _ = self.h
+    def probs(self, peak, dist=15.0):
+        a0, b0, q, a1, b1, c1 = self.h
         sig = lambda x: 1 / (1 + np.exp(-x))  # noqa: E731
-        p_adv, p_seat1 = sig(a0 + b0 * (peak - 60) / 10), sig(a1 + b1 * (peak - 60) / 10)
+        p_adv, p_seat1 = sig(a0 + b0 * (peak - 60) / 10), sig(a1 + b1 * (peak - 60) / 10 + c1 * (dist - 15) / 5)
         return np.array([[1 - p_adv, p_adv * (1 - sig(q)), p_adv * sig(q)], [0.0, 1 - p_seat1, p_seat1], [0, 0, 1.0]])
 
     def step(self, tp, pose, fz):
@@ -407,7 +412,8 @@ class HazardSnap:
         if fz > self.PUSH_N:
             if not self.in_push:
                 self.in_push, self.drawn, self.peak = True, False, 0.0
-            self.peak = max(self.peak, force)
+            if force >= self.peak:
+                self.peak, self.peak_xy = force, pose[:2] * 1000
             if not self.drawn and force < self.PEAK_DROP * self.peak:
                 self._draw(tp, pose)
         elif self.in_push:
@@ -419,18 +425,22 @@ class HazardSnap:
         self.drawn = True
         if self.state == 2:
             return
-        P = self.probs(self.peak)[self.state]
+        dist = float(np.hypot(*(self.peak_xy - self.partial_xy))) if self.partial_xy is not None else 15.0
+        P = self.probs(self.peak, dist)[self.state]
         new = int(self.rng.choice(3, p=P / P.sum()))
         sim = tp.sim
         plug_xy = sim.data.xpos[sim.plug][:2]
         d = (pose[:2] - tp.centre[:2]) - plug_xy
         ang = np.arctan2(d[1], d[0]) if np.linalg.norm(d) > 0.002 else self.rng.uniform(-np.pi, np.pi)
         self.pushes.append({"t": tp.t, "peak_model_N": round(self.peak, 1), "from": self.state, "to": max(new, self.state),
-                            "p": P.round(3).tolist(), "side_deg": round(float(np.degrees(ang)), 0)})  # fmt: skip
+                            "p": P.round(3).tolist(), "side_deg": round(float(np.degrees(ang)), 0),
+                            "dist_mm": round(dist, 1) if self.state == 1 else None})  # fmt: skip
         if new <= self.state:
             return
         a = np.arange(N_SEG) * 2 * np.pi / N_SEG
         sim.force_through(np.ones(N_SEG, bool) if new == 2 else np.cos(a - ang) > 0.1)
+        if new == 1:
+            self.partial_xy = self.peak_xy.copy()
         self.state = new
 
 
