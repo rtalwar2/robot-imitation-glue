@@ -331,3 +331,23 @@ Stress ep7: calibrated (Brier 0.20 vs 0.28) but too easy (P 0.70 before the real
 Reading: a per-push hazard on (state, peak force) is a clearly better-calibrated description of seating than the
 no-physics baseline on unseen demos, but it is somewhat too hard at the end of a sequence and seats directly from
 "out" too often. No further structure is scored on these held-out episodes.
+
+### 2026-11-12, M1-L: push LOCATION in the hazard, PRE-REGISTRATION (written BEFORE any fit)
+Motivation: the real policy evaluations (2026-11-10/12, 31 labelled rollouts, 0 seated) repeatedly leave the plug
+partly in and keep pushing the same spot at 30-75 N without seating; h1 gives such pushes P(seat) ~0.87 each, so a
+twin with h1 would be far too easy for these policies. The demos cannot show it (the operator always switched sides).
+- Structure h3 = h1 + c1 * (dist - 15) / 5 in the partly-in -> seated logit, where dist (mm) = the xy distance between
+  this push's TCP position (at its model-force peak) and that of the push that made the plug partly in. No hole
+  position is needed (the station's hole estimate is off by 3-18 mm vs the registered one, so offsets from the hole are
+  unusable on the eval rollouts).
+- Data: (a) the 6 fit demos (push-level outcomes from the seat labels, as M1-S); (b) the labelled real policy
+  rollouts in datasets/eval_plugs/* and eval_plugs_big_round_black_2026-11-10 (labels from rollout_labels.jsonl;
+  unlabelled episodes excluded). For (b) only the final label is known (n = still out, p = partly in, s = seated);
+  its likelihood is computed exactly by a forward pass over the pushes, summing over which push made the plug partly in.
+  Pushes, force model (k, z_c) and prior exactly as M1-S. The held-out demos are NOT used (already used 4 times).
+- Evaluation: 5-fold cross-validation over the rollouts (folds fixed by rollout order, seed 0), each fold fitted on
+  the 6 fit demos + the other rollouts; the score is the held-out rollouts' final-label log-likelihood. Compared:
+  h1 (same data) vs h3. Also reported: h1 fitted on the demos only, scored on all rollouts (how well a demo-only twin
+  predicts policy outcomes).
+- Decision: h3 replaces h1 in the twin if (1) its CV log-lik per rollout beats h1's, and (2) its fitted c1 > 0 (pushing
+  elsewhere helps) in at least 4 of 5 folds. Otherwise h1 stays, refitted on demos + rollouts, and this is reported.
