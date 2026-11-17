@@ -5,7 +5,7 @@
 > Plan: [[wipe-force-conditioning-pilot]]. List any deviation from the plan in §8.
 
 - **Date range:** 2026-11-17 – {{end}}
-- **Code:** `otter:~/robot-imitation-glue-plugs/wipe_force_sim/` @ {{commit}} (Gate A state: see §9)
+- **Code:** `otter:~/robot-imitation-glue-plugs/wipe_force_sim/` @ {{commit}} (Gate A: 90a175a)
 - **Answers in one line each:**
   - Q1 (follows the command?): {{yes / partly / no + key number}}
   - Q2 (instrumented better or more F/T-driven?): {{…}}
