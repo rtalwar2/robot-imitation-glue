@@ -74,14 +74,44 @@ Wrist view check: ![[wrist_view_sim_vs_real_plug.png]]
 *Left: achieved mean load vs setpoint, one dot per expert run. Right: the load at every setpoint on one scene (wood, seed 3000).*
 
 ## 3. Dataset (Gate B)
-Source: {{path}}.
-- Episodes kept / collected: {{…}}. Glitched: {{n and why}}.
-- Per setpoint × material counts: {{table}}
-- Normalisation ranges (state F/T, command, action, load target): {{…}}. Any range stretched by outliers? {{…}}
-- Input check, R² of the load from: perfect F/T {{…}}, imperfect F/T {{…}}, image {{…}}, pose+goal {{…}}, command {{…}}
-- **Demo videos** (one per training setpoint, same scene; made with `make_video.py`): {{otter paths to the .mp4 files}}. Videos stay on otter (Atlas keeps no videos); embed a still instead:
+Source: `otter:~/robot-imitation-glue-plugs/datasets/wipe_force_sim/wipe_force_100` (control, perfect F/T) and its copies `_c` (instrumented), `_imp` (imperfect F/T), `_imp_c` (both); built by `collect.py` and `make_variants.py`. Summary: `results/gate_b/dataset_summary.json`.
+- **Episodes kept / collected:** 100 / 101 (27,139 frames, ~27 s each). **Glitched: 1** (seed 20062, foam, 11 N): a load of −58 N on the very first step, i.e. the scene spawned with the cloth inside the plate. The expert never wiped (coverage 0); the glitch rule dropped it and the slot was re-run with a new scene (`collect_log.json`). No aborts, no lift-offs, coverage 100% in all 100 kept demos.
+- **Per setpoint × material counts** (balanced by construction, not random):
+
+| Setpoint | foam | rubber | cork | wood | total | demo tracking error mean / p90 (N) | mean load (N) |
+|---|---|---|---|---|---|---|---|
+| 3 N | 9 | 9 | 8 | 8 | 34 | 0.297 / 0.366 | 2.97 |
+| 7 N | 9 | 8 | 8 | 8 | 33 | 0.464 / 0.532 | 6.88 |
+| 11 N | 9 | 8 | 8 | 8 | 33 | 0.648 / 0.736 | 10.79 |
+
+  The demos track like the Gate A expert (Gate A p90 at 3/7/11 N: 0.39/0.53/0.74 N).
+- **Normalisation ranges** (`results/norm_check.json`, MIN_MAX from `meta/stats.json`):
+  - Wrist force in `observation.state`, perfect: fx −12.4…20.7, fy −20.5…2.7, fz 0…13.5 N. Imperfect: fx −13.9…20.0, fy −20.8…9.1, fz −7.8…18.3 N.
+  - Command: 3…11 N, so 3/5/7/9/11/16 N normalise to −1/−0.5/0/0.5/1/**2.25**. 16 N lies outside [−1, 1], as expected for extrapolation.
+  - Relative action position: −0.11…0.06, −0.09…0.03, −0.11…0.08 m (rot6d reference = `observation.eef_pose`). Load target (instrumented): 0…13.45 N.
+  - **Not stretched by outliers.** The largest |state| value is 20.8 N (lateral friction at 11 N on rubber/foam, friction up to 1.0). The one glitched episode (−58 N) is not in the data.
+- **Input check** (`results/input_check/input_check.json`, `input_check.py`): 20,715 contact frames (load > 0.5 N); 20 held-out episodes; ridge / MLP R² of the load from:
+
+| Input (t and t−1) | load: ridge / MLP | load − command: ridge / MLP |
+|---|---|---|
+| perfect F/T | 1.000 / 1.000 | 0.155 / 0.825 |
+| imperfect F/T | 0.676 / 0.753 | 0.091 / −0.587 |
+| image | 0.181 / 0.275 | 0.203 / 0.458 |
+| pose + goal | 0.523 / 0.725 | 0.272 / 0.646 |
+| command | 0.907 / 0.907 | 0.006 / 0.006 |
+| state, perfect F/T | 1.000 / 0.999 | 1.000 / 0.992 |
+| state, imperfect F/T | 0.943 / 0.971 | 0.385 / 0.682 |
+| state, imperfect F/T + image | 0.945 / 0.848 | 0.414 / 0.649 |
+
+  - The load itself is mostly the command (R² 0.91), because the expert tracks it. The informative target is the **deviation from the command** (sd 1.0 N on contact frames).
+  - Perfect F/T: the tool-frame fz equals the load cell (ridge R² 1.000), so for the perfect arms the load-cell target is a copy of an input, as PLAN §8 expected.
+  - Imperfect F/T: the error model adds sd 1.6 / 1.7 / 2.4 N (fx / fy / fz) on contact frames. With it, the full state explains the deviation with MLP R² 0.68, barely more than pose + goal alone (0.65; the bumps sit at fixed positions per scene relative to the corners). So with imperfect F/T the load cell carries information the inputs largely lack: the case the instrumented arm is meant to test.
+  - Figure `report_figures/dataset_ft_vs_load.png`: wrist fx, fy, fz vs the load cell, perfect and imperfect.
+- **Demo videos** (one per training setpoint, same scene: wood, seed 30003, not a training scene; made with `demo_videos.py`, side by side with the load traces): `otter:~/robot-imitation-glue-plugs/wipe_force_sim/videos/demos_same_scene.mp4`. Videos stay on otter (Atlas keeps no videos); embed a still instead:
 ![[demo_keyframes_per_setpoint.png]]
-*One demo per training setpoint (3, 7, 11 N) on the same scene: 4 keyframes each (approach, first contact, mid-wipe over a bump, end) plus the load trace with the setpoint line.*
+*One demo per training setpoint (3, 7, 11 N) on the same scene: 4 keyframes each (approach, first contact, mid-wipe, end of contact; wrist view inset top right) plus the load trace with the setpoint line.*
+![[dataset_load_per_setpoint.png]]
+*The 100 demos: load on contact frames per training setpoint (left) and each demo's tracking error (right).*
 ## 4. Training
 | Run | Arm                         | Demos | Seed | Steps | GPULab job | Final loss | Checkpoint path |
 | --- | --------------------------- | ----- | ---- | ----- | ---------- | ---------- | --------------- |
@@ -156,13 +186,18 @@ Force response (mm/N, + = backs off when pressed harder): {{4 values}}
 - Gate A reuses the old `check_expert.py` scene seeds (1000·m + k). The gains were tuned on other seeds (1000·m + 50..51).
 - `MUJOCO_LOG.TXT` has 2 "simulation is unstable" warnings. Both come from the old-gains reference run at 16 N (the glitches above), none from the new expert.
 
+- **Python environment:** steps 4+ run in the plugs venv (`~/robot-imitation-glue-plugs/.venv/bin/python` with `PYTHONPATH=~/tools/peg_sim_pylib` for MuJoCo), not `imitation_button_py312`. That env imports the lerobot of `~/robot-imitation-glue`, whose relative-action code has no rot6d reference pose; the plugs fork (the one training uses) has it.
+- **Wrist images stored as video** (AV1, as the plug datasets), not PNG as in the fixed-band sim: 41 MB per dataset instead of GBs to upload. Decoded frames differ from the raw render by 0.6% mean absolute pixel value (checked on one frame); the policies see raw renders at evaluation.
+- **Demo video script:** `demo_videos.py` + `videos.py` instead of the old `make_video.py` (which needs the old policy runner); same content, plus the load traces.
+- **Input check target added:** besides the load, the load − command deviation (the command alone gives load R² 0.91, which hides what F/T adds).
+
 ## 9. Files
 | What | Path |
 |---|---|
-| Code | `otter:~/robot-imitation-glue-plugs/wipe_force_sim/` (`wipe_env.py`, `wipe_expert.py`, `metrics.py`, `gate_a.py`, `ft_error_model.py`, `ft_noise.py`) |
+| Code | `otter:~/robot-imitation-glue-plugs/wipe_force_sim/` (`wipe_env.py`, `wipe_expert.py`, `metrics.py`, `gate_a.py`, `ft_error_model.py`, `ft_noise.py`, `policy_obs.py`, `collect.py`, `make_variants.py`, `norm_check.py`, `input_check.py`, `dataset_summary.py`, `demo_videos.py`, `videos.py`) |
 | Gate A | `results/gate_a/` (final expert), `results/gate_a_old_gains/` (old constants, reference), `results/gate_a_kp4e-4/` (KP 4e-4, superseded by KP 1e-4) |
 | F/T error model | `results/ft_error_model/ft_error_model.json`, `fit_details.json` |
-| Dataset | |
+| Dataset | `otter:~/robot-imitation-glue-plugs/datasets/wipe_force_sim/wipe_force_100{,_c,_imp,_imp_c}`; `collect_log.json` in the base; `results/gate_b/dataset_summary.json`, `results/norm_check.json`, `results/input_check/input_check.json` |
 | Checkpoints | |
 | Eval results | |
-| Figures + scripts | `report_figures/*.png`, `report_figures/scripts/` (`gate_a_plots.py`, `ft_error_model_plot.py`, `wrist_view_plot.py`) |
+| Figures + scripts | `report_figures/*.png`, `report_figures/scripts/` (`gate_a_plots.py`, `ft_error_model_plot.py`, `wrist_view_plot.py`, `gate_b_plots.py`) |

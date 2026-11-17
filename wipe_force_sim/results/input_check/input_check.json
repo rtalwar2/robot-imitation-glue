@@ -1,0 +1,182 @@
+{
+  "dataset": "../datasets/wipe_force_sim/wipe_force_100",
+  "contact_frames": 20715,
+  "contact_threshold_N": 0.5,
+  "held_out_episodes": 20,
+  "load_sd_N": 3.348,
+  "load_minus_command_sd_N": 0.997,
+  "imperfect_ft_error_sd_contact_frames": [
+    1.5670000314712524,
+    1.7230000495910645,
+    2.4119999408721924,
+    0.18299999833106995,
+    0.20600000023841858,
+    0.3930000066757202
+  ],
+  "rows": {
+    "load": {
+      "pose + goal": {
+        "ridge": {
+          "r2": 0.523,
+          "mae_N": 1.784
+        },
+        "mlp": {
+          "r2": 0.725,
+          "mae_N": 1.232
+        }
+      },
+      "command": {
+        "ridge": {
+          "r2": 0.907,
+          "mae_N": 0.467
+        },
+        "mlp": {
+          "r2": 0.907,
+          "mae_N": 0.463
+        }
+      },
+      "perfect F/T": {
+        "ridge": {
+          "r2": 1.0,
+          "mae_N": 0.003
+        },
+        "mlp": {
+          "r2": 1.0,
+          "mae_N": 0.03
+        }
+      },
+      "imperfect F/T": {
+        "ridge": {
+          "r2": 0.676,
+          "mae_N": 1.466
+        },
+        "mlp": {
+          "r2": 0.753,
+          "mae_N": 1.224
+        }
+      },
+      "image": {
+        "ridge": {
+          "r2": 0.181,
+          "mae_N": 2.362
+        },
+        "mlp": {
+          "r2": 0.275,
+          "mae_N": 2.265
+        }
+      },
+      "state (perfect F/T)": {
+        "ridge": {
+          "r2": 1.0,
+          "mae_N": 0.003
+        },
+        "mlp": {
+          "r2": 0.999,
+          "mae_N": 0.081
+        }
+      },
+      "state (imperfect F/T)": {
+        "ridge": {
+          "r2": 0.943,
+          "mae_N": 0.49
+        },
+        "mlp": {
+          "r2": 0.971,
+          "mae_N": 0.406
+        }
+      },
+      "state (imperfect F/T) + image": {
+        "ridge": {
+          "r2": 0.945,
+          "mae_N": 0.548
+        },
+        "mlp": {
+          "r2": 0.848,
+          "mae_N": 0.988
+        }
+      }
+    },
+    "load - command": {
+      "pose + goal": {
+        "ridge": {
+          "r2": 0.272,
+          "mae_N": 0.472
+        },
+        "mlp": {
+          "r2": 0.646,
+          "mae_N": 0.346
+        }
+      },
+      "command": {
+        "ridge": {
+          "r2": 0.006,
+          "mae_N": 0.467
+        },
+        "mlp": {
+          "r2": 0.006,
+          "mae_N": 0.464
+        }
+      },
+      "perfect F/T": {
+        "ridge": {
+          "r2": 0.155,
+          "mae_N": 0.441
+        },
+        "mlp": {
+          "r2": 0.825,
+          "mae_N": 0.133
+        }
+      },
+      "imperfect F/T": {
+        "ridge": {
+          "r2": 0.091,
+          "mae_N": 0.477
+        },
+        "mlp": {
+          "r2": -0.587,
+          "mae_N": 0.787
+        }
+      },
+      "image": {
+        "ridge": {
+          "r2": 0.203,
+          "mae_N": 0.573
+        },
+        "mlp": {
+          "r2": 0.458,
+          "mae_N": 0.469
+        }
+      },
+      "state (perfect F/T)": {
+        "ridge": {
+          "r2": 1.0,
+          "mae_N": 0.003
+        },
+        "mlp": {
+          "r2": 0.992,
+          "mae_N": 0.063
+        }
+      },
+      "state (imperfect F/T)": {
+        "ridge": {
+          "r2": 0.385,
+          "mae_N": 0.49
+        },
+        "mlp": {
+          "r2": 0.682,
+          "mae_N": 0.424
+        }
+      },
+      "state (imperfect F/T) + image": {
+        "ridge": {
+          "r2": 0.414,
+          "mae_N": 0.548
+        },
+        "mlp": {
+          "r2": 0.649,
+          "mae_N": 0.392
+        }
+      }
+    }
+  }
+}
