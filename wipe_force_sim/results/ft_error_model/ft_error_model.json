@@ -1,0 +1,167 @@
+{
+  "source": "/home/rtalwar/robot-imitation-glue/datasets/bottle_experiment/eval/eval_bottle_*",
+  "episodes": 344,
+  "datasets": [
+    "eval_bottle_generic_100_ddim10_a8_id",
+    "eval_bottle_generic_100_ddim10_a8_nosensor_ood",
+    "eval_bottle_generic_100_ddim10_a8_sticker_ood",
+    "eval_bottle_generic_25_ddim10_a8_id",
+    "eval_bottle_generic_50_ddim10_a8_id",
+    "eval_bottle_generic_50_ddim10_a8_sticker_ood",
+    "eval_bottle_generic_50ep_id",
+    "eval_bottle_generic_50ep_recovery_rel_ddim10_a8_id",
+    "eval_bottle_generic_75_ddim10_a8_id",
+    "eval_bottle_generic_90ep_a1_id",
+    "eval_bottle_generic_90ep_ddim10_a1_caprotback2_id",
+    "eval_bottle_generic_90ep_ddim10_a1_caprotback_id",
+    "eval_bottle_generic_90ep_ddim10_a1_caprotlinks_id",
+    "eval_bottle_generic_90ep_ddim10_a1_id",
+    "eval_bottle_generic_90ep_id",
+    "eval_bottle_generic_90ep_recovery_rel_ddim10_a8_id",
+    "eval_bottle_generic_c_100_ddim10_a8_id",
+    "eval_bottle_generic_c_100_ddim10_a8_sticker_ood",
+    "eval_bottle_generic_c_25_ddim10_a8_id",
+    "eval_bottle_generic_c_50_ddim10_a8_id",
+    "eval_bottle_generic_c_50_ddim10_a8_sticker_ood",
+    "eval_bottle_generic_c_75_ddim10_a8_id"
+  ],
+  "frame": "UR TCP frame (z along the approach), N and N m",
+  "free_air_frames": 21615,
+  "episodes_with_pre": 318,
+  "episodes_with_post": 29,
+  "force": {
+    "orientation_theta": [
+      0.4668,
+      -1.2443,
+      -1.3198
+    ],
+    "global_offset_c": [
+      -0.014,
+      -0.343,
+      -2.582
+    ],
+    "zeroing_residual_sd": [
+      1.228,
+      1.076,
+      1.801
+    ],
+    "drift_per_s_mean": [
+      0.004,
+      0.0212,
+      0.093
+    ],
+    "drift_per_s_sd": [
+      0.0471,
+      0.0546,
+      0.086
+    ],
+    "drift_episodes": 26,
+    "noise_sd": [
+      0.522,
+      0.517,
+      0.506
+    ],
+    "noise_lag1_autocorr": [
+      0.3,
+      0.366,
+      0.467
+    ],
+    "residual_sd_total": [
+      0.689,
+      0.738,
+      0.702
+    ],
+    "frame0_obs_mean": [
+      0.7730000019073486,
+      -0.878000020980835,
+      0.08699999749660492
+    ],
+    "frame0_obs_sd": [
+      1.524999976158142,
+      1.2280000448226929,
+      1.9140000343322754
+    ],
+    "frame0_obs_min": [
+      -6.372000217437744,
+      -7.333000183105469,
+      -4.078999996185303
+    ],
+    "frame0_obs_max": [
+      5.866000175476074,
+      2.565000057220459,
+      5.15500020980835
+    ],
+    "w_world_N": [
+      0.467,
+      -1.244,
+      -1.32
+    ],
+    "w_norm_N": 1.873,
+    "w_angle_from_vertical_deg": 45.2,
+    "orientation_r2": 0.693
+  },
+  "torque": {
+    "orientation_theta": "lever arm r: torque = r x (R^T w)",
+    "global_offset_c": [
+      -0.056,
+      0.028,
+      0.564
+    ],
+    "zeroing_residual_sd": [
+      0.151,
+      0.165,
+      0.194
+    ],
+    "drift_per_s_mean": [
+      -0.0025,
+      0.0005,
+      -0.0248
+    ],
+    "drift_per_s_sd": [
+      0.0069,
+      0.0066,
+      0.0176
+    ],
+    "drift_episodes": 26,
+    "noise_sd": [
+      0.036,
+      0.034,
+      0.097
+    ],
+    "noise_lag1_autocorr": [
+      0.647,
+      0.547,
+      0.479
+    ],
+    "residual_sd_total": [
+      0.078,
+      0.067,
+      0.134
+    ],
+    "frame0_obs_mean": [
+      -0.012000000104308128,
+      0.17000000178813934,
+      0.2919999957084656
+    ],
+    "frame0_obs_sd": [
+      0.15800000727176666,
+      0.15399999916553497,
+      0.3199999928474426
+    ],
+    "frame0_obs_min": [
+      -0.574999988079071,
+      -0.1899999976158142,
+      -0.527999997138977
+    ],
+    "frame0_obs_max": [
+      0.46700000762939453,
+      0.6050000190734863,
+      0.7960000038146973
+    ],
+    "lever_arm_m": [
+      -0.0258,
+      0.0491,
+      0.1385
+    ]
+  }
+}

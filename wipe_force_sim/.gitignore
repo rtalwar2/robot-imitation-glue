@@ -1,0 +1,6 @@
+__pycache__/
+MUJOCO_LOG.TXT
+videos/
+datasets/
+checkpoints/
+*.log

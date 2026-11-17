@@ -1,0 +1,329 @@
+{
+  "per_setpoint": {
+    "3.0": {
+      "role": "train",
+      "n": 18,
+      "tracking_error_mean": 1.037,
+      "tracking_error_sd": 0.337,
+      "tracking_error_p90": 1.559,
+      "mean_load": 2.949,
+      "coverage_mean": 1.0,
+      "coverage_min": 1.0,
+      "liftoff_rollouts": 8,
+      "liftoff_steps_total": 109,
+      "aborts": 0,
+      "glitches": 0,
+      "not_done": 0,
+      "steady_sd_mean": 1.261,
+      "peak_ratio_max": 2.786
+    },
+    "5.0": {
+      "role": "interp.",
+      "n": 18,
+      "tracking_error_mean": 1.218,
+      "tracking_error_sd": 0.322,
+      "tracking_error_p90": 1.695,
+      "mean_load": 4.708,
+      "coverage_mean": 1.0,
+      "coverage_min": 1.0,
+      "liftoff_rollouts": 1,
+      "liftoff_steps_total": 3,
+      "aborts": 0,
+      "glitches": 0,
+      "not_done": 0,
+      "steady_sd_mean": 1.321,
+      "peak_ratio_max": 2.225
+    },
+    "7.0": {
+      "role": "train",
+      "n": 18,
+      "tracking_error_mean": 1.443,
+      "tracking_error_sd": 0.303,
+      "tracking_error_p90": 1.859,
+      "mean_load": 6.467,
+      "coverage_mean": 1.0,
+      "coverage_min": 1.0,
+      "liftoff_rollouts": 0,
+      "liftoff_steps_total": 0,
+      "aborts": 0,
+      "glitches": 0,
+      "not_done": 0,
+      "steady_sd_mean": 1.398,
+      "peak_ratio_max": 1.891
+    },
+    "9.0": {
+      "role": "interp.",
+      "n": 18,
+      "tracking_error_mean": 1.663,
+      "tracking_error_sd": 0.29,
+      "tracking_error_p90": 2.133,
+      "mean_load": 8.229,
+      "coverage_mean": 1.0,
+      "coverage_min": 1.0,
+      "liftoff_rollouts": 0,
+      "liftoff_steps_total": 0,
+      "aborts": 0,
+      "glitches": 0,
+      "not_done": 0,
+      "steady_sd_mean": 1.503,
+      "peak_ratio_max": 1.661
+    },
+    "11.0": {
+      "role": "train",
+      "n": 18,
+      "tracking_error_mean": 1.882,
+      "tracking_error_sd": 0.284,
+      "tracking_error_p90": 2.329,
+      "mean_load": 10.0,
+      "coverage_mean": 1.0,
+      "coverage_min": 1.0,
+      "liftoff_rollouts": 0,
+      "liftoff_steps_total": 0,
+      "aborts": 0,
+      "glitches": 0,
+      "not_done": 0,
+      "steady_sd_mean": 1.583,
+      "peak_ratio_max": 1.558
+    },
+    "16.0": {
+      "role": "extrap.",
+      "n": 18,
+      "tracking_error_mean": 2.814,
+      "tracking_error_sd": 1.675,
+      "tracking_error_p90": 2.953,
+      "mean_load": 14.69,
+      "coverage_mean": 0.9741,
+      "coverage_min": 0.6542,
+      "liftoff_rollouts": 0,
+      "liftoff_steps_total": 0,
+      "aborts": 1,
+      "glitches": 2,
+      "not_done": 1,
+      "steady_sd_mean": 5.663,
+      "peak_ratio_max": 40.819
+    }
+  },
+  "per_material_setpoint": {
+    "foam@3": {
+      "tracking_error_mean": 0.782,
+      "steady_sd_mean": 0.924,
+      "liftoff_rollouts": 1,
+      "coverage_mean": 1.0
+    },
+    "rubber@3": {
+      "tracking_error_mean": 0.848,
+      "steady_sd_mean": 0.993,
+      "liftoff_rollouts": 0,
+      "coverage_mean": 1.0
+    },
+    "cork@3": {
+      "tracking_error_mean": 0.967,
+      "steady_sd_mean": 1.285,
+      "liftoff_rollouts": 2,
+      "coverage_mean": 1.0
+    },
+    "wood@3": {
+      "tracking_error_mean": 1.269,
+      "steady_sd_mean": 1.557,
+      "liftoff_rollouts": 1,
+      "coverage_mean": 1.0
+    },
+    "felt@3": {
+      "tracking_error_mean": 0.924,
+      "steady_sd_mean": 1.034,
+      "liftoff_rollouts": 1,
+      "coverage_mean": 1.0
+    },
+    "glass@3": {
+      "tracking_error_mean": 1.435,
+      "steady_sd_mean": 1.771,
+      "liftoff_rollouts": 3,
+      "coverage_mean": 1.0
+    },
+    "foam@5": {
+      "tracking_error_mean": 1.049,
+      "steady_sd_mean": 1.02,
+      "liftoff_rollouts": 1,
+      "coverage_mean": 1.0
+    },
+    "rubber@5": {
+      "tracking_error_mean": 1.043,
+      "steady_sd_mean": 1.084,
+      "liftoff_rollouts": 0,
+      "coverage_mean": 1.0
+    },
+    "cork@5": {
+      "tracking_error_mean": 1.105,
+      "steady_sd_mean": 1.356,
+      "liftoff_rollouts": 0,
+      "coverage_mean": 1.0
+    },
+    "wood@5": {
+      "tracking_error_mean": 1.388,
+      "steady_sd_mean": 1.599,
+      "liftoff_rollouts": 0,
+      "coverage_mean": 1.0
+    },
+    "felt@5": {
+      "tracking_error_mean": 1.139,
+      "steady_sd_mean": 1.066,
+      "liftoff_rollouts": 0,
+      "coverage_mean": 1.0
+    },
+    "glass@5": {
+      "tracking_error_mean": 1.587,
+      "steady_sd_mean": 1.799,
+      "liftoff_rollouts": 0,
+      "coverage_mean": 1.0
+    },
+    "foam@7": {
+      "tracking_error_mean": 1.351,
+      "steady_sd_mean": 1.04,
+      "liftoff_rollouts": 0,
+      "coverage_mean": 1.0
+    },
+    "rubber@7": {
+      "tracking_error_mean": 1.281,
+      "steady_sd_mean": 1.182,
+      "liftoff_rollouts": 0,
+      "coverage_mean": 1.0
+    },
+    "cork@7": {
+      "tracking_error_mean": 1.314,
+      "steady_sd_mean": 1.454,
+      "liftoff_rollouts": 0,
+      "coverage_mean": 1.0
+    },
+    "wood@7": {
+      "tracking_error_mean": 1.565,
+      "steady_sd_mean": 1.682,
+      "liftoff_rollouts": 0,
+      "coverage_mean": 1.0
+    },
+    "felt@7": {
+      "tracking_error_mean": 1.379,
+      "steady_sd_mean": 1.137,
+      "liftoff_rollouts": 0,
+      "coverage_mean": 1.0
+    },
+    "glass@7": {
+      "tracking_error_mean": 1.766,
+      "steady_sd_mean": 1.891,
+      "liftoff_rollouts": 0,
+      "coverage_mean": 1.0
+    },
+    "foam@9": {
+      "tracking_error_mean": 1.673,
+      "steady_sd_mean": 1.209,
+      "liftoff_rollouts": 0,
+      "coverage_mean": 1.0
+    },
+    "rubber@9": {
+      "tracking_error_mean": 1.505,
+      "steady_sd_mean": 1.29,
+      "liftoff_rollouts": 0,
+      "coverage_mean": 1.0
+    },
+    "cork@9": {
+      "tracking_error_mean": 1.495,
+      "steady_sd_mean": 1.514,
+      "liftoff_rollouts": 0,
+      "coverage_mean": 1.0
+    },
+    "wood@9": {
+      "tracking_error_mean": 1.755,
+      "steady_sd_mean": 1.789,
+      "liftoff_rollouts": 0,
+      "coverage_mean": 1.0
+    },
+    "felt@9": {
+      "tracking_error_mean": 1.638,
+      "steady_sd_mean": 1.278,
+      "liftoff_rollouts": 0,
+      "coverage_mean": 1.0
+    },
+    "glass@9": {
+      "tracking_error_mean": 1.915,
+      "steady_sd_mean": 1.94,
+      "liftoff_rollouts": 0,
+      "coverage_mean": 1.0
+    },
+    "foam@11": {
+      "tracking_error_mean": 1.995,
+      "steady_sd_mean": 1.317,
+      "liftoff_rollouts": 0,
+      "coverage_mean": 1.0
+    },
+    "rubber@11": {
+      "tracking_error_mean": 1.733,
+      "steady_sd_mean": 1.369,
+      "liftoff_rollouts": 0,
+      "coverage_mean": 1.0
+    },
+    "cork@11": {
+      "tracking_error_mean": 1.69,
+      "steady_sd_mean": 1.606,
+      "liftoff_rollouts": 0,
+      "coverage_mean": 1.0
+    },
+    "wood@11": {
+      "tracking_error_mean": 1.92,
+      "steady_sd_mean": 1.851,
+      "liftoff_rollouts": 0,
+      "coverage_mean": 1.0
+    },
+    "felt@11": {
+      "tracking_error_mean": 1.877,
+      "steady_sd_mean": 1.359,
+      "liftoff_rollouts": 0,
+      "coverage_mean": 1.0
+    },
+    "glass@11": {
+      "tracking_error_mean": 2.078,
+      "steady_sd_mean": 1.997,
+      "liftoff_rollouts": 0,
+      "coverage_mean": 1.0
+    },
+    "foam@16": {
+      "tracking_error_mean": 2.771,
+      "steady_sd_mean": 1.545,
+      "liftoff_rollouts": 0,
+      "coverage_mean": 1.0
+    },
+    "rubber@16": {
+      "tracking_error_mean": 2.363,
+      "steady_sd_mean": 1.373,
+      "liftoff_rollouts": 0,
+      "coverage_mean": 0.9597
+    },
+    "cork@16": {
+      "tracking_error_mean": 4.53,
+      "steady_sd_mean": 25.394,
+      "liftoff_rollouts": 0,
+      "coverage_mean": 0.8847
+    },
+    "wood@16": {
+      "tracking_error_mean": 2.333,
+      "steady_sd_mean": 2.064,
+      "liftoff_rollouts": 0,
+      "coverage_mean": 1.0
+    },
+    "felt@16": {
+      "tracking_error_mean": 2.503,
+      "steady_sd_mean": 1.58,
+      "liftoff_rollouts": 0,
+      "coverage_mean": 1.0
+    },
+    "glass@16": {
+      "tracking_error_mean": 2.383,
+      "steady_sd_mean": 2.022,
+      "liftoff_rollouts": 0,
+      "coverage_mean": 1.0
+    }
+  },
+  "glitch_check": {
+    "max_wrist_over_load_any_run": 7.538,
+    "max_wrist_minus_2load_any_run": 5276.744,
+    "rule": "glitch if |F_wrist| > 2 load + 10 N (wipe_env.GLITCH_WRIST_K, _C)"
+  }
+}
