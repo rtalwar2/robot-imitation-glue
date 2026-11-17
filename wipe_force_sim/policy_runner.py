@@ -1,9 +1,9 @@
-"""Run a trained checkpoint in the plug sim through the SAME inference path as the robot (LerobotAgent).
+"""Run a trained checkpoint in the wiping sim through the robot's inference path (LerobotAgent).
 
-Relative-action chunks are converted back to absolute poses with the pose cached at prediction time, and the
-instrumented arm's auxiliary channel is split off here (kept as `last_aux` for logging) -- the environment only
-ever receives the first env_action_dims (9 = pose; 10 = pose + gripper in step B), as LerobotAgent(n_env_action_dims)
-does on the rig.
+The input is policy_obs.PolicyObservation's dict (observation.state, observation.eef_pose, wrist image). LerobotAgent
+caches observation.eef_pose when it predicts a chunk and turns the relative actions back into absolute
+[xyz, rot6d] targets, as on the rig. The instrumented arms' load channel is split off here (`last_aux`, for logging);
+the env only gets the 9 pose dims, as LerobotAgent(n_env_action_dims=9) would on the rig.
 """
 
 from __future__ import annotations
@@ -17,44 +17,41 @@ import torch
 REPO = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(REPO))
 
-from robot_imitation_glue.agents.lerobot_agent import LerobotAgent, make_lerobot_policy_for_inference  # noqa: E402
+from loguru import logger  # noqa: E402
+
+from policy_obs import EEF_POSE_KEY, STATE_KEY, WRIST_KEY  # noqa: E402
+from robot_imitation_glue.agents.lerobot_agent import LerobotAgent, make_lerobot_policy  # noqa: E402
+
+logger.remove()  # LerobotAgent logs two timing lines per step
+logger.add(sys.stderr, level="WARNING")
 
 
-AUDIO_KEY = "observation.audio.spectogram_values"
-
-
-def _chw(img: np.ndarray) -> torch.Tensor:
-    """uint8 HWC -> float (1, C, H, W) in [0, 1], as the dataset loader returns images and video frames."""
-    return torch.from_numpy(np.ascontiguousarray(img)).float().div(255.0).permute(2, 0, 1).unsqueeze(0)
-
-
-def observation_preprocessor(obs: dict) -> dict:
-    out = {"observation.images.wrist_image": _chw(obs["image"]),
-           "observation.state": torch.from_numpy(obs["state"]).float().unsqueeze(0)}
-    if "audio" in obs:  # the simulated microphone's (298, 128, 3) spectrogram image, step B
-        out[AUDIO_KEY] = _chw(obs["audio"])
-    return out
+def observation_preprocessor(pobs: dict) -> dict:
+    """numpy policy observation -> batched tensors; the image uint8 HWC -> float CHW in [0, 1] (as decoded video)."""
+    img = torch.from_numpy(np.ascontiguousarray(pobs[WRIST_KEY])).float().div(255.0).permute(2, 0, 1)
+    return {WRIST_KEY: img.unsqueeze(0),
+            STATE_KEY: torch.from_numpy(pobs[STATE_KEY]).float().unsqueeze(0),
+            EEF_POSE_KEY: torch.from_numpy(pobs[EEF_POSE_KEY]).float().unsqueeze(0)}
 
 
 class PolicyRunner:
-    def __init__(self, checkpoint: Path, num_inference_steps: int = 10, n_action_steps: int = 8, device: str = "cuda",
-                 env_action_dims: int = 9):
-        policy, pre, post = make_lerobot_policy_for_inference(str(checkpoint), device=device)
+    def __init__(self, checkpoint: Path, num_inference_steps: int = 10, device: str = "cuda", env_action_dims: int = 9):
+        policy, pre, post = make_lerobot_policy(str(checkpoint), device=device)
         policy.config.num_inference_steps = num_inference_steps
         policy.diffusion.num_inference_steps = num_inference_steps
-        policy.config.n_action_steps = n_action_steps
-        # n_env_action_dims=None: keep the full vector to log the auxiliary prediction, slice below instead
-        self.agent = LerobotAgent(policy, pre, post, device, observation_preprocessor, n_env_action_dims=None)
-        self.action_dims = policy.config.action_feature.shape[0]
+        self.agent = LerobotAgent(policy, device, observation_preprocessor, pre, post)
+        self.action_dims = policy.config.output_features["action"].shape[0]
         self.env_action_dims = env_action_dims
-        self.uses_audio = AUDIO_KEY in policy.config.input_features
         self.last_aux: np.ndarray | None = None
+        torch.manual_seed(0)
 
-    def reset(self):
+    def reset(self, seed: int | None = None):
         self.agent.reset()
         self.last_aux = None
+        if seed is not None:
+            torch.manual_seed(seed)  # the diffusion noise: rollouts are reproducible per scene
 
-    def __call__(self, obs: dict) -> np.ndarray:
-        action, _, _ = self.agent.get_action(obs)
+    def __call__(self, pobs: dict) -> np.ndarray:
+        action = self.agent.get_action(pobs)
         self.last_aux = action[self.env_action_dims:] if self.action_dims > self.env_action_dims else None
         return action[:self.env_action_dims]
