@@ -53,7 +53,7 @@ Per material (tracking error mean, N, at 3 / 16 N; source `summary.json` → `pe
 
 18 rollouts per setpoint = 6 materials × 3 scenes. The p90 column is the success reference for the policies (plan §4).
 **Note for the gate:** the expert's load fluctuation is much smaller than PLAN §4/§5 assumed. The steady sd is 0.4 N at 3 N, rising to 1.2 N at 16 N, not about 2 N independent of setpoint. The ~2 N was a property of the old, slow PI loop (old gains: 1.3–1.6 N steady sd here). So the p90 references are tight: 0.39 N at 3 N. See the proposal below.
-Decision taken at the gate (by Raman): {{…}}
+Decision taken at the gate (by Raman, 2026-11-17): **go.** Keep the pre-registered success rule as planned (tracking error ≤ the expert's p90 at that setpoint, the values above): "if the expert can do it, the policy should also be able to do it"; the ~2 N of the plan is the old controller. No lenient secondary rule. The setpoints (3/5/7/9/11/16 N) and the fitted F/T model (incl. drift) stay as proposed (no objection raised).
 ![[expert_tracking_per_setpoint.png]]
 *Expert, per setpoint: tracking error, one dot per rollout (coloured by material), black = mean ± sd, red = p90 (the success reference); grey crosses = the old gains on the same scenes.*
 

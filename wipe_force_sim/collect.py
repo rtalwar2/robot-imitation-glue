@@ -1,11 +1,22 @@
-"""Record scripted wiping demonstrations into a LeRobotDataset laid out like the plug sim's.
+"""Record the scripted expert's force-conditioned wiping demos into a LeRobotDataset (PLAN §3, §7 step 4).
 
-    python collect.py --root ../datasets/wipe_sim/wipe_train_200 --episodes 200
+    python collect.py --root ../datasets/wipe_force_sim/wipe_force_100 [--episodes 100] [--workers 12]
 
-Only TRAIN materials are used. Frames are stored as PNG images. Only successful episodes are kept, as on the robot; an episode with a physics glitch (wipe_env.GLITCH_*) is never
-successful, so none reaches the dataset (one 718 N glitch spoils the MIN_MAX normalisation of every frame).
-After recording, meta/stats.json's action entry is replaced with the RELATIVE action statistics the policy trains on
-(the bottle pipeline's write_relative_action_stats), and wipe_sim.json records every episode's scene and outcome.
+Run with the plugs venv (../.venv/bin/python, PYTHONPATH=~/tools/peg_sim_pylib for MuJoCo): its lerobot fork writes
+the rot6d relative-action stats.
+
+Slots: episode i gets setpoint TRAIN_SETPOINTS[i % 3] and train material (i // 3) % 4, so 100 episodes are 34/33/33
+per setpoint and every setpoint sees the 4 materials 8-9 times (balanced, not random). Slot i, attempt a uses scene
+seed SEED_OFFSET + i + 1000 a (disjoint from Gate A's 1000 m + 0..2 / 50..51 and eval's 100_000+). An attempt that
+is not a success (coverage < 90%, abort, or physics glitch) is dropped and counted, and the slot retries a new scene
+with the same setpoint and material.
+
+Per frame: observation.state (28, PERFECT F/T; policy_obs.py), observation.eef_pose (9, absolute; the relative
+actions' reference), the wrist image (video), action = the expert's clean absolute target [xyz, rot6d], and two
+non-observation columns lerobot never feeds the policy: `ft_imperfect` (6, the same step's wrench + the real-sensor
+error model, seeded per episode; make_variants.py swaps it in) and `instrumentation` [load, sink, wiped, wipe phase].
+Afterwards meta/stats.json's action entry is replaced by the RELATIVE action stats (reference observation.eef_pose,
+rot6d), and collect_log.json records every attempt.
 """
 
 from __future__ import annotations
@@ -16,92 +27,110 @@ os.environ["MUJOCO_GL"] = "egl"
 
 import argparse
 import json
-import sys
+from multiprocessing import Pool
 from pathlib import Path
 
 import numpy as np
 
-from wipe_env import FORCE_BAND, IMAGE_H, IMAGE_W, MATERIALS, SPLITS, WipeEnv, sample_episode
+from metrics import tracking_metrics
+from policy_obs import EEF_POSE_KEY, POSE_NAMES, STATE_KEY, STATE_NAMES, WRIST_KEY, PolicyObservation
+from wipe_env import IMAGE_H, IMAGE_W, MATERIALS, SPLITS, WipeEnv, sample_episode
 from wipe_expert import WipeExpert
 
-REPO = Path(__file__).resolve().parents[1]
-STATE_NAMES = (["x", "y", "z", "rx", "ry", "rz", "fx", "fy", "fz", "tx", "ty", "tz"]
-               + [f"corner{i}_{a}" for i in range(4) for a in "xyz"])
-ACTION_NAMES = ["x", "y", "z", "r11", "r21", "r31", "r12", "r22", "r32"]
-INSTRUMENTATION = ["load", "in_band", "sink", "wiped"]
+TRAIN_SETPOINTS = [3.0, 7.0, 11.0]
+SEED_OFFSET = 20_000
+MAX_ATTEMPTS = 10
+INSTRUMENTATION = ["load", "sink", "wiped", "wipe_phase"]
+FT_NAMES = ["fx", "fy", "fz", "tx", "ty", "tz"]
 FEATURES = {
-    "observation.images.wrist_image": {"dtype": "image", "shape": (IMAGE_H, IMAGE_W, 3),
-                                       "names": ["height", "width", "channel"]},
-    "observation.state": {"dtype": "float32", "shape": (len(STATE_NAMES),), "names": STATE_NAMES},
-    "action": {"dtype": "float32", "shape": (len(ACTION_NAMES),), "names": ACTION_NAMES},
-    # the plate's load cell and friends; not an observation.* key, so lerobot never feeds it to the policy
-    # (invariant 4) -- make_instrumented.py moves the load into the action instead
+    WRIST_KEY: {"dtype": "video", "shape": (3, IMAGE_H, IMAGE_W), "names": ["channel", "height", "width"]},
+    STATE_KEY: {"dtype": "float32", "shape": (len(STATE_NAMES),), "names": STATE_NAMES},
+    EEF_POSE_KEY: {"dtype": "float32", "shape": (9,), "names": POSE_NAMES},
+    "action": {"dtype": "float32", "shape": (9,), "names": POSE_NAMES},
+    "ft_imperfect": {"dtype": "float32", "shape": (6,), "names": FT_NAMES},
     "instrumentation": {"dtype": "float32", "shape": (len(INSTRUMENTATION),), "names": INSTRUMENTATION},
 }
-SEED_OFFSET = 0  # train episodes use seeds 0.. ; eval uses 100_000+ (eval.py)
+# the policy config's sampling (bottle_generic_100: horizon 16, n_obs_steps 2, drop_n_last_frames 7)
+HORIZON, N_OBS_STEPS, DROP_N_LAST = 16, 2, 7
+
+
+def slot(i: int) -> tuple[float, int]:
+    return TRAIN_SETPOINTS[i % 3], SPLITS["train"][(i // 3) % len(SPLITS["train"])]
+
+
+def run_episode(seed: int, material: int, setpoint: float, render: bool = True, max_steps: int = 600):
+    """(frames, row) of one expert episode."""
+    env = WipeEnv(render=render)
+    obs = env.reset(sample_episode(seed, [material]))
+    po = PolicyObservation(imperfect_ft=False)
+    po.reset(seed, obs["pose"], setpoint)
+    expert = WipeExpert(env, np.random.default_rng(seed), setpoint)
+    frames, loads = [], []
+    for _ in range(max_steps):
+        pobs, ft_imp = po.step(obs)
+        clean, executed, done = expert.act()
+        frames.append({**pobs, "action": clean, "ft_imperfect": ft_imp,
+                       "instrumentation": np.array([env.load, env.sink(), env.wiped_fraction(), expert.phase == "wipe"],
+                                                   np.float32)})
+        obs = env.step(executed)
+        loads.append(env.load)
+        if done or env.aborted:
+            break
+    row = {"seed": seed, "material": MATERIALS[material][0], "setpoint": setpoint, "frames": len(frames),
+           "coverage": round(env.wiped_fraction(), 4), "peak_load": round(env.peak_load, 3), "aborted": bool(env.aborted),
+           "glitch": bool(env.glitch), "done": bool(done), "success": bool(env.success() and done),
+           **tracking_metrics(loads, setpoint)}
+    env.close()
+    return frames, row
+
+
+def run_slot(i: int):
+    setpoint, material = slot(i)
+    failed = []
+    for a in range(MAX_ATTEMPTS):
+        frames, row = run_episode(SEED_OFFSET + i + 1000 * a, material, setpoint)
+        row["slot"] = i
+        if row["success"]:
+            return i, frames, row, failed
+        failed.append(row)
+    raise RuntimeError(f"slot {i}: {MAX_ATTEMPTS} failed attempts {failed}")
 
 
 def main():
     ap = argparse.ArgumentParser()
     ap.add_argument("--root", type=Path, required=True)
-    ap.add_argument("--episodes", type=int, default=200)
-    ap.add_argument("--max-steps", type=int, default=600)
+    ap.add_argument("--episodes", type=int, default=100)
+    ap.add_argument("--workers", type=int, default=12)
     args = ap.parse_args()
+    if args.root.exists():
+        raise SystemExit(f"{args.root} exists; recording into it would append")
 
     from lerobot.datasets.lerobot_dataset import LeRobotDataset
 
-    ds = LeRobotDataset.create(repo_id=args.root.name, fps=10, features=FEATURES, root=args.root, use_videos=False,
-                               image_writer_threads=2)
-    env = WipeEnv(render=True)
-    seed, kept, meta = SEED_OFFSET, 0, []
-    while kept < args.episodes:
-        spec = sample_episode(seed, SPLITS["train"])
-        obs = env.reset(spec)
-        expert = WipeExpert(env, np.random.default_rng(seed))
-        frames, loads = [], []
-        for _ in range(args.max_steps):
-            clean, executed, done = expert.act()
-            sensor = np.array([env.load, FORCE_BAND[0] <= env.load <= FORCE_BAND[1], env.sink(), env.wiped_fraction()],
-                              np.float32)
-            frames.append({"observation.images.wrist_image": obs["image"], "observation.state": obs["state"],
-                           "action": clean, "instrumentation": sensor, "task": "wipe the marked area"})
-            obs = env.step(executed)
-            if expert.phase == "wipe":
-                loads.append(env.load)
-            if done or env.aborted:
-                break
-        seed += 1
-        row = {"seed": seed - 1, "material": MATERIALS[spec.material][0], "frames": len(frames),
-               "wiped": round(env.wiped_fraction(), 3), "peak_load": round(env.peak_load, 2),
-               "in_band": round(float(np.mean([FORCE_BAND[0] <= x <= FORCE_BAND[1] for x in loads])) if loads else 0.0, 3),
-               "force_target": round(expert.force_target, 2), "glitch": bool(env.glitch), "success": bool(env.success())}
-        if not row["success"]:
-            print(f"seed {seed - 1} ({row['material']}): expert failed (wiped {row['wiped']}, peak {row['peak_load']}, "
-                  f"glitch {row['glitch']}), skipped",
-                  flush=True)
-            meta.append(row)
-            continue
-        for f in frames:
-            ds.add_frame(f)
-        ds.save_episode()
-        meta.append(row)
-        kept += 1
-        if kept % 10 == 0:
-            ok = [m for m in meta if m["success"]]
-            print(f"{kept}/{args.episodes} episodes, median length {np.median([m['frames'] for m in ok]):.0f} steps, "
-                  f"{len(meta) - len(ok)} expert failures", flush=True)
-    ds.finalize()
-    env.close()
+    from robot_imitation_glue.lerobot_dataset.relative_action_stats import write_relative_action_stats
 
-    sys.path.insert(0, str(REPO))
-    from robot_imitation_glue.ur5station.bottle.prepare_datasets_bottle import write_relative_action_stats
-    write_relative_action_stats(args.root)
-    ok = [m for m in meta if m["success"]]
-    (args.root / "wipe_sim.json").write_text(json.dumps(
-        {"episodes": kept, "seeds": [SEED_OFFSET, seed - 1], "materials": [MATERIALS[k][0] for k in SPLITS["train"]],
-         "median_length": float(np.median([m["frames"] for m in ok])),
-         "p95_peak_load": float(np.percentile([m["peak_load"] for m in ok], 95)),
-         "expert_failures": len(meta) - len(ok), "per_episode": meta}, indent=2))
+    ds = LeRobotDataset.create(repo_id=args.root.name, fps=10, features=FEATURES, root=args.root, use_videos=True,
+                               image_writer_processes=0, image_writer_threads=8)
+    kept, dropped = [], []
+    with Pool(args.workers) as pool:
+        for i, frames, row, failed in pool.imap(run_slot, range(args.episodes)):
+            for f in frames:
+                ds.add_frame({**f, "task": "wipe the marked area"})
+            ds.save_episode()
+            kept.append(row)
+            dropped += failed
+            print(f"ep {i}: {row['material']} {row['setpoint']:g} N seed {row['seed']} {row['frames']} frames "
+                  f"err {row['tracking_error']:.3f} cov {row['coverage']:.3f}; dropped so far {len(dropped)}", flush=True)
+    ds.finalize()
+    write_relative_action_stats(args.root, HORIZON, N_OBS_STEPS, DROP_N_LAST, state_key=EEF_POSE_KEY, pose_layout="rot6d")
+    (args.root / "collect_log.json").write_text(json.dumps(
+        {"episodes": len(kept), "dropped": len(dropped), "dropped_glitch": sum(r["glitch"] for r in dropped),
+         "dropped_abort": sum(r["aborted"] for r in dropped),
+         "dropped_coverage": sum(r["coverage"] < 0.9 for r in dropped),
+         "dropped_not_done": sum(not r["done"] for r in dropped),
+         "seed_rule": f"slot i, attempt a: seed {SEED_OFFSET} + i + 1000 a",
+         "kept": kept, "dropped_rows": dropped}, indent=1))
+    print(f"{len(kept)} episodes kept, {len(dropped)} dropped")
 
 
 if __name__ == "__main__":

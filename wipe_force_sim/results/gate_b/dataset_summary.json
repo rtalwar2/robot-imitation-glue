@@ -1,0 +1,75 @@
+{
+ "dataset": "../datasets/wipe_force_sim/wipe_force_100",
+ "episodes": 100,
+ "frames": 27139,
+ "dropped": [
+  {
+   "seed": 20062,
+   "material": "foam",
+   "setpoint": 11.0,
+   "frames": 600,
+   "coverage": 0.0,
+   "peak_load": 0.0,
+   "aborted": false,
+   "glitch": true,
+   "done": false,
+   "success": false,
+   "contact_steps": 0,
+   "tracking_error": null,
+   "mean_load": null,
+   "liftoff_steps": 0,
+   "steady_sd": null,
+   "peak_ratio": 0.0,
+   "slot": 62
+  }
+ ],
+ "counts": {
+  "3": {
+   "foam": 9,
+   "rubber": 9,
+   "cork": 8,
+   "wood": 8
+  },
+  "7": {
+   "foam": 9,
+   "rubber": 8,
+   "cork": 8,
+   "wood": 8
+  },
+  "11": {
+   "foam": 9,
+   "rubber": 8,
+   "cork": 8,
+   "wood": 8
+  }
+ },
+ "per_setpoint": {
+  "3": {
+   "n": 34,
+   "frames_mean": 269.0,
+   "tracking_error_mean": 0.297,
+   "tracking_error_p90": 0.366,
+   "mean_load": 2.974,
+   "liftoff_episodes": 0,
+   "coverage_min": 1.0
+  },
+  "7": {
+   "n": 33,
+   "frames_mean": 273.8,
+   "tracking_error_mean": 0.464,
+   "tracking_error_p90": 0.532,
+   "mean_load": 6.878,
+   "liftoff_episodes": 0,
+   "coverage_min": 1.0
+  },
+  "11": {
+   "n": 33,
+   "frames_mean": 271.5,
+   "tracking_error_mean": 0.648,
+   "tracking_error_p90": 0.736,
+   "mean_load": 10.787,
+   "liftoff_episodes": 0,
+   "coverage_min": 1.0
+  }
+ }
+}
