@@ -10,9 +10,9 @@ RUN="$1"; HERE=$(cd "$(dirname "$0")" && pwd); REPO=$(dirname "$HERE"); G=$HERE/
 PG=/project_ghent/wipe_force_sim
 P="$HOME/Downloads/login_ilabt_imec_be_rtalwar@ugent.be.pem"; export GPULAB_CERT="$P"
 R() { ssh -o BatchMode=yes -o IdentitiesOnly=yes -o StrictHostKeyChecking=no -o UserKnownHostsFile=/dev/null -o LogLevel=ERROR -o ConnectTimeout=20 -i "$P" -p $GW_PORT -o ProxyCommand="ssh -o BatchMode=yes -o IdentitiesOnly=yes -i '$P' fffrtalwaru@bastion.ilabt.imec.be -W %h:%p" root@$GW_HOST "$@" 2>&1 | { grep -v -E 'ksshaskpass|QDBus' || true; }; }
-# 2026-11-17: everything but the 4090 node (cluster 5, CPU-starved) was booked; the small 320x180 images decode
-# cheaply, so 6 CPUs and the 4090 are accepted.
-GPU_MODELS=${GPU_MODELS:-'["H200 NVL", "5090", "PRO 6000", "A40", "5080", "PRO 4500", "4090"]'}
+# 2026-11-18: no 4090 (cluster 5 ran this config at ~1 step/s vs ~9 elsewhere: CPU-starved) and no PRO 4500
+# (node gpulab12A failed to pull the image twice).
+GPU_MODELS=${GPU_MODELS:-'["H200 NVL", "5090", "PRO 6000", "A40", "5080"]'}
 CPUS=${CPUS:-6}
 CFG=$HERE/configs/$RUN.json; [ -f "$CFG" ] || { echo "no config $CFG"; exit 1; }
 DS=$(python3 -c "import json,sys; print(json.load(open(sys.argv[1]))['dataset']['repo_id'])" "$CFG")
