@@ -4,7 +4,7 @@
 > Every number names its source file (`otter:path`) and the commit of `~/robot-imitation-glue-plugs`.
 > Plan: [[wipe-force-conditioning-pilot]]. List any deviation from the plan in §8.
 
-- **Date range:** 2026-11-17 – {{end}}
+- **Date range:** 2026-11-17 – 2026-11-18
 - **Code:** `otter:~/robot-imitation-glue-plugs/wipe_force_sim/` @ {{commit}} (Gate A: 90a175a)
 - **Answers in one line each:**
   - Q1 (follows the command?): **partly.** The order is right for all 4 models: Spearman ρ = 1.00 of mean load vs command over the 6 setpoints, slope 0.82 (control) and 0.93 (instrumented) with perfect F/T. But the size is not: the tracking error is 1.3–3.1 N against the expert's p90 of 0.39–1.02 N. With perfect F/T 23 and 29 of 240 rollouts succeed, and 0 with imperfect F/T, where the load also sits above a 3–5 N command (4.8–5.9 N) (`results/analysis/summary.json`).
@@ -167,11 +167,13 @@ With perfect F/T the means sit on the diagonal from 3 to 11 N (incl. the unseen 
 *Tracking error per setpoint and model (mean, 95% bootstrap CI, log scale) against the expert's p90 (black bars), the success reference.*
 
 **Key video (the one video in Atlas):** ![[rollouts_4models_3N.mp4]]
-*The same scene at 3 N, the hardest setpoint, 2 × 2 grid of the 4 models (control / instrumented × perfect / imperfect F/T), with each model's load trace and the setpoint line under its view. mp4, ≤ 5 MB.*
+*The same scene at 3 N, the hardest setpoint, 2 × 2 grid of the 4 models (control / instrumented × perfect / imperfect F/T), with each model's load trace and the setpoint line under its view. `otter:~/robot-imitation-glue-plugs/wipe_force_sim/videos/rollouts_4models_3N.mp4`, 0.6 MB, 55 s at 10 fps. Scene train #0 (foam). Tracking errors in this run: 3.74 / 2.39 / 7.43 / 4.01 N (control perfect / instrumented perfect / control imperfect / instrumented imperfect).*
 
-**Other rollout videos (on otter):** the same scene for all 4 models at 9 N (interpolation) and 16 N (extrapolation), plus the worst-tracking rollout per model: {{otter paths}}.
+**Other rollout videos (on otter):** the same scene for all 4 models at 9 N (interpolation) and 16 N (extrapolation): `otter:~/robot-imitation-glue-plugs/wipe_force_sim/videos/rollouts_4models_{9N,16N}.mp4`. The worst-tracking rollout per model: `videos/worst_{wf_100,wf_c_100,wf_imp_100,wf_imp_c_100}.mp4`. Demos for comparison: `videos/demos_same_scene.mp4`. All are made by `rollout_videos.py` with the eval seeds. They are re-runs, not bit-identical to the eval rows, because GPU inference is nondeterministic (§8). `wf_c_100`'s "worst" scene (train #10, 11 N) was a no-contact timeout in the eval but tracked well (0.74 N) in the re-run.
 ![[rollout_load_traces.png]]
-*Load over time for those rollouts: 4 models on the same scene, with the setpoint line.*
+*Load over time for those rollouts: 4 models on the same scene (train #0, foam), with the setpoint line; bottom: each model's worst rollout (`report_figures/scripts/rollout_traces_plot.py`, from `results/video_traces.json`).*
+
+The traces show where the tracking error comes from. Every model overshoots on first contact, by far more than the expert: at 3 N the load peaks at 7–21 N. The median peak / setpoint over the 3 N rollouts is 2.3 / 1.9 / 2.8 / 3.1 (control perfect, instrumented perfect, control imperfect, instrumented imperfect; `summary.json`, `peak_ratio_median`). After that the load oscillates between strokes and often lifts off: 9–26 of 40 rollouts per cell have lift-off steps. The steady part of a stroke is often close to the setpoint (e.g. 9 N, perfect F/T, after 35 s). The worst rollouts are force aborts (> 30 N) on train scene #19 (wood).
 
 **5d. Spread and arm difference (Q3, descriptive)**
 | Setpoint | F/T | sd of tracking error across rollouts, ctrl / instr (N) | Paired diff instr − ctrl, mean ± sd (N) | Effect size (mean / sd of diff) | Paired rollouts for 80% power (α = 0.05) |
@@ -220,7 +222,8 @@ The image dominates for every model (~100×), as in the fixed-band sim. With per
 
 ## 8. Deviations from the plan, problems, open questions
 - **Glitch rollouts left out of the force statistics** (decided after seeing the evaluation). Train scene #18 (wood, seed 100018) is physically unstable in MuJoCo for every model ("Nan, Inf or huge value in QACC"): it glitched at all 6 setpoints for all 4 models. The only other glitches are 3 (`wf_c_100`) and 2 (`wf_imp_c_100`) rollouts at 16 N, i.e. at high force for the instrumented arm. In `wf_c_100` this scene gave one-step loads of 15,636 N (3 N) and 788 N (5 N), which made that model's mean load at 3 N 425 N and its paired difference +391 N. Glitched rollouts still count as failures for success. Their tracking error and load are not used (`analyze.py`; a pair is dropped if either side glitched). The numbers with them are in `results/analysis_with_glitches/summary.json`; they differ materially only for `wf_c_100` at 3 and 5 N. Glitches per model: 6 / 9 / 6 / 8 (`summary.json`, `glitches`).
-- **`wf_c_100` evaluated in 2 parallel processes** (train and test split into separate files, concatenated into `results/eval/wf_c_100.jsonl`). Same seeds; the rollouts are independent, so the result is identical to one process.
+- **Evaluation is not bit-reproducible.** Re-running a rollout with the same scene, F/T-error and policy-noise seeds gives a trajectory that starts the same but diverges (same-scene tracking errors differ by 0.0–4.6 N from the eval rows; `results/video_traces.json` vs `results/eval/`). The cause is nondeterministic GPU inference amplified by the closed loop. Each eval rollout is still a valid sample, and the statistics are over 40 scenes. Arm comparisons are paired by scene, not by identical noise.
+- **`wf_c_100` evaluated in 2 parallel processes** (train and test split into separate files, concatenated into `results/eval/wf_c_100.jsonl`). Same seeds; the rollouts are independent of each other, so this changes nothing beyond the nondeterminism above.
 - **The success rule has almost no resolution here** (decided at Gate A to stay strict). The expert's p90 is 0.39–1.02 N and the policies' errors are 1.3–6 N, so success is 0–29 / 240. The tracking error and its CIs (§5a) carry the comparison.
 - **Training loss** is logged to 3 decimals, so the final losses read 0.000 / 0.001; the log lines are kept in `results/training/<run>_log.txt`.
 - **`wf_c_100` retrained from scratch.** Its first run (1c81acc4) died at step ~105K when node gpulab13A lost its GPU (CUDA unspecified launch failure). Resuming from the 100K checkpoint (486b42cb) failed: on resume, `lerobot_train.py` (plugs fork) overrides a processor step named `relative_actions_processor`, but a checkpoint with SE3 (rot6d) relative actions saves `se3_relative_actions_processor`, so `--resume=true` is broken for these configs. The submodule was not patched; the run was restarted (bc2c0413), same config and seed, on 5090 / H200 / PRO 6000 only. The faulted run is kept at `/project_ghent/wipe_force_sim/outputs/wf_c_100_gpufault_105k`.

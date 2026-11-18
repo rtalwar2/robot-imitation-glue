@@ -2,7 +2,10 @@
 
     python rollout_videos.py --ckpt-dir ../outputs/train/wipe_force_sim [--split train --rollout 0]
 
-Same seeds and policy noise as eval.py (rollout() is reused), so each video is that eval rollout re-rendered.
+Same scene, F/T-error and policy-noise seeds as eval.py (rollout() is reused), but NOT bit-identical to the eval rollout:
+GPU inference is not deterministic, and the closed loop amplifies the tiny differences (checked 2026-11-18: same-scene
+tracking errors differ by 0.0-4.6 N from the eval rows). Each video is another sample of the policy on that scene;
+results/video_traces.json keeps the traces of the rendered runs, next to the eval row's error.
   videos/rollouts_4models_<sp>N.mp4   2 x 2 grid (control / instrumented x perfect / imperfect F/T), load traces
   videos/worst_<run>.mp4              the model's highest-tracking-error rollout in results/eval/<run>.jsonl (no glitch)
   results/video_traces.json           the load traces of the same-scene runs (for report_figures/scripts)
