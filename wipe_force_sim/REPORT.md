@@ -293,3 +293,116 @@ Scenes left out (`dropped`): 3–6 per model × direction, all for "no window" (
 - The background wait for this batch hung (its `pgrep -f` pattern matched itself). That had no effect on the rollouts.
 
 Files: `switch_eval.py`, `switch_analyze.py`, `results/switch/`, `logs/switch_<run>.log`, `report_figures/command_switch.png`, `report_figures/scripts/command_switch_plot.py`.
+
+## 11. Test A: F/T offset dose-response (closed loop)
+Follow-up (Raman's go, 2026-11-18; brief `~/atlas_scratch/wipe_force_AB_brief.md`, design advised by a second-opinion review). The swap test (§6) shows that the instrumented models are more sensitive to every state input, but it is open loop, unsigned and swaps in inconsistent frames. Tests A and B ask whether this has a practical effect in closed loop. Both use only the perfect-F/T pair, `wf_100` vs `wf_c_100`, because the imperfect pair is at the floor and barely uses F/T.
+
+### 11a. Design (fixed before any A rollout ran)
+- **Manipulation:** a constant offset added to the wrist fz in the policy observation only (`ft_offset_eval.OffsetObservation`, `observation.state` index 11), on every control step of the episode, so in both of the policy's observation steps. Offsets: −2, −1, 0, +1, +2 N. In contact fz ≈ +load (the plate pushes the cloth up the tool axis), so +1 N means the sensor reads 1 N *more* press than there is. Unchanged: the physics, the load cell, the 30 N abort (on the true load) and the metrics.
+- **Scenes and seeds:** setpoints 3 / 7 / 11 N, on the same 40 eval scenes with `eval.py`'s seeds (scene, F/T error, policy noise = seed·100 + setpoint), paired by scene. The 0 N offset is the control and runs in the same batch; it is also test B's no-step reference.
+- **Primary metric:** signed bias = mean load over the contact span (`metrics.mean_load`) − setpoint, per rollout. Per model × setpoint: the least-squares slope of bias vs offset over the 5 offsets, per scene, then the mean and 95% bootstrap CI over scenes (10,000 resamples, seed 0). The arm difference in slope (instr − ctrl) is paired by scene, with CI. Also reported: the same pooled over the 3 setpoints (per-scene mean slope).
+- **Scene exclusion:** a scene is out of a model × setpoint if any of its 5 rollouts has no contact. Glitch rule as in §8: also out if any of its 5 rollouts glitched (primary). Results with glitched rollouts included are also reported, with counts.
+- **Secondary, per offset:** tracking error, coverage, aborts and lift-off steps.
+- **Pre-registered reading:**
+  - Slope 0: F/T is ignored in closed loop.
+  - Slope −1: the policy fully regulates the *measured* force (a reading 1 N too high makes it press 1 N less).
+  - If the higher reliance matters, the instrumented slope is clearly more negative (instr − ctrl CI below 0). If it does not, the slopes are equal.
+  - Either way, slope × offset is the load bias to expect from a real sensor offset.
+
+### 11b. Results
+Source: `results/ft_offset/summary.json` (`ab_analyze.py`; `primary` = glitch scenes out, `with_glitches`) from `results/ft_offset/<run>_<sp>N.jsonl` (`ft_offset_eval.py`, 200 rollouts per model × setpoint: 40 scenes × 5 offsets). Figure: `report_figures/ft_offset_dose_response.png` (`report_figures/scripts/ft_offset_plot.py`).
+
+**Slope of the signed bias (mean load − setpoint) vs the fz offset** (per scene, then mean [95% CI] over scenes; `per_model.<run>.<sp>N.slope`, `arm_difference.<sp>.instr_minus_ctrl_slope`):
+
+| Setpoint | ctrl `wf_100` (n) | instr `wf_c_100` (n) | instr − ctrl, paired (n) |
+|---|---|---|---|
+| 3 N | −0.64 [−0.69, −0.59] (37) | −0.78 [−0.84, −0.73] (35) | **−0.15 [−0.21, −0.08]** (34) |
+| 7 N | −0.87 [−0.94, −0.78] (32) | −0.89 [−0.94, −0.85] (36) | −0.03 [−0.11, +0.05] (31) |
+| 11 N | −0.83 [−0.91, −0.73] (37) | −0.83 [−0.91, −0.75] (35) | −0.01 [−0.15, +0.13] (34) |
+| pooled (per-scene mean slope) | | | −0.05 [−0.10, +0.01] (31) |
+
+**Per offset** (−2 / −1 / 0 / +1 / +2 N; `per_offset`): signed bias, mean over the scenes used.
+- ctrl: 3 N +1.14 / +0.60 / +0.00 / −0.76 / −1.38; 7 N +1.15 / +0.16 / −0.60 / −1.58 / −2.30; 11 N +0.72 / +0.21 / −0.70 / −1.55 / −2.53 N.
+- instr: 3 N +1.38 / +0.66 / −0.28 / −1.05 / −1.69; 7 N +1.11 / +0.19 / −0.62 / −1.61 / −2.45; 11 N +0.46 / −0.09 / −0.82 / −1.89 / −2.78 N.
+- The tracking error is lowest at offset 0 in every cell: ctrl 1.47 / 1.50 / 1.50 N and instr 1.15 / 1.26 / 1.58 N at 3 / 7 / 11 N, rising to 2.0–3.0 N at ±2 N.
+- Coverage stays at 0.95–1.00, except at 3 N with +2 N (ctrl 0.87, instr 0.90). There the policy presses ~1.4–1.7 N less, so it nears lift-off. Lift-off steps per rollout at 3 N go from 55 / 64 (offset 0) to 105 / 108 (+2 N), ctrl / instr.
+- Force aborts: 0–1 of 40 per cell (1 in total for ctrl, 7 for instr), with no trend in the offset.
+
+**Scenes and glitches.** Out per model × setpoint: 3–8 scenes, for an incomplete span or no contact in at least one of the 5 rollouts (`dropped`). Glitched rollouts: 15 of 600 per model (`n_glitch_rollouts`). All 15 are train #18, the §8 scene, which glitches in every rollout of both models and is already out as incomplete. So the glitch rule removes no further scene, and `with_glitches` is identical to `primary`.
+
+**Interpretation (rule of 11a).**
+- **Both perfect-F/T policies regulate the *measured* force in closed loop.** The slopes are −0.64 to −0.89, much closer to −1 than to 0. A reading 1 N too high makes the policy press 0.6–0.9 N less. A real sensor offset b therefore biases the load by about −0.8·b for either arm.
+- **The arms are about equally sensitive.** The instrumented slope is clearly more negative only at 3 N (−0.15 [−0.21, −0.08]). At 7 and 11 N, and pooled, the difference is 0 within ±0.15. So the much larger open-loop F/T swap sensitivity of the instrumented model (14.0× vs 7.4×, §6) becomes at most a ~20% larger closed-loop response to a sensor offset, and only at the lowest setpoint.
+- The 0-offset bias is −0.6 to −0.8 N at 7 and 11 N for both arms. This is the systematic under-pressing behind part of §5's tracking error. Shifting the fz reading by about −0.7 N would cancel it.
+
+**Deviations from 11a:** none in the design or analysis. Notes:
+- The first launch of the batch oversubscribed the CPU (85 threads per process, load 65 on 30 cores). The batch was stopped and resumed with the thread count capped at 2 (`OMP/MKL/OPENBLAS_NUM_THREADS=2`). Completed rows were kept and only the missing ones re-run (the same seeds; per-row determinism is as in §8).
+- The dotted line in the figure is the 0-offset bias level (slope 0), not the setpoint.
+
+## 12. Test B: mid-wipe plate-height step
+### 12a. Design (fixed before any B rollout ran)
+- **Manipulation:** at the §10 moment (first contact + 100 control steps = 10 s), the plate spring's reference position (`model.qpos_spring` of the plate's slide joint, i.e. the spring's anchor) moves by +1.5 mm (towards the tool, more press) or −1.5 mm along the plate normal, and stays there for the rest of the episode (`height_step_eval.py`).
+  - The plate is not teleported: it moves under its own spring and damper.
+  - The goal corners (the localisation of the plate at its original rest pose), the bumps and everything else stay as they were. The anchor is reset to 0 before every episode.
+  - The policy's pose input is relative motion and carries no absolute height, so only F/T (and weakly the image) can signal the step.
+  - Expected load jump with the tool held still: 1.5 mm × the series stiffness of the plate spring and the pad, i.e. ~1.5 N (foam) to ~4 N (glass).
+- **Expert check (recoverability):** the scripted expert gets the same step on the same 40 scenes at 3 / 7 / 11 N, with its own no-step reference run in the same batch. The expert is deterministic: CPU only, DART noise seeded by the scene seed.
+  - Smoke test (train #0 foam, test #0 glass, 7 N): an initial jump of +1.4 / +2.9 N, back to the reference level within ~0.3 s.
+- **Policies:** `wf_100` and `wf_c_100`, at setpoints 3 / 7 / 11 N, ±1.5 mm, on the same 40 scenes and seeds as A. The no-step reference is A's 0 N-offset rollout of the same scene and setpoint, aligned at its own first contact + 100 steps.
+- **Metrics per scene:** d(t) = load(step rollout) − load(reference), aligned at the step (`ab_analyze.py`).
+  - err3: the mean of d over the 3 s after the step (signed).
+  - Recovery time: from the initial jump (the extreme of the 3-step trailing mean of d in the step's direction within 1 s) until the smoothed d is back to ≤ 50% of it. Censored at the contact end; only counted when the jump is in the step's direction.
+  - Residual: the mean load from step + 3 s to the contact end, minus the same window of the reference.
+  - Pre: the mean of d over the 3 s *before* the step. This is the divergence of the pair without any step, i.e. the noise floor, since eval is not bit-reproducible.
+  - Each metric is reported as mean and 95% bootstrap CI over scenes. The arm difference (instr − ctrl) is paired by scene.
+- **Scene exclusion:** a scene is out if either rollout lacks the step moment or 3 s after it within contact. Glitch rule as in §8 (primary), plus the numbers with glitches included and the counts.
+- **Pre-registered reading:**
+  - If F/T reliance helps, the instrumented model recovers faster or more: smaller |err3|, smaller |residual| and a shorter recovery time (instr − ctrl CIs on the favourable side). This would be the mirror of A: more F/T feedback means better disturbance rejection *and* more sensitivity to sensor bias.
+  - If the arms do not differ, the extra sensitivity seen in §6 has no practical effect on disturbance rejection.
+  - A residual near the full jump means the policy does not compensate at all; near 0 means it compensates fully.
+
+### 12b. Results
+Source: `results/height_step/summary.json` (`ab_analyze.py`; `primary` = glitch scenes out, `with_glitches`), from `results/height_step/{wf_100,wf_c_100,expert_train,expert_test}.jsonl` (`height_step_eval.py`: 240 rollouts per policy, i.e. 40 scenes × 3 setpoints × ±1.5 mm, plus the expert's 360 including its no-step reference). The policy references are the 0 N-offset rows of `results/ft_offset/`. Figure: `report_figures/height_step.png` (`report_figures/scripts/height_step_plot.py`). Recovery is the median over scenes (`recovery_s_median`), with 0 censored scenes in every cell. Δ is the paired instr − ctrl difference, mean [95% CI] over scenes (`arm_difference`).
+
+| Setpoint, step | Expert: jump / err3 / recovery / residual | ctrl: jump / err3 [CI] / recovery / residual [CI] (n) | instr: jump / err3 [CI] / recovery / residual [CI] (n) | Δ err3 | Δ recovery (s) | Δ residual |
+|---|---|---|---|---|---|---|
+| 3 N, +1.5 mm | +1.16 / +0.12 / 0.2 s / +0.00 | +1.86 / +0.96 [0.81, 1.11] / 1.0 s / +0.04 [−0.14, 0.19] (37) | +1.77 / +0.58 [0.49, 0.69] / 0.5 s / +0.10 [−0.08, 0.34] (36) | **−0.37 [−0.56, −0.17]** | **−0.71 [−0.94, −0.51]** | +0.07 [−0.18, 0.37] |
+| 3 N, −1.5 mm | −1.15 / −0.13 / 0.2 s / +0.00 | −1.62 / −1.09 [−1.24, −0.95] / 1.4 s / −0.27 [−0.46, −0.08] (36) | −1.66 / −0.63 [−0.81, −0.48] / 0.6 s / +0.03 [−0.10, 0.20] (36) | **+0.42 [0.26, 0.56]** | **−0.72 [−1.10, −0.29]** | **+0.32 [0.04, 0.67]** |
+| 7 N, +1.5 mm | +1.19 / +0.13 / 0.2 s / −0.00 | +2.11 / +0.64 [0.54, 0.75] / 0.6 s / +0.08 [−0.07, 0.25] (35) | +1.98 / +0.37 [0.26, 0.47] / 0.4 s / +0.02 [−0.13, 0.19] (37) | **−0.25 [−0.38, −0.12]** | **−0.32 [−0.61, −0.13]** | −0.10 [−0.34, 0.14] |
+| 7 N, −1.5 mm | −1.22 / −0.13 / 0.2 s / −0.00 | −1.92 / −0.70 [−0.81, −0.58] / 0.9 s / +0.08 [−0.10, 0.31] (37) | −2.23 / −0.53 [−0.68, −0.40] / 0.5 s / −0.15 [−0.36, 0.06] (37) | +0.17 [−0.02, 0.35] | **−0.32 [−0.51, −0.13]** | −0.24 [−0.55, 0.04] |
+| 11 N, +1.5 mm | +1.26 / +0.13 / 0.2 s / −0.00 | +1.89 / +0.38 [0.25, 0.49] / 0.5 s / −0.09 [−0.50, 0.29] (39) | +1.75 / +0.37 [0.28, 0.46] / 0.4 s / −0.01 [−0.35, 0.35] (37) | −0.02 [−0.15, 0.15] | **−0.17 [−0.32, −0.05]** | +0.04 [−0.47, 0.57] |
+| 11 N, −1.5 mm | −1.24 / −0.13 / 0.2 s / −0.00 | −2.13 / −0.58 [−0.73, −0.47] / 0.5 s / +0.03 [−0.25, 0.31] (39) | −2.30 / −0.43 [−0.59, −0.28] / 0.5 s / −0.25 [−0.72, 0.20] (37) | +0.15 [−0.01, 0.32] | +0.01 [−0.09, 0.11] | −0.28 [−0.86, 0.30] |
+
+Sign: for a +1.5 mm step a negative Δ err3 favours instr; for −1.5 mm a positive one does. Bold = CI excludes 0 (uncorrected). The n of the paired differences is 34–37.
+
+- **Noise floor.** The mean of d over the 3 s before the step (`pre`) is −0.01 to +0.05 N for the policies and exactly 0 for the expert, which is deterministic. That is negligible next to the jumps of 1.6–2.3 N.
+- **Jump.** Measured as the extreme of the 3-step mean within 1 s, it is 1.2 N for the expert, which is already pushing back within a step, and 1.6–2.3 N for the policies. All in-direction jumps count (`n_jump_in_direction` = n in every cell but one; instr, 11 N, +1.5 mm: 36 of 37).
+- **Scenes and glitches.** Out: 1 scene for the expert and 1–5 per policy cell, for too short a contact after the step (`dropped.too_short`). Glitched rollouts: 6 of 240 per policy, and 9 of 360 for the expert including its reference rows (`n_glitch_rollouts` counts step rows only: 6). All are train #18, which is already out as too short, so `with_glitches` is identical to `primary`.
+
+**Interpretation (rule of 12a).**
+- **The step is recoverable, and both policies recover.** The expert is back within 0.2 s (err3 ±0.13 N, residual 0). Both policies also compensate fully: the residual from +3 s is 0 within its CI in 11 of 12 policy cells. The exception is ctrl at 3 N −1.5 mm, which is still −0.27 N low. But the policies are 2–7× slower than the expert: the median recovery is 0.4–1.4 s, against 0.2 s. That is of the order of the 0.8 s of queued actions per chunk (n_action_steps = 8, see §13).
+- **The instrumented model rejects the disturbance faster.** Recovery is shorter in 5 of 6 cells (−0.17 to −0.72 s; the sixth, 11 N −1.5 mm, is +0.01 [−0.09, 0.11]). err3 is smaller at 3 N (both directions) and at 7 N +1.5 mm, with the other three cells' CIs including 0 on the favourable side. The advantage is largest at 3 N, where ctrl takes 1.0–1.4 s and instr 0.5–0.6 s, and it shrinks with the setpoint.
+- **Together with test A:** the instrumented model's extra F/T reliance has a practical effect in closed loop. It rejects a real disturbance faster, at the cost of a ~20% stronger response to a sensor offset, and that cost appears only at 3 N (§11b). Only the perfect-F/T pair was tested, with 1 seed per arm, so whether this holds with a real sensor is open: the imperfect pair barely uses F/T (§6, §10).
+
+**Deviations from 12a:** none. As in A, the batch was stopped once and resumed with the thread cap, keeping the completed rows. The expert's reference rows are its own no-step rollouts (deterministic, hence `pre` = 0); the policy references are A's 0-offset rows, as designed.
+
+## 13. Re-planning every step (n_action_steps = 1)
+Follow-up (Raman's go, 2026-11-18; brief `~/atlas_scratch/wipe_force_nas1_brief.md`). The policies track 3–9× worse than the expert's p90. The expert corrects its press every control step (0.1 s). The policies execute 8 of their 16 predicted actions open loop (`n_action_steps` 8), so they can react to force only every 0.8 s. Two questions: does re-planning every step reduce the tracking error, and does it change the instrumented vs control comparison? A more F/T-reliant policy may gain more from reading F/T 8× as often. With imperfect F/T it may instead pass more sensor noise into its actions.
+
+### 13a. Design (fixed before any nas1 rollout ran)
+- **Models:** the same 4 checkpoints (200K) as §5, with no retraining. The only change is `n_action_steps` = 1 at inference (`eval.py --n-action-steps 1` → `PolicyRunner(n_action_steps=1)`, which sets `config.n_action_steps`; the action queue and the chunk slice both read it). Horizon 16, `n_obs_steps` 2 and 10 inference steps are unchanged. The default stays 8, so `eval.py` without the flag behaves as before; rows now also record `n_action_steps`. With relative actions, the chunk's reference pose is now the current pose at every step.
+- **Protocol:** identical to §5: 6 setpoints × 40 scenes, the same scene / F/T-error / policy-noise seeds, `--imperfect-ft` for the imp models, the same success rule and the same glitch handling (§8). Run names `wf_100_nas1` etc. → `results/eval/<run>_nas1.jsonl`. `analyze.py --suffix _nas1 --out results/analysis_nas1` → `results/analysis_nas1/summary.json`, the same format as `results/analysis/summary.json` (base run names as keys).
+- **Comparisons:**
+  1. Per model, nas1 − nas8 tracking error paired by scene, per setpoint and pooled, with mean and 95% bootstrap CI (`nas1_compare.py` → `results/analysis_nas1/nas1_vs_nas8.json`).
+  2. The instr − ctrl paired difference at nas1, perfect and imperfect, as in §5a/§5d (`summary.json`, `pairs`).
+  3. Success counts, with McNemar for nas1 vs nas8 per model and for instr vs ctrl at nas1.
+  4. Lift-offs, first-contact peak ratio, aborts and glitches, because a diffusion policy that re-plans every step can switch modes between chunks (jitter).
+- **Reading:**
+  - A large drop in error means open-loop chunking explains much of the gap to the expert.
+  - Little change means the gap comes from what the policy cannot know (the hidden bump feed-forward, the expert's integral term).
+  - nas1 vs nas8 differences include the run-to-run noise (§8), so everything is paired by scene.
+- **Figures:**
+  - `report_figures/tracking_error_per_setpoint_nas1.png`: the same as `tracking_error_per_setpoint.png`, on the same y range (widened only if nas1 needs it).
+  - `tracking_error_per_setpoint_vs_base_nas1.png`: nas8 faded with nas1 overlaid.
+  - `paired_diff_imperfect_nas1.png` and `paired_diff_perfect_nas1.png`, made with `report_figures/scripts/paired_diff_imperfect.py` (copied from `~/atlas_scratch/`, plus an optional `perfect` argument).
+- **Runtime:** measured first. One nas1 rollout (7 N, full 55 s timeout) took ~80 s while A/B were running, ~3× a nas8 rollout. A/B already used 68% of the GPU, so nas1 runs after A/B, not alongside them.
