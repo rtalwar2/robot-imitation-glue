@@ -116,7 +116,7 @@ Source: `otter:~/robot-imitation-glue-plugs/datasets/wipe_force_sim/wipe_force_1
 | Run | Arm                         | Demos | Seed | Steps | GPULab job | Final loss | Checkpoint path |
 | --- | --------------------------- | ----- | ---- | ----- | ---------- | ---------- | --------------- |
 | `wf_100` | control, perfect F/T | 100 | 2025 | 200K | `467c2e3c` | {{loss}} | `/project_ghent/wipe_force_sim/outputs/wf_100/checkpoints/200000/pretrained_model` |
-| `wf_c_100` | instrumented, perfect F/T | 100 | 2025 | 200K | `1c81acc4` (fc46f1a8 cancelled after ~20 min: on the CPU-starved 4090 node at ~1 step/s, ~37 h projected) | {{loss}} | `/project_ghent/wipe_force_sim/outputs/wf_c_100/checkpoints/200000/pretrained_model` |
+| `wf_c_100` | instrumented, perfect F/T | 100 | 2025 | 200K | `1c81acc4` → resumed as `486b42cb` from the 100K checkpoint (1c81acc4's node gpulab13A lost its GPU at step ~105K: CUDA unspecified launch failure; fc46f1a8 before it cancelled after ~20 min: on the CPU-starved 4090 node at ~1 step/s, ~37 h projected) | {{loss}} | `/project_ghent/wipe_force_sim/outputs/wf_c_100/checkpoints/200000/pretrained_model` |
 | `wf_imp_100` | control, imperfect F/T | 100 | 2025 | 200K | `b8d8230e` | {{loss}} | `/project_ghent/wipe_force_sim/outputs/wf_imp_100/checkpoints/200000/pretrained_model` |
 | `wf_imp_c_100` | instrumented, imperfect F/T | 100 | 2025 | 200K | `4378cb41` (9cc1995d and 47504a84 failed: image pull error on node gpulab12A, PRO 4500) | {{loss}} | `/project_ghent/wipe_force_sim/outputs/wf_imp_c_100/checkpoints/200000/pretrained_model` |
 
