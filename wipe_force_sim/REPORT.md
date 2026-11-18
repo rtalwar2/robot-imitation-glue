@@ -5,7 +5,7 @@
 > Plan: [[wipe-force-conditioning-pilot]]. List any deviation from the plan in §8.
 
 - **Date range:** 2026-11-17 – 2026-11-18
-- **Code:** `otter:~/robot-imitation-glue-plugs/wipe_force_sim/` @ {{commit}} (Gate A: 90a175a)
+- **Code:** `otter:~/robot-imitation-glue-plugs/wipe_force_sim/` @ df60475 (Gate A: 90a175a)
 - **Answers in one line each:**
   - Q1 (follows the command?): **partly.** The order is right for all 4 models: Spearman ρ = 1.00 of mean load vs command over the 6 setpoints, slope 0.82 (control) and 0.93 (instrumented) with perfect F/T. But the size is not: the tracking error is 1.3–3.1 N against the expert's p90 of 0.39–1.02 N. With perfect F/T 23 and 29 of 240 rollouts succeed, and 0 with imperfect F/T, where the load also sits above a 3–5 N command (4.8–5.9 N) (`results/analysis/summary.json`).
   - Q2 (instrumented better or more F/T-driven?): **more F/T-driven with perfect F/T, not clearly better.** F/T swap 14.0× vs 7.4× the run-to-run spread, command swap 20.4× vs 11.1×, force reflex +0.57 vs +0.33 mm/N. Success 29 vs 23 / 240 (discordant 19 vs 13, McNemar p = 0.38). The tracking error is lower only at 3 N (−0.21 N [−0.40, −0.03]); the other setpoints' CIs include 0. With imperfect F/T both arms barely use F/T (2.5× / 1.2×). There the instrumented arm is worse at 9 N (+0.91 N [+0.29, +1.53]) and 16 N (+1.68 N [+0.62, +2.77]), and its load prediction reads 1.1–2.4 N low at 3–11 N (`results/analysis/summary.json`, `results/swap/*.json`).
