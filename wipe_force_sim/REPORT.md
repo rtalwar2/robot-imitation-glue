@@ -7,9 +7,9 @@
 - **Date range:** 2026-11-17 – {{end}}
 - **Code:** `otter:~/robot-imitation-glue-plugs/wipe_force_sim/` @ {{commit}} (Gate A: 90a175a)
 - **Answers in one line each:**
-  - Q1 (follows the command?): {{yes / partly / no + key number}}
-  - Q2 (instrumented better or more F/T-driven?): {{…}}
-  - Q3 (descriptive: per-rollout spread and paired arm difference): {{…}}
+  - Q1 (follows the command?): **partly.** The order is right for all 4 models: Spearman ρ = 1.00 of mean load vs command over the 6 setpoints, slope 0.82 (control) and 0.93 (instrumented) with perfect F/T. But the size is not: the tracking error is 1.3–3.1 N against the expert's p90 of 0.39–1.02 N. With perfect F/T 23 and 29 of 240 rollouts succeed, and 0 with imperfect F/T, where the load also sits above a 3–5 N command (4.8–5.9 N) (`results/analysis/summary.json`).
+  - Q2 (instrumented better or more F/T-driven?): **more F/T-driven with perfect F/T, not clearly better.** F/T swap 14.0× vs 7.4× the run-to-run spread, command swap 20.4× vs 11.1×, force reflex +0.57 vs +0.33 mm/N. Success 29 vs 23 / 240 (discordant 19 vs 13, McNemar p = 0.38). The tracking error is lower only at 3 N (−0.21 N [−0.40, −0.03]); the other setpoints' CIs include 0. With imperfect F/T both arms barely use F/T (2.5× / 1.2×). There the instrumented arm is worse at 9 N (+0.91 N [+0.29, +1.53]) and 16 N (+1.68 N [+0.62, +2.77]), and its load prediction reads 1.1–2.4 N low at 3–11 N (`results/analysis/summary.json`, `results/swap/*.json`).
+  - Q3 (descriptive: per-rollout spread and paired arm difference): the per-rollout sd of the tracking error, 0.5–2.3 N (perfect F/T) and 1.5–2.8 N (imperfect), is larger than the paired arm differences (|mean| ≤ 0.62 N perfect, ≤ 1.68 N imperfect). With perfect F/T, |d| ≤ 0.35, so ≥ 66 paired rollouts per setpoint would be needed for 80% power. 1 seed, indicative only (§5d).
   - Gate A (expert holds all setpoints?): **yes**, after retuning the PI gains: at 3 N the tracking error is 0.30 ± 0.06 N (p90 0.39 N), there is 1 lift-off step in 18 runs, coverage is 100% and there are no aborts. With the old gains, 3 N lifted off in 8 of 18 runs (`results/gate_a/summary.json`, `results/gate_a_old_gains/summary.json`).
 
 ## 1. Changes from the fixed-band sim
@@ -116,33 +116,55 @@ Source: `otter:~/robot-imitation-glue-plugs/datasets/wipe_force_sim/wipe_force_1
 | Run | Arm                         | Demos | Seed | Steps | GPULab job | Final loss | Checkpoint path |
 | --- | --------------------------- | ----- | ---- | ----- | ---------- | ---------- | --------------- |
 | `wf_100` | control, perfect F/T | 100 | 2025 | 200K | `467c2e3c` | 0.000 (log rounds to 3 decimals; 0.025 at 1K; `results/training/wf_100_log.txt`) | `/project_ghent/wipe_force_sim/outputs/wf_100/checkpoints/200000/pretrained_model` |
-| `wf_c_100` | instrumented, perfect F/T | 100 | 2025 | 200K | `bc2c0413` (retrained from scratch: 1c81acc4's node gpulab13A lost its GPU at step ~105K, CUDA unspecified launch failure; resuming from 100K (486b42cb) failed on a fork bug, see §8; fc46f1a8 before it cancelled after ~20 min: on the CPU-starved 4090 node at ~1 step/s, ~37 h projected) | {{loss}} | `/project_ghent/wipe_force_sim/outputs/wf_c_100/checkpoints/200000/pretrained_model` |
+| `wf_c_100` | instrumented, perfect F/T | 100 | 2025 | 200K | `bc2c0413` (retrained from scratch: 1c81acc4's node gpulab13A lost its GPU at step ~105K, CUDA unspecified launch failure; resuming from 100K (486b42cb) failed on a fork bug, see §8; fc46f1a8 before it cancelled after ~20 min: on the CPU-starved 4090 node at ~1 step/s, ~37 h projected) | 0.001 (incl. the load dim; 0.033 at 1K; `results/training/wf_c_100_log.txt`) | `/project_ghent/wipe_force_sim/outputs/wf_c_100/checkpoints/200000/pretrained_model` |
 | `wf_imp_100` | control, imperfect F/T | 100 | 2025 | 200K | `b8d8230e` | 0.000 (0.025 at 1K; `results/training/wf_imp_100_log.txt`) | `/project_ghent/wipe_force_sim/outputs/wf_imp_100/checkpoints/200000/pretrained_model` |
 | `wf_imp_c_100` | instrumented, imperfect F/T | 100 | 2025 | 200K | `4378cb41` (9cc1995d and 47504a84 failed: image pull error on node gpulab12A, PRO 4500) | 0.001 (incl. the load dim; `results/training/wf_imp_c_100_log.txt`) | `/project_ghent/wipe_force_sim/outputs/wf_imp_c_100/checkpoints/200000/pretrained_model` |
 
 Configs: `configs/<run>.json` (`make_configs.py`), from `bottle_generic_100.json`: policy `diffusion` (upstream v0.6.1 of the plugs fork; the audio fields dropped), ResNet-18, AdamW lr 1e-4, batch 32, horizon 16 / 2 obs steps / 8 executed, crop 162 × 288 of 180 × 320, MIN_MAX state and action, UMI relative actions with `relative_actions_reference_key = observation.eef_pose` (rot6d). The 4 configs differ only in the dataset and the action width (asserted in `make_configs.py`). Submitted with `submit_gpulab.sh` (image `mt-lerobot:py312-cu128`, entry point `/project_ghent/plugs/start_plugs_training.sh`, fork copy checked identical to the local `lerobot/` by md5 of the diffusion, relative-action, dataset and train files). A local 30-step smoke run and a 1-rollout eval / swap test with it ran without errors.
 
 ## 5. Results: force tracking
-Source: {{eval jsonl paths}}. 20 rollouts per setpoint and split; scenes paired across arms.
+Source: `results/eval/{wf_100,wf_c_100,wf_imp_100,wf_imp_c_100}.jsonl` (`eval.py`), aggregated by `analyze.py` into `results/analysis/summary.json` (all numbers below) and `per_split.json`. 20 rollouts per setpoint and split (train materials foam / rubber / cork / wood, test felt / glass); scenes paired across arms and setpoints. Timeout 55 s. Rollouts flagged as physics glitches are failures but are left out of the force statistics (§8); train scene #18 (wood) glitched for every model at every setpoint, so most cells have n = 39.
 
-**5a. Tracking error per setpoint (mean |load − setpoint| over contact steps, N, [95% bootstrap CI over scenes]), both material splits pooled; per split in {{appendix file}}**
+**5a. Tracking error per setpoint (mean |load − setpoint| over contact steps, N, [95% bootstrap CI over scenes]), both material splits pooled; per split and per material in `results/analysis/per_split.json`**
 | Setpoint | Role | Ctrl, perfect | Instr, perfect | Instr − ctrl, perfect [CI] | Ctrl, imperfect | Instr, imperfect | Instr − ctrl, imperfect [CI] |
 |---|---|---|---|---|---|---|---|
-| 3 | train | | | | | | |
-| 5 | interp. | | | | | | |
-| 7 | train | | | | | | |
-| 9 | interp. | | | | | | |
-| 11 | train | | | | | | |
-| 16 | extrap. | | | | | | |
+| 3 | train | 1.50 [1.23, 1.78] | 1.28 [1.04, 1.56] | −0.21 [−0.40, −0.03] | 3.48 [2.82, 4.24] | 3.17 [2.70, 3.69] | −0.31 [−0.83, +0.19] |
+| 5 | interp. | 1.71 [1.40, 2.04] | 1.75 [1.60, 1.92] | +0.04 [−0.30, +0.35] | 3.12 [2.49, 3.79] | 3.52 [2.98, 4.10] | +0.40 [−0.18, +0.97] |
+| 7 | train | 1.74 [1.30, 2.25] | 1.51 [1.12, 2.02] | −0.22 [−0.73, +0.26] | 3.31 [2.69, 4.02] | 3.50 [3.04, 3.99] | +0.19 [−0.48, +0.82] |
+| 9 | interp. | 1.73 [1.35, 2.24] | 1.49 [1.20, 1.81] | −0.24 [−0.83, +0.23] | 3.32 [2.78, 3.89] | 4.23 [3.58, 4.91] | +0.91 [+0.29, +1.53] |
+| 11 | train | 1.53 [1.25, 1.85] | 2.15 [1.51, 2.96] | +0.62 [−0.00, +1.44] | 3.88 [3.18, 4.66] | 3.85 [3.17, 4.64] | −0.02 [−0.61, +0.58] |
+| 16 | extrap. | 3.10 [2.50, 3.79] | 2.65 [2.30, 3.01] | −0.26 [−0.94, +0.35] | 4.34 [3.63, 5.07] | 6.00 [5.08, 6.89] | +1.68 [+0.62, +2.77] |
 
-**5b. Coverage, success (vs the expert's p90 reference), aborts** (per setpoint × arm, counts out of n): {{table}}
-McNemar on success, pooled over setpoints: discordant {{a}} vs {{b}}, p = {{…}}
+For reference, the expert demos: mean tracking error 0.30 / 0.46 / 0.65 N at 3 / 7 / 11 N (`results/gate_b/dataset_summary.json`). Per split (`per_split.json`): the unseen test materials (felt, glass) are not harder for 3 of the 4 models (control perfect test 1.35–3.02 vs train 1.53–3.19 N). The exception is the instrumented imperfect model, which is higher on test at 4 of 6 setpoints (e.g. 16 N 6.89 vs 5.06 N).
 
-**5c. Ordering:** mean achieved force vs command; Spearman ρ and slope per model: {{4 rows}}
+**5b. Coverage, success (vs the expert's p90 reference), aborts** (per setpoint × arm, counts out of 40). Each cell: success / coverage ≥ 90% / force aborts (> 30 N) / glitches / timeouts.
+| Setpoint | Expert p90 (N) | Ctrl, perfect | Instr, perfect | Ctrl, imperfect | Instr, imperfect |
+|---|---|---|---|---|---|
+| 3 | 0.388 | 0 / 33 / 0 / 1 / 10 | 4 / 32 / 1 / 1 / 15 | 0 / 33 / 0 / 1 / 7 | 0 / 31 / 0 / 1 / 14 |
+| 5 | 0.461 | 0 / 35 / 0 / 1 / 10 | 0 / 36 / 1 / 1 / 12 | 0 / 34 / 0 / 1 / 5 | 0 / 30 / 0 / 1 / 10 |
+| 7 | 0.534 | 6 / 35 / 0 / 1 / 8 | 6 / 36 / 0 / 1 / 12 | 0 / 38 / 0 / 1 / 7 | 0 / 37 / 0 / 1 / 12 |
+| 9 | 0.643 | 6 / 37 / 0 / 1 / 12 | 9 / 37 / 0 / 1 / 12 | 0 / 39 / 0 / 1 / 7 | 0 / 37 / 0 / 1 / 11 |
+| 11 | 0.737 | 11 / 38 / 0 / 1 / 8 | 9 / 35 / 0 / 1 / 11 | 0 / 35 / 1 / 1 / 9 | 0 / 36 / 1 / 1 / 12 |
+| 16 | 1.020 | 0 / 35 / 1 / 1 / 13 | 1 / 35 / 0 / 4 / 15 | 0 / 35 / 2 / 1 / 7 | 0 / 31 / 7 / 3 / 19 |
+| **total / 240** | | **23** | **29** | **0** | **0** |
+
+Coverage is not the bottleneck (≥ 90% in 30–39 of 40 rollouts per cell); the tracking-error rule is. All successes are at 7–11 N, apart from 4 + 1 of the instrumented perfect-F/T arm at 3 N and 16 N. The instrumented imperfect arm aborts 7 / 40 times at 16 N.
+McNemar on success, pooled over setpoints: perfect F/T discordant 13 (control only) vs 19 (instrumented only), p = 0.38; imperfect F/T 0 vs 0, p = 1.
+
+**5c. Ordering:** mean achieved contact load per setpoint (N, over the non-glitch rollouts); Spearman ρ over the 6 setpoints; least-squares slope of per-rollout mean load vs command (all 6 setpoints, and the 3 training setpoints only).
+| Model | Mean load at 3 / 5 / 7 / 9 / 11 / 16 N | ρ | Slope (all) | Slope (3, 7, 11 N) |
+|---|---|---|---|---|
+| control, perfect | 2.9, 4.2, 6.5, 8.3, 10.3, 13.2 | 1.00 | 0.82 (intercept +0.61) | 0.92 |
+| instrumented, perfect | 2.8, 3.6, 6.4, 8.1, 10.1, 14.4 | 1.00 | 0.93 (intercept −0.36) | 0.91 |
+| control, imperfect | 5.4, 5.9, 7.9, 9.0, 10.4, 14.4 | 1.00 | 0.71 (intercept +2.80) | 0.62 |
+| instrumented, imperfect | 4.8, 5.3, 7.5, 10.2, 11.2, 16.9 | 1.00 | 0.96 (intercept +1.14) | 0.80 |
+
+With perfect F/T the means sit on the diagonal from 3 to 11 N (incl. the unseen 5 and 9 N) and undershoot the extrapolated 16 N (13.2 / 14.4 N). With imperfect F/T the low setpoints are compressed: 3 N gives ~5 N.
 ![[achieved_vs_commanded.png]]
-*Achieved mean contact force vs commanded, 4 models; diagonal = perfect tracking; interpolation and extrapolation setpoints marked.*
+*Achieved mean contact force vs commanded, 4 models; diagonal = perfect tracking; interpolation and extrapolation setpoints marked. Glitch rollouts left out.*
 
 ![[tracking_error_per_setpoint.png]]
+*Tracking error per setpoint and model (mean, 95% bootstrap CI, log scale) against the expert's p90 (black bars), the success reference.*
 
 **Key video (the one video in Atlas):** ![[rollouts_4models_3N.mp4]]
 *The same scene at 3 N, the hardest setpoint, 2 × 2 grid of the 4 models (control / instrumented × perfect / imperfect F/T), with each model's load trace and the setpoint line under its view. mp4, ≤ 5 MB.*
@@ -154,32 +176,53 @@ McNemar on success, pooled over setpoints: discordant {{a}} vs {{b}}, p = {{…}
 **5d. Spread and arm difference (Q3, descriptive)**
 | Setpoint | F/T | sd of tracking error across rollouts, ctrl / instr (N) | Paired diff instr − ctrl, mean ± sd (N) | Effect size (mean / sd of diff) | Paired rollouts for 80% power (α = 0.05) |
 |---|---|---|---|---|---|
-| {{each setpoint}} | perfect / imperfect | | | | |
+| 3 | perfect | 0.89 / 0.86 | −0.21 ± 0.61 | −0.35 | 66 |
+| 3 | imperfect | 2.31 / 1.63 | −0.31 ± 1.66 | −0.18 | 229 |
+| 5 | perfect | 1.01 / 0.51 | +0.04 ± 1.05 | +0.04 | 5148 |
+| 5 | imperfect | 2.10 / 1.82 | +0.40 ± 1.89 | +0.21 | 176 |
+| 7 | perfect | 1.54 / 1.47 | −0.22 ± 1.57 | −0.14 | 383 |
+| 7 | imperfect | 2.15 / 1.55 | +0.19 ± 2.12 | +0.09 | 992 |
+| 9 | perfect | 1.47 / 0.98 | −0.24 ± 1.74 | −0.14 | 400 |
+| 9 | imperfect | 1.79 / 2.17 | +0.91 ± 2.03 | +0.45 | 40 |
+| 11 | perfect | 0.98 / 2.34 | +0.62 ± 2.38 | +0.26 | 116 |
+| 11 | imperfect | 2.40 / 2.37 | −0.02 ± 1.92 | −0.01 | 60637 |
+| 16 | perfect | 2.06 / 1.10 | −0.26 ± 2.02 | −0.13 | 466 |
+| 16 | imperfect | 2.33 / 2.83 | +1.68 ± 3.38 | +0.50 | 32 |
+
+Negative = the instrumented arm tracks better. With perfect F/T the arm effect changes sign across setpoints and is small next to the rollout spread (|d| ≤ 0.35). The two largest effects (imperfect F/T, 9 and 16 N, d ≈ 0.45–0.50) favour the control arm. Source: `results/analysis/summary.json` (`q3`).
 
 ![[tracking_error_spread_and_paired_diff.png]]
 *Left: per-rollout tracking error, one dot per rollout, per setpoint × model. Right: paired instrumented − control differences per scene, with mean and 95% CI. 1 seed: rollout variation only, not seed variation; indicative, not a plan for the real experiment.*
 
 ## 6. Results: input use (swap test)
-Source: {{path}}. Contact frames of the 100-demo set (contact = {{threshold}}), × run-to-run noise.
+Source: `results/swap/{wf_100,wf_c_100,wf_imp_100,wf_imp_c_100}.json` (`force_sensitivity.py`), each model on its own F/T version of the dataset. 200 random contact frames of the 100-demo set (contact = load > 0.5 N, `metrics.CONTACT_N`). Cell: mean displacement of the predicted chunk positions when that input is swapped with another contact frame's, × the run-to-run spread (same input, other diffusion noise), and in mm. The command swap uses one of the other two training setpoints.
 
 | Run | pose | F/T | corners | image | command |
 |---|---|---|---|---|---|
-| control, perfect | | | | | |
-| instrumented, perfect | | | | | |
-| control, imperfect | | | | | |
-| instrumented, imperfect | | | | | |
+| control, perfect | 4.5× (0.77 mm) | 7.4× (1.26 mm) | 11.7× (1.99 mm) | 101.9× (17.27 mm) | 11.1× (1.88 mm) |
+| instrumented, perfect | 11.3× (1.82 mm) | 14.0× (2.25 mm) | 15.4× (2.48 mm) | 93.1× (15.02 mm) | 20.4× (3.29 mm) |
+| control, imperfect | 4.3× (0.81 mm) | 1.2× (0.22 mm) | 10.2× (1.93 mm) | 92.6× (17.49 mm) | 1.9× (0.35 mm) |
+| instrumented, imperfect | 10.6× (1.75 mm) | 2.5× (0.41 mm) | 14.7× (2.42 mm) | 95.2× (15.68 mm) | 3.4× (0.56 mm) |
+
+Run-to-run spread 0.16–0.19 mm.
 
 Reference (fixed-band sim, 200 demos): F/T swap instrumented 14.5–21.3× vs control 2.1–2.5×.
-Force response (mm/N, + = backs off when pressed harder): {{4 values}}
+Force response (mm/N, + = backs off when pressed harder): control perfect +0.33, instrumented perfect +0.57, control imperfect +0.015, instrumented imperfect +0.020.
+
+The image dominates for every model (~100×), as in the fixed-band sim. With perfect F/T the instrumented arm roughly doubles the use of F/T, the command and the pose. The perfect-F/T control already uses F/T (7.4×) far more than the fixed-band control did (2.1–2.5×): a force command makes F/T useful even without the instrumentation target. With imperfect F/T neither arm uses F/T or the command much (≤ 3.4×), and the reflex is ~0. Yet both still order their load by the command (5c), so the command must act through a channel the per-frame swap does not catch (e.g. the approach depth before contact, or a small per-chunk effect that accumulates in closed loop). Not tested.
 ![[ft_swap_4models.png]]
 
 ## 7. What this means for the real wiping experiment
-- Trackable force range and setpoints to use: {{…}}
-- Primary metric and the effect size seen: {{…}} (see 5d; indicative only)
-- Conditioning design to carry over: {{…}}
-- What the sim could *not* tell us: {{…}}
+- Trackable force range and setpoints to use: with a good F/T signal the policy keeps the order over 3–11 N, including unseen setpoints in between, but with a 1.3–2 N error, about 3–4× the expert's. So 2 N steps (3 / 5 N) are only just separated (means 2.9 vs 4.2 N, sd ~1 N). Use setpoints ≥ 4 N apart inside the trained range (e.g. 3, 7, 11 N) and do not extrapolate (16 N reaches 13–14 N). If the real F/T has offsets and drift like the error model, low setpoints are not reachable: 3 N gives ~5 N. Zeroing or drift handling before the trial matters more than the arm.
+- Primary metric and the effect size seen: the mean tracking error per rollout (plus the mean load for ordering), not the success rule. Success against the expert's p90 is near the floor for every arm (0–29 / 240), so it has little resolution. The arm effect on tracking error is small and inconsistent in sign (perfect F/T |d| ≤ 0.35, ≥ 66 paired rollouts per setpoint for 80% power). A real experiment of feasible size will not detect an arm difference in tracking accuracy. F/T use (swap test) does separate the arms (14× vs 7×), so it is the more sensitive outcome if the question is *whether* the policy uses the force (see 5d; indicative only)
+- Conditioning design to carry over: the scalar command appended to the state (normalised like the other state dims) is enough for the policy to order the force by command, including in between training setpoints, with 3 training setpoints and ~33 demos each. Collect demos at ≥ 3 setpoints spanning the range to be tested. The instrumented load target is cheap (one extra action dim) and makes the policy more F/T-driven, but it did not improve tracking here, and with a biased F/T its prediction inherits the bias (reads 1.1–2.4 N low).
+- What the sim could *not* tell us: the real F/T noise, lag and drift (the error model has no lag, §8); real cloth and sponge dynamics and the real arm's compliance and control rate; variation across training seeds (1 seed per arm); and why the imperfect-F/T policies still order by command while ignoring the command at contact (§6). The sim also has one scene (train #18, wood) that is physically unstable for every model.
 
 ## 8. Deviations from the plan, problems, open questions
+- **Glitch rollouts left out of the force statistics** (decided after seeing the evaluation). Train scene #18 (wood, seed 100018) is physically unstable in MuJoCo for every model ("Nan, Inf or huge value in QACC"): it glitched at all 6 setpoints for all 4 models. The only other glitches are 3 (`wf_c_100`) and 2 (`wf_imp_c_100`) rollouts at 16 N, i.e. at high force for the instrumented arm. In `wf_c_100` this scene gave one-step loads of 15,636 N (3 N) and 788 N (5 N), which made that model's mean load at 3 N 425 N and its paired difference +391 N. Glitched rollouts still count as failures for success. Their tracking error and load are not used (`analyze.py`; a pair is dropped if either side glitched). The numbers with them are in `results/analysis_with_glitches/summary.json`; they differ materially only for `wf_c_100` at 3 and 5 N. Glitches per model: 6 / 9 / 6 / 8 (`summary.json`, `glitches`).
+- **`wf_c_100` evaluated in 2 parallel processes** (train and test split into separate files, concatenated into `results/eval/wf_c_100.jsonl`). Same seeds; the rollouts are independent, so the result is identical to one process.
+- **The success rule has almost no resolution here** (decided at Gate A to stay strict). The expert's p90 is 0.39–1.02 N and the policies' errors are 1.3–6 N, so success is 0–29 / 240. The tracking error and its CIs (§5a) carry the comparison.
+- **Training loss** is logged to 3 decimals, so the final losses read 0.000 / 0.001; the log lines are kept in `results/training/<run>_log.txt`.
 - **`wf_c_100` retrained from scratch.** Its first run (1c81acc4) died at step ~105K when node gpulab13A lost its GPU (CUDA unspecified launch failure). Resuming from the 100K checkpoint (486b42cb) failed: on resume, `lerobot_train.py` (plugs fork) overrides a processor step named `relative_actions_processor`, but a checkpoint with SE3 (rot6d) relative actions saves `se3_relative_actions_processor`, so `--resume=true` is broken for these configs. The submodule was not patched; the run was restarted (bc2c0413), same config and seed, on 5090 / H200 / PRO 6000 only. The faulted run is kept at `/project_ghent/wipe_force_sim/outputs/wf_c_100_gpufault_105k`.
 - **Expert approach bug, fixed** (also present in the fixed-band sim). The expert computes its label from the measured pose, and the measured pose already contains the DART noise. The OU noise therefore integrates during the approach, and on a tilted plate the cloth could hit the plate before the descent: in a tuning run (glass, seed 5000, 24° tilt) it touched for 6 steps at up to 5 N. The executed approach target is now kept ≥ 1 cm above the bumpy surface (`wipe_expert.APPROACH_MIN_GAP`). The clean labels are unchanged.
 - **PI gains retuned beyond the plan's expectation.** With KP 1e-4 and KI 4e-3, the expert's fluctuation is 0.4–1.2 N, not the ~2 N of PLAN §4/§5. The 2 N steps between setpoints are now 2–5× the fluctuation. The p90 success references are 0.39–1.02 N (§2).
@@ -197,10 +240,10 @@ Force response (mm/N, + = backs off when pressed harder): {{4 values}}
 ## 9. Files
 | What | Path |
 |---|---|
-| Code | `otter:~/robot-imitation-glue-plugs/wipe_force_sim/` (`wipe_env.py`, `wipe_expert.py`, `metrics.py`, `gate_a.py`, `ft_error_model.py`, `ft_noise.py`, `policy_obs.py`, `collect.py`, `make_variants.py`, `norm_check.py`, `input_check.py`, `dataset_summary.py`, `demo_videos.py`, `videos.py`) |
+| Code | `otter:~/robot-imitation-glue-plugs/wipe_force_sim/` (`wipe_env.py`, `wipe_expert.py`, `metrics.py`, `gate_a.py`, `ft_error_model.py`, `ft_noise.py`, `policy_obs.py`, `collect.py`, `make_variants.py`, `norm_check.py`, `input_check.py`, `dataset_summary.py`, `demo_videos.py`, `videos.py`, `make_configs.py`, `submit_gpulab.sh`, `policy_runner.py`, `eval.py`, `force_sensitivity.py`, `analyze.py`, `rollout_videos.py`) |
 | Gate A | `results/gate_a/` (final expert), `results/gate_a_old_gains/` (old constants, reference), `results/gate_a_kp4e-4/` (KP 4e-4, superseded by KP 1e-4) |
 | F/T error model | `results/ft_error_model/ft_error_model.json`, `fit_details.json` |
 | Dataset | `otter:~/robot-imitation-glue-plugs/datasets/wipe_force_sim/wipe_force_100{,_c,_imp,_imp_c}`; `collect_log.json` in the base; `results/gate_b/dataset_summary.json`, `results/norm_check.json`, `results/input_check/input_check.json` |
-| Checkpoints | |
-| Eval results | |
-| Figures + scripts | `report_figures/*.png`, `report_figures/scripts/` (`gate_a_plots.py`, `ft_error_model_plot.py`, `wrist_view_plot.py`, `gate_b_plots.py`) |
+| Checkpoints | `otter:~/robot-imitation-glue-plugs/outputs/train/wipe_force_sim/<run>/checkpoints/200000/pretrained_model` (downloaded) and `/project_ghent/wipe_force_sim/outputs/<run>/` (incl. the 50K / 100K checkpoints); runs `wf_100`, `wf_c_100`, `wf_imp_100`, `wf_imp_c_100`. Configs `configs/<run>.json`; training logs `results/training/<run>_log.txt` |
+| Eval results | `results/eval/<run>.jsonl` (`eval.py`, one row per rollout incl. the load trace), `results/swap/<run>.json` (`force_sensitivity.py`), `results/analysis/{summary,per_split}.json` (`analyze.py`), `results/analysis_with_glitches/`, `results/video_traces.json` (`rollout_videos.py`); eval logs in `logs/` |
+| Figures + scripts | `report_figures/*.png`, `report_figures/scripts/` (`gate_a_plots.py`, `ft_error_model_plot.py`, `wrist_view_plot.py`, `gate_b_plots.py`, `rollout_traces_plot.py`; the §5–§6 figures by `analyze.py`) |

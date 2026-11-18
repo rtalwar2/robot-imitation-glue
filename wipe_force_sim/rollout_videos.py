@@ -4,7 +4,7 @@
 
 Same seeds and policy noise as eval.py (rollout() is reused), so each video is that eval rollout re-rendered.
   videos/rollouts_4models_<sp>N.mp4   2 x 2 grid (control / instrumented x perfect / imperfect F/T), load traces
-  videos/worst_<run>.mp4              the model's highest-tracking-error rollout in results/eval/<run>.jsonl
+  videos/worst_<run>.mp4              the model's highest-tracking-error rollout in results/eval/<run>.jsonl (no glitch)
   results/video_traces.json           the load traces of the same-scene runs (for report_figures/scripts)
 The 3 N grid is the key video (<= 5 MB).
 """
@@ -67,6 +67,7 @@ def main():
         print("wrote", out, f"{out.stat().st_size / 1e6:.1f} MB")
     for r, (label, imp) in RUNS.items():
         rows = [json.loads(x) for x in (HERE / f"results/eval/{r}.jsonl").open()]
+        rows = [x for x in rows if not x["glitch"]]  # glitch force numbers are sim artefacts (analyze.py)
         w = max(rows, key=lambda x: x["tracking_error"] if x["tracking_error"] is not None else x["setpoint"])
         rec, row = record(policies[r], r, imp, w["seed"], w["split"], w["setpoint"],
                           f"{label} worst: {w['split']} #{w['rollout']} {w['setpoint']:g} N")

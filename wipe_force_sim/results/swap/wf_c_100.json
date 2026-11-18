@@ -1,0 +1,23 @@
+{
+  "checkpoint": "../outputs/train/wipe_force_sim/wf_c_100/checkpoints/200000/pretrained_model",
+  "dataset": "../datasets/wipe_force_sim/wipe_force_100_c",
+  "frames": 200,
+  "run_to_run_mm": 0.161,
+  "dz_per_N_plus": 0.6346,
+  "dz_per_N_minus": 0.514,
+  "force_response_mm_per_N": 0.5743,
+  "swap_mm": {
+    "pose (9)": 1.817,
+    "F/T (6)": 2.255,
+    "corners (12)": 2.485,
+    "image": 15.018,
+    "command": 3.294
+  },
+  "swap_x_run_to_run": {
+    "pose (9)": 11.26,
+    "F/T (6)": 13.97,
+    "corners (12)": 15.4,
+    "image": 93.06,
+    "command": 20.41
+  }
+}

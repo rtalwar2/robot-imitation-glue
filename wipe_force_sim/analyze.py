@@ -6,6 +6,10 @@ Input: results/eval/<run>.jsonl (eval.py), results/swap/<run>.json (force_sensit
 Rules (fixed before the evaluation was looked at):
   - A rollout without any contact step has no tracking error from metrics.py; it counts as |0 - setpoint| = setpoint
     (the load stayed at 0 against the command) and is listed (`no_contact`).
+  - A rollout flagged as a physics glitch (wipe_env glitch rule) is a failure for success, but its force numbers are
+    simulator artefacts (e.g. a one-step 15,636 N load), so it is left out of the tracking error, mean load, ordering
+    and paired differences (a pair is dropped if either side glitched). Added after the evaluation (REPORT §8);
+    `--include-glitches` reproduces the numbers with them (results/analysis_with_glitches/).
   - Arm differences are paired per scene (split, rollout index): instrumented - control within each F/T version.
     95% CI: bootstrap over scenes (10,000 resamples, seed 0). Success: exact McNemar (binomial on the discordant pairs).
   - Ordering: per model, the mean achieved contact load per setpoint (over all 40 rollouts); Spearman rho over the 6
@@ -39,7 +43,7 @@ PAIRS = {"perfect": ("wf_100", "wf_c_100"), "imperfect": ("wf_imp_100", "wf_imp_
 COL = {"wf_100": "tab:blue", "wf_c_100": "tab:orange", "wf_imp_100": "tab:cyan", "wf_imp_c_100": "tab:red"}
 
 
-def load(eval_dir: Path) -> dict[str, list[dict]]:
+def load(eval_dir: Path, include_glitches: bool = False) -> dict[str, list[dict]]:
     out = {}
     for m in MODELS:
         p = eval_dir / f"{m}.jsonl"
@@ -49,6 +53,8 @@ def load(eval_dir: Path) -> dict[str, list[dict]]:
                 r["no_contact"] = r["tracking_error"] is None
                 if r["no_contact"]:
                     r["tracking_error"] = r["setpoint"]
+                if r["glitch"] and not include_glitches:
+                    r["tracking_error"], r["mean_load"] = float("nan"), None
             out[m] = rows
     return out
 
@@ -65,15 +71,16 @@ def boot_ci(x: np.ndarray, n: int = 10_000) -> list[float]:
 
 def paired(a: list[dict], b: list[dict], field: str) -> tuple[np.ndarray, np.ndarray]:
     da, db = {key(r): r[field] for r in a}, {key(r): r[field] for r in b}
-    ks = sorted(set(da) & set(db))
+    ks = [k for k in sorted(set(da) & set(db)) if np.isfinite(da[k]) and np.isfinite(db[k])]
     return np.array([da[k] for k in ks], float), np.array([db[k] for k in ks], float)
 
 
 def per_setpoint(rows: list[dict], sp: float) -> dict:
     r = [x for x in rows if x["setpoint"] == sp]
     e = np.array([x["tracking_error"] for x in r])
+    e = e[np.isfinite(e)]
     ml = [x["mean_load"] for x in r if x["mean_load"] is not None]
-    return {"n": len(r), "tracking_error_mean": round(float(e.mean()), 3), "tracking_error_sd": round(float(e.std(ddof=1)), 3),
+    return {"n": len(r), "n_force": len(e), "tracking_error_mean": round(float(e.mean()), 3), "tracking_error_sd": round(float(e.std(ddof=1)), 3),
             "tracking_error_ci": boot_ci(e), "tracking_error_median": round(float(np.median(e)), 3),
             "success": int(sum(x["success"] for x in r)), "coverage_mean": round(float(np.mean([x["coverage"] for x in r])), 3),
             "coverage_ge_90": int(sum(x["coverage"] >= 0.9 for x in r)),
@@ -83,7 +90,8 @@ def per_setpoint(rows: list[dict], sp: float) -> dict:
             "mean_load": round(float(np.mean(ml)), 3) if ml else None,
             "liftoff_rollouts": int(sum(x["liftoff_steps"] > 0 for x in r)),
             "peak_ratio_median": round(float(np.median([x["peak_ratio"] for x in r])), 3),
-            **({"aux_load_mae": round(float(np.mean([x["aux_load_mae"] for x in r if "aux_load_mae" in x])), 3)}
+            **({"aux_load_mae": round(float(np.mean([x["aux_load_mae"] for x in r if "aux_load_mae" in x
+                                                            and (np.isfinite(x["tracking_error"]))])), 3)}
                if any("aux_load_mae" in x for x in r) else {})}
 
 
@@ -92,9 +100,10 @@ def main():
     ap.add_argument("--eval-dir", type=Path, default=HERE / "results/eval")
     ap.add_argument("--swap-dir", type=Path, default=HERE / "results/swap")
     ap.add_argument("--out", type=Path, default=HERE / "results/analysis")
+    ap.add_argument("--include-glitches", action="store_true", help="keep glitch rollouts in the force statistics")
     args = ap.parse_args()
     args.out.mkdir(parents=True, exist_ok=True)
-    data = load(args.eval_dir)
+    data = load(args.eval_dir, args.include_glitches)
     S = {"models": {}, "pairs": {}, "ordering": {}, "q3": {}}
     per_split = {}
     for m, rows in data.items():
@@ -106,7 +115,7 @@ def main():
             rm = [x for x in rows if x["material"] == mat]
             per_split[m]["per_material"][mat] = {
                 f"{sp:g}": {"n": sum(x["setpoint"] == sp for x in rm),
-                            "tracking_error_mean": round(float(np.mean([x["tracking_error"] for x in rm if x["setpoint"] == sp])), 3),
+                            "tracking_error_mean": round(float(np.nanmean([x["tracking_error"] for x in rm if x["setpoint"] == sp])), 3),
                             "success": int(sum(x["success"] for x in rm if x["setpoint"] == sp))} for sp in SETPOINTS}
         means = [S["models"][m][f"{sp:g}"]["mean_load"] for sp in SETPOINTS]
         x = np.array([r["setpoint"] for r in rows if r["mean_load"] is not None])
@@ -144,7 +153,8 @@ def main():
                      "force_response_mm_per_N": s["force_response_mm_per_N"]} for m, s in swaps.items()}
     (args.out / "summary.json").write_text(json.dumps(S, indent=1))
     (args.out / "per_split.json").write_text(json.dumps(per_split, indent=1))
-    figures(data, S, swaps)
+    if not args.include_glitches:
+        figures(data, S, swaps)
     for m in data:
         print(m, {sp: (v["tracking_error_mean"], v["success"], v["mean_load"]) for sp, v in S["models"][m].items()},
               S["ordering"][m]["spearman_rho"], S["ordering"][m]["slope"])
