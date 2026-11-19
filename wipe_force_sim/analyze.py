@@ -1,6 +1,7 @@
 """Analysis of the 4 models' evaluations (PLAN §4; REPORT §5, §6).
 
     python analyze.py [--eval-dir results/eval] [--swap-dir results/swap] [--out results/analysis]
+    python analyze.py --suffix _nas1 --out results/analysis_nas1     (REPORT §13: results/eval/<run>_nas1.jsonl)
 
 Input: results/eval/<run>.jsonl (eval.py), results/swap/<run>.json (force_sensitivity.py).
 Rules (fixed before the evaluation was looked at):
@@ -17,7 +18,10 @@ Rules (fixed before the evaluation was looked at):
   - Q3: per setpoint and F/T version, the sd of the tracking error per arm, the paired difference mean +- sd, its
     effect size d = mean / sd, and the paired rollouts for 80% power at alpha 0.05 (normal approximation,
     n = ((1.96 + 0.84) / d)^2).
-Writes summary.json, per_split.json, and the figures in report_figures/.
+Writes summary.json, per_split.json, and the figures in report_figures/. With --suffix the eval files are
+<run><suffix>.jsonl, summary.json keeps the base run names (same format), the figures get the suffix
+(<figure><suffix>.png), the tracking-error figure uses the same y range as the base one (union with the new data), an
+overlay version (<figure>_vs_base<suffix>.png: base faded, new solid) is added, and the swap figure is skipped.
 """
 
 from __future__ import annotations
@@ -43,10 +47,10 @@ PAIRS = {"perfect": ("wf_100", "wf_c_100"), "imperfect": ("wf_imp_100", "wf_imp_
 COL = {"wf_100": "tab:blue", "wf_c_100": "tab:orange", "wf_imp_100": "tab:cyan", "wf_imp_c_100": "tab:red"}
 
 
-def load(eval_dir: Path, include_glitches: bool = False) -> dict[str, list[dict]]:
+def load(eval_dir: Path, include_glitches: bool = False, suffix: str = "") -> dict[str, list[dict]]:
     out = {}
     for m in MODELS:
-        p = eval_dir / f"{m}.jsonl"
+        p = eval_dir / f"{m}{suffix}.jsonl"
         if p.exists():
             rows = [json.loads(x) for x in p.open()]
             for r in rows:
@@ -101,9 +105,12 @@ def main():
     ap.add_argument("--swap-dir", type=Path, default=HERE / "results/swap")
     ap.add_argument("--out", type=Path, default=HERE / "results/analysis")
     ap.add_argument("--include-glitches", action="store_true", help="keep glitch rollouts in the force statistics")
+    ap.add_argument("--suffix", default="", help="eval files <run><suffix>.jsonl (e.g. _nas1, REPORT §13)")
+    ap.add_argument("--base-summary", type=Path, default=HERE / "results/analysis/summary.json",
+                    help="with --suffix: the summary whose tracking-error figure sets the y range and is overlaid")
     args = ap.parse_args()
     args.out.mkdir(parents=True, exist_ok=True)
-    data = load(args.eval_dir, args.include_glitches)
+    data = load(args.eval_dir, args.include_glitches, args.suffix)
     S = {"models": {}, "pairs": {}, "ordering": {}, "q3": {}}
     per_split = {}
     for m, rows in data.items():
@@ -148,20 +155,31 @@ def main():
         p = binomtest(ctrl_only, ctrl_only + instr_only).pvalue if ctrl_only + instr_only else 1.0
         S["pairs"][ft]["mcnemar"] = {"pairs": len(ks), "ctrl_only_success": ctrl_only, "instr_only_success": instr_only,
                                      "p": round(float(p), 4)}
-    swaps = {m: json.loads((args.swap_dir / f"{m}.json").read_text()) for m in MODELS if (args.swap_dir / f"{m}.json").exists()}
+    swaps = {} if args.suffix else {m: json.loads((args.swap_dir / f"{m}.json").read_text()) for m in MODELS
+                                    if (args.swap_dir / f"{m}.json").exists()}
     S["swap"] = {m: {"x_run_to_run": s["swap_x_run_to_run"], "mm": s["swap_mm"], "run_to_run_mm": s["run_to_run_mm"],
                      "force_response_mm_per_N": s["force_response_mm_per_N"]} for m, s in swaps.items()}
     (args.out / "summary.json").write_text(json.dumps(S, indent=1))
     (args.out / "per_split.json").write_text(json.dumps(per_split, indent=1))
     if not args.include_glitches:
-        figures(data, S, swaps)
+        base = json.loads(args.base_summary.read_text()) if args.suffix else None
+        figures(data, S, swaps, args.suffix, base)
     for m in data:
         print(m, {sp: (v["tracking_error_mean"], v["success"], v["mean_load"]) for sp, v in S["models"][m].items()},
               S["ordering"][m]["spearman_rho"], S["ordering"][m]["slope"])
     print(json.dumps(S["pairs"], indent=0)[:3000])
 
 
-def figures(data, S, swaps):
+def tracking_points(ax, S, models, ref, alpha=1.0, label_suffix=""):
+    for j, m in enumerate(models):
+        mu = [S["models"][m][f"{sp:g}"]["tracking_error_mean"] for sp in SETPOINTS]
+        ci = np.array([S["models"][m][f"{sp:g}"]["tracking_error_ci"] for sp in SETPOINTS])
+        xs = np.arange(6) + (j - 1.5) * 0.15
+        ax.errorbar(xs, mu, [np.array(mu) - ci[:, 0], ci[:, 1] - np.array(mu)], fmt="o", color=COL[m], capsize=3,
+                    label=MODELS[m] + label_suffix, alpha=alpha)
+
+
+def figures(data, S, swaps, suffix="", base=None):
     if data:
         fig, ax = plt.subplots(figsize=(7, 6))
         for j, m in enumerate(data):
@@ -179,25 +197,42 @@ def figures(data, S, swaps):
                title="achieved vs commanded force (dots: rollouts; lines: means)", xticks=SETPOINTS)
         ax.legend(fontsize=7)
         fig.tight_layout()
-        fig.savefig(FIG / "achieved_vs_commanded.png", dpi=130)
+        fig.savefig(FIG / f"achieved_vs_commanded{suffix}.png", dpi=130)
 
-        fig, ax = plt.subplots(figsize=(10, 5))
-        for j, m in enumerate(data):
-            mu = [S["models"][m][f"{sp:g}"]["tracking_error_mean"] for sp in SETPOINTS]
-            ci = np.array([S["models"][m][f"{sp:g}"]["tracking_error_ci"] for sp in SETPOINTS])
-            xs = np.arange(6) + (j - 1.5) * 0.15
-            ax.errorbar(xs, mu, [np.array(mu) - ci[:, 0], ci[:, 1] - np.array(mu)], fmt="o", color=COL[m], capsize=3, label=MODELS[m])
         ref = {}
         for rows in data.values():
             for r in rows:
                 ref[r["setpoint"]] = r["expert_p90"]
-        ax.scatter(np.arange(6), [ref.get(sp, np.nan) for sp in SETPOINTS], marker="_", s=600, color="k", label="expert p90 (success reference)")
-        ax.set_xticks(range(6), [f"{sp:g} N\n{ROLE[sp]}" for sp in SETPOINTS])
-        ax.set(ylabel="tracking error (N), mean [95% CI]", title="tracking error per setpoint, 40 rollouts each (train + test materials)")
-        ax.set_yscale("log")
-        ax.legend(fontsize=8)
-        fig.tight_layout()
-        fig.savefig(FIG / "tracking_error_per_setpoint.png", dpi=130)
+        tag = f" ({suffix.strip('_')})" if suffix else ""
+        variants = [("", False)] + ([("_vs_base", True)] if base else [])
+        ylim = None
+        if base:  # the base figure's y range (drawn off screen), widened only if the new data need it
+            f0, a0 = plt.subplots(figsize=(10, 5))
+            tracking_points(a0, base, [m for m in MODELS if m in base["models"]], ref)
+            a0.scatter(np.arange(6), [ref.get(sp, np.nan) for sp in SETPOINTS], marker="_", s=600, color="k")
+            a0.set_yscale("log")
+            f1, a1 = plt.subplots(figsize=(10, 5))
+            tracking_points(a1, S, list(data), ref)
+            a1.set_yscale("log")
+            ylim = (min(a0.get_ylim()[0], a1.get_ylim()[0]), max(a0.get_ylim()[1], a1.get_ylim()[1]))
+            plt.close(f0)
+            plt.close(f1)
+        for name, overlay in variants:
+            fig, ax = plt.subplots(figsize=(10, 5))
+            if overlay:
+                tracking_points(ax, base, [m for m in MODELS if m in base["models"]], ref, alpha=0.3, label_suffix=" (base)")
+            tracking_points(ax, S, list(data), ref, label_suffix=tag)
+            ax.scatter(np.arange(6), [ref.get(sp, np.nan) for sp in SETPOINTS], marker="_", s=600, color="k", label="expert p90 (success reference)")
+            ax.set_xticks(range(6), [f"{sp:g} N\n{ROLE[sp]}" for sp in SETPOINTS])
+            ax.set(ylabel="tracking error (N), mean [95% CI]",
+                   title=f"tracking error per setpoint{tag}, 40 rollouts each (train + test materials)"
+                   + ("; faded: base (n_action_steps 8)" if overlay else ""))
+            ax.set_yscale("log")
+            if ylim:
+                ax.set_ylim(ylim)
+            ax.legend(fontsize=8, ncol=2 if overlay else 1)
+            fig.tight_layout()
+            fig.savefig(FIG / f"tracking_error_per_setpoint{name}{suffix}.png", dpi=130)
 
         fig, ax = plt.subplots(1, 2, figsize=(14, 5))
         rng = np.random.default_rng(0)
@@ -226,7 +261,7 @@ def figures(data, S, swaps):
                   title="paired differences (black: mean, 95% bootstrap CI); 1 seed")
         ax[1].legend(fontsize=8)
         fig.tight_layout()
-        fig.savefig(FIG / "tracking_error_spread_and_paired_diff.png", dpi=130)
+        fig.savefig(FIG / f"tracking_error_spread_and_paired_diff{suffix}.png", dpi=130)
     if swaps:
         parts = list(next(iter(swaps.values()))["swap_x_run_to_run"])
         fig, ax = plt.subplots(figsize=(9, 4.5))

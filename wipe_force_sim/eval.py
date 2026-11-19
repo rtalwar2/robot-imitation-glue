@@ -2,6 +2,7 @@
 
     python eval.py --checkpoint <pretrained_model> --name wf_100 [--imperfect-ft] [--rollouts 20]
                    [--setpoints 3 5 7 9 11 16] [--splits train test] [--results results/eval/<name>.jsonl]
+                   [--n-action-steps 8]   (1 = re-plan every control step, REPORT §13; the default is §5's)
 
 Scenes: rollout i of split s uses scene seed SEED_BASE[s] + i at EVERY setpoint and for every model, so models and
 setpoints are paired per scene (train: foam/rubber/cork/wood; test: felt/glass; new plate poses, bumps, goal
@@ -100,6 +101,8 @@ def main():
     ap.add_argument("--setpoints", type=float, nargs="+", default=[3.0, 5.0, 7.0, 9.0, 11.0, 16.0])
     ap.add_argument("--splits", nargs="+", default=["train", "test"])
     ap.add_argument("--results", type=Path)
+    ap.add_argument("--n-action-steps", type=int, default=8,
+                    help="actions executed per predicted chunk (8 = the checkpoints' and §5's; 1 = REPORT §13)")
     args = ap.parse_args()
     from policy_runner import PolicyRunner
 
@@ -109,7 +112,7 @@ def main():
     if results.exists():  # resume: skip rollouts already written
         done = {(r["split"], r["setpoint"], r["rollout"]) for r in map(json.loads, results.open())}
     timeout = timeout_s()
-    policy = PolicyRunner(args.checkpoint)
+    policy = PolicyRunner(args.checkpoint, n_action_steps=args.n_action_steps)
     po = PolicyObservation(imperfect_ft=args.imperfect_ft)
     env = WipeEnv(render=True)
     for split in args.splits:
@@ -121,7 +124,8 @@ def main():
                 seed = SEED_BASE[split] + i
                 row = rollout(env, policy, po, seed, sample_episode(seed, SPLITS[split]), sp, timeout)
                 row.update({"model": args.name, "imperfect_ft": args.imperfect_ft, "split": split, "setpoint": sp,
-                            "rollout": i, "seed": seed, "timeout_s": timeout})
+                            "rollout": i, "seed": seed, "timeout_s": timeout,
+                            "n_action_steps": policy.n_action_steps})
                 with results.open("a") as f:
                     f.write(json.dumps(row) + "\n")
                 n_ok += row["success"]

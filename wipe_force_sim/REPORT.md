@@ -406,3 +406,74 @@ Follow-up (Raman's go, 2026-11-18; brief `~/atlas_scratch/wipe_force_nas1_brief.
   - `tracking_error_per_setpoint_vs_base_nas1.png`: nas8 faded with nas1 overlaid.
   - `paired_diff_imperfect_nas1.png` and `paired_diff_perfect_nas1.png`, made with `report_figures/scripts/paired_diff_imperfect.py` (copied from `~/atlas_scratch/`, plus an optional `perfect` argument).
 - **Runtime:** measured first. One nas1 rollout (7 N, full 55 s timeout) took ~80 s while A/B were running, ~3× a nas8 rollout. A/B already used 68% of the GPU, so nas1 runs after A/B, not alongside them.
+
+### 13b. Results
+Sources:
+- Rollouts: `results/eval/{wf_100,wf_c_100,wf_imp_100,wf_imp_c_100}_nas1.jsonl` (`eval.py --n-action-steps 1`, 240 rollouts per model, every row `n_action_steps` = 1). Run as 8 processes (model × split, merged train then test).
+- Analysis: `results/analysis_nas1/summary.json` and `per_split.json` (`analyze.py --suffix _nas1`), and `results/analysis_nas1/nas1_vs_nas8.json` (`nas1_compare.py`). The nas8 numbers are §5's (`results/eval/<run>.jsonl`, `results/analysis/summary.json`).
+- Figures: `report_figures/tracking_error_per_setpoint_nas1.png`, `tracking_error_per_setpoint_vs_base_nas1.png`, `paired_diff_imperfect_nas1.png`, `paired_diff_perfect_nas1.png`, plus `achieved_vs_commanded_nas1.png` and `tracking_error_spread_and_paired_diff_nas1.png` from `analyze.py`.
+
+**1. Tracking error, nas1 − nas8, paired by scene** (N, mean [95% CI]; `nas1_vs_nas8.json`, `diff_mean` / `diff_ci`; glitched pairs dropped):
+
+| Model | 3 N | 5 N | 7 N | 9 N | 11 N | 16 N | pooled (nas8 → nas1) |
+|---|---|---|---|---|---|---|---|
+| ctrl, perfect | **−0.40 [−0.75, −0.04]** | −0.13 [−0.62, 0.38] | +0.36 [−0.26, 1.02] | +0.43 [−0.31, 1.22] | **+1.45 [0.60, 2.44]** | +0.66 [−0.50, 2.02] | **+0.37 [0.05, 0.71]** (1.92 → 2.29, n = 221) |
+| instr, perfect | **−0.39 [−0.67, −0.12]** | +0.20 [−0.08, 0.53] | −0.18 [−0.63, 0.16] | +0.51 [−0.07, 1.21] | +0.09 [−1.05, 1.22] | −0.25 [−1.14, 0.92] | −0.01 [−0.29, 0.29] (1.79 → 1.78, n = 226) |
+| ctrl, imperfect | **−1.50 [−2.17, −0.92]** | **−0.93 [−1.55, −0.36]** | −0.61 [−1.37, 0.15] | −0.06 [−0.74, 0.68] | −0.18 [−1.08, 0.66] | +0.77 [−0.10, 1.64] | **−0.47 [−0.78, −0.16]** (3.58 → 3.10, n = 205) |
+| instr, imperfect | **−0.96 [−1.36, −0.57]** | **−1.04 [−1.56, −0.53]** | −0.43 [−1.04, 0.23] | +0.50 [−0.13, 1.14] | +0.24 [−0.67, 1.13] | **+2.20 [0.74, 3.67]** | +0.06 [−0.30, 0.43] (4.05 → 4.11, n = 223) |
+
+- Re-planning every step does **not** close the gap to the expert. Every model stays at 2–10× the expert's p90 at every setpoint (figure).
+- The error falls only at the low setpoints. At 3 N it drops for all 4 models (−0.4 N perfect, −1.0 to −1.5 N imperfect), and at 5 N for the imperfect pair.
+- **Imperfect pair, low setpoints:** most of that gain is the removal of their over-press. The mean load at 3 N drops from 5.44 to 3.62 N (ctrl) and from 4.82 to 3.78 N (instr) (`ordering.mean_load_per_setpoint`).
+- **High setpoints:** the error rises or stays the same.
+  - The perfect pair presses less (ctrl at 11 N: 10.26 → 9.37 N).
+  - `wf_imp_c_100` loses its high-force range: its mean load is 9.54 N at 11 N and 8.65 N at 16 N (nas8: 11.18 / 16.86 N). The ordering breaks for it: Spearman ρ 0.77 and slope 0.44, against 1.00 / 0.96 at nas8. The other 3 models keep ρ = 1.00, with slopes 0.80 / 0.94 / 0.72.
+
+**2. Instr − ctrl at nas1** (`summary.json`, `pairs`; figures `paired_diff_{perfect,imperfect}_nas1.png`), with nas8 (§5) in brackets:
+- **Perfect F/T:**
+
+  | | 3 N | 5 N | 7 N | 9 N | 11 N | 16 N |
+  |---|---|---|---|---|---|---|
+  | nas1 | −0.20 [−0.50, 0.10] | +0.37 [−0.12, 0.82] | **−0.82 [−1.50, −0.22]** | −0.24 [−0.95, 0.45] | −0.73 [−1.77, 0.28] | **−1.48 [−2.50, −0.49]** |
+  | nas8 | −0.21 | +0.04 | −0.22 | −0.24 | +0.62 | −0.26 |
+
+  The instrumented arm is better at 7 and 16 N, with the CIs excluding 0 (uncorrected). This is mostly because the control gets worse at nas1 (comparison 1), not because the instrumented arm improves.
+- **Imperfect F/T:**
+
+  | | 3 N | 5 N | 7 N | 9 N | 11 N | 16 N |
+  |---|---|---|---|---|---|---|
+  | nas1 | +0.21 [−0.15, 0.61] | +0.24 [−0.07, 0.60] | +0.10 [−0.33, 0.57] | **+1.43 [0.81, 2.06]** | +0.51 [−0.28, 1.44] | **+3.31 [2.19, 4.51]** |
+  | nas8 | −0.31 | +0.40 | +0.19 | +0.91 | −0.02 | +1.68 |
+
+  The same two setpoints as at nas8 come out worse for the instrumented arm, and at nas1 by more.
+
+**3. Success** (`nas1_vs_nas8.json`, `mcnemar` / `nas1`; `summary.json`, `pairs.*.mcnemar`):
+- **Perfect pair:** success roughly halves. ctrl 23 → 11 of 240 (nas8-only 20, nas1-only 8, McNemar p = 0.036). instr 29 → 10 (25 vs 6, p = 0.0009). At nas1, instr vs ctrl is 10 vs 11 (discordant 7 vs 8, p = 1.0).
+- **Imperfect pair:** 0 at both nas1 and nas8.
+- **Why success falls:** the rule needs coverage ≥ 90%, and coverage falls (ctrl 0.93 → 0.85, instr 0.93 → 0.86) as lift-offs rise. Only at 3 N does success not fall (0 → 2 ctrl, 4 → 2 instr).
+
+**4. Side effects** (`nas1_vs_nas8.json`, `nas8` / `nas1`, all 240 rollouts per model). Each cell is nas8 → nas1.
+
+| Model | Rollouts with any lift-off | Lift-off steps per rollout | First-contact peak / setpoint (median) | Aborts | Glitches | No contact |
+|---|---|---|---|---|---|---|
+| ctrl, perfect | 100 → 179 | 34.8 → 57.9 | 1.36 → 1.13 | 1 → 2 | 6 → 19 | 11 → 26 |
+| instr, perfect | 115 → 163 | 34.9 → 42.4 | 1.31 → 1.16 | 2 → 0 | 9 → 11 | 11 → 18 |
+| ctrl, imperfect | 89 → 209 | 28.2 → 67.7 | 1.55 → 1.46 | 3 → 2 | 6 → 35 | 6 → 9 |
+| instr, imperfect | 108 → 200 | 38.2 → 61.9 | 1.70 → 1.70 | 8 → 2 | 8 → 15 | 7 → 15 |
+
+- **Lift-offs:** nas1 roughly doubles the rollouts with a lift-off for every model. This is the jitter the design anticipated: per-step re-sampling switches the predicted press between steps, and the tool loses contact more often.
+- **First-contact overshoot:** smaller for 3 of 4 models, since they can now brake within one step.
+- **Aborts:** at most 2 per model.
+- **Glitches:** they rise, most for `wf_imp_100`. Excluding train #18 (6 per model in both runs), 49 of the 55 nas1 glitches have a load below −1 N, and 47 a load beyond ±100 N, the same MuJoCo blow-up as §8's (`results/eval/*_nas1.jsonl`, `loads`). The rest are the wrist rule. So they are real physics instabilities, which the jerkier tool motion triggers more often, not the rule firing on jitter.
+- **Effect on the comparisons:** as in §8, glitched rollouts count as failures and their pairs drop out of the force statistics. That is why the pooled n in comparison 1 is 205–226 of 240.
+
+**Interpretation (rule of 13a).**
+- **Open-loop chunking does not explain the gap to the expert.** Re-planning every step lowers the error only at 3–5 N, and mostly for the imperfect pair, which then over-presses less there. Elsewhere it changes nothing or makes things worse.
+- The cost is jitter: twice as many rollouts lift off, coverage and success fall (perfect pair 23 / 29 → 11 / 10 of 240), and glitches become more frequent. So the gap comes mostly from what the policy does not model (the expert's per-step integral correction and bump feed-forward, §13a), not from reading F/T too rarely.
+- **Arm comparison:** re-planning does not help the instrumented arm's tracking error. At nas1 it is better than the control at 7 and 16 N only because the control degrades more. With imperfect F/T the instrumented arm is worse at 9 and 16 N at both nas1 and nas8, and loses its high-force range at nas1.
+- **Practical setting:** n_action_steps = 8 stays the better choice for these checkpoints. Test B's recovery times (§12b) are not re-measured here.
+
+**Deviations from 13a:**
+- None in the design.
+- Runtime: the 8 processes together took 6.2 h (19:14–01:26) on the GPU at 100%, longer than the ~2–3 h estimate.
+- The per-split part files were merged into `results/eval/<run>_nas1.jsonl` and then deleted. They had 120 rows each, with no duplicate (split, setpoint, rollout).

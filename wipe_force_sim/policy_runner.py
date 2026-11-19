@@ -35,10 +35,17 @@ def observation_preprocessor(pobs: dict) -> dict:
 
 
 class PolicyRunner:
-    def __init__(self, checkpoint: Path, num_inference_steps: int = 10, device: str = "cuda", env_action_dims: int = 9):
+    def __init__(self, checkpoint: Path, num_inference_steps: int = 10, device: str = "cuda", env_action_dims: int = 9,
+                 n_action_steps: int | None = None):
+        """n_action_steps: actions executed per predicted chunk (None = the checkpoint's, 8); 1 = re-plan every step
+        (REPORT §13). The diffusion policy's action queue and chunk slice both read config.n_action_steps."""
         policy, pre, post = make_lerobot_policy(str(checkpoint), device=device)
         policy.config.num_inference_steps = num_inference_steps
         policy.diffusion.num_inference_steps = num_inference_steps
+        if n_action_steps is not None:
+            assert 1 <= n_action_steps <= policy.config.horizon - policy.config.n_obs_steps + 1
+            policy.config.n_action_steps = n_action_steps
+        self.n_action_steps = policy.config.n_action_steps
         self.agent = LerobotAgent(policy, device, observation_preprocessor, pre, post)
         self.action_dims = policy.config.output_features["action"].shape[0]
         self.env_action_dims = env_action_dims
