@@ -464,7 +464,7 @@ Sources:
 - **Lift-offs:** nas1 roughly doubles the rollouts with a lift-off for every model. This is the jitter the design anticipated: per-step re-sampling switches the predicted press between steps, and the tool loses contact more often.
 - **First-contact overshoot:** smaller for 3 of 4 models, since they can now brake within one step.
 - **Aborts:** at most 2 per model.
-- **Glitches:** they rise, most for `wf_imp_100`. Excluding train #18 (6 per model in both runs), 49 of the 55 nas1 glitches have a load below −1 N, and 47 a load beyond ±100 N, the same MuJoCo blow-up as §8's (`results/eval/*_nas1.jsonl`, `loads`). The rest are the wrist rule. So they are real physics instabilities, which the jerkier tool motion triggers more often, not the rule firing on jitter.
+- **Glitches:** they rise, most for `wf_imp_100`. Excluding train #18 (6 per model in both runs), 49 of the 56 nas1 glitches have a load below −1 N, and 47 a load beyond ±100 N, the same MuJoCo blow-up as §8's (`results/eval/*_nas1.jsonl`, `loads`). The other 7 are the wrist rule. So they are real physics instabilities, which the jerkier tool motion triggers more often, not the rule firing on jitter.
 - **Effect on the comparisons:** as in §8, glitched rollouts count as failures and their pairs drop out of the force statistics. That is why the pooled n in comparison 1 is 205–226 of 240.
 
 **Interpretation (rule of 13a).**
