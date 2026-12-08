@@ -30,6 +30,16 @@ import numpy as np
 
 from robot_imitation_glue.ur5station.plugs import sheet_holes
 
+
+def ask(prompt):
+    """input() after dropping keys typed meanwhile (e.g. window keys that also reached the terminal)."""
+    import sys
+    import termios
+
+    if sys.stdin.isatty():
+        termios.tcflush(sys.stdin, termios.TCIFLUSH)
+    return input(prompt)
+
 LEFT_ROBOT_IP = "10.42.0.163"  # arm with the gripper and the wrist camera
 # flange -> wrist camera (pendant TCP must stay 0), OpenCV Park eye-in-hand on 14 samples of
 # calibration_2026-12-08_wrist6; the fixed board lands within 1.5 mm mean / 3.3 mm max in the base frame.

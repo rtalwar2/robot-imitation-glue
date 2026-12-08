@@ -63,7 +63,7 @@ MAX_OPEN_WIDTH_M = 0.085
 
 
 def confirm(question):
-    return input(f"{question} [y/N] ").strip().lower() == "y"
+    return register_holes.ask(f"{question} [y/N] ").strip().lower() == "y"
 
 
 def capture(camera, ur_left, tcp_to_camera):

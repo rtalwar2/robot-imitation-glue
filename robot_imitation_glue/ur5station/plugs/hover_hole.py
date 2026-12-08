@@ -195,7 +195,7 @@ def main():
         hole_pose = sheet_holes.hole_pose_from_sheet(big_pose, hole)
 
     target = plan_hover(ur_left, hole, hole_pose, args.height, args.speed)
-    if input("move ur_left there? [y/N] ").strip().lower() != "y":
+    if register_holes.ask("move ur_left there? [y/N] ").strip().lower() != "y":
         print("not moving")
         return
     ur_left.move_to_tcp_pose(target, joint_speed=args.speed).wait()

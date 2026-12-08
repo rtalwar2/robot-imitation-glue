@@ -47,9 +47,8 @@ PLUG_TYPE = "big_round_black"  # plug to pick; --type overrides (--number picks 
 LUBRICATE = False  # dip the plug after the pick (--lubricate); off: the plugs are pre-dipped
 TARGET_HOLE = None  # needed only when the type fits several holes (see hover_hole --list); --hole overrides
 
-# ur_left's home from the bottle experiment (robot-imitation-glue/bottle_experiment/open_bottle_agent.py)
-# LEFT_HOME_JOINTS = np.array([0.06980903, -0.46889468, -1.61281288, -1.67641511, 1.54615736, 0.0]) backup old
-LEFT_HOME_JOINTS = np.array([0.06985383, -0.46897407, -1.61300802, -1.91576018, 1.54616928, 0.00080268])
+# ur_left's home: the big tag in view (66 cm), 2026-12-08
+LEFT_HOME_JOINTS = np.array([-1.40594, -0.29141, -1.89747, -1.83713, 1.38821, 0.12872])
 TRANSIT_JOINT_SPEED = 0.2  # rad/s: plate -> lubricant -> home -> viewpoints -> hover, all with the plug in hand
 
 # --- to tune ---
@@ -65,7 +64,7 @@ SETTLE_S = 0.5  # wait after arriving at a viewpoint before looking for the tag
 
 def wait_enter(message):
     """Enter continues, anything else (e.g. q) aborts."""
-    answer = input(f"\n=== {message} -- Enter to continue, q + Enter to abort: ").strip().lower()
+    answer = register_holes.ask(f"\n=== {message} -- Enter to continue, q + Enter to abort: ").strip().lower()
     if answer:
         raise SystemExit("aborted by the operator")
 
