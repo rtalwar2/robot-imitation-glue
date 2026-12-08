@@ -6,6 +6,7 @@ Only an operator at the station runs this (it moves the robot and the gripper, o
     python -m robot_imitation_glue.ur5station.plugs.pick_lube_hover                       # PLUG_TYPE, TARGET_HOLE
     python -m robot_imitation_glue.ur5station.plugs.pick_lube_hover --type white --hole 5
     python -m robot_imitation_glue.ur5station.plugs.pick_lube_hover --type big_oval_black --number 3
+    python -m robot_imitation_glue.ur5station.plugs.pick_lube_hover --auto      # no confirmations
 
 The target hole is checked before anything moves: the registry (sheet_holes.json) says which holes take the chosen
 plug type. If the type fits one hole, that one is used; if it fits two (white, small_oval_black), set TARGET_HOLE or
@@ -268,6 +269,7 @@ def run_to_hover(ur_left, camera, gripper, setup, args, log, at_home=None, confi
 def main():
     parser = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     add_arguments(parser)
+    parser.add_argument("--auto", action="store_true", help="no confirmations (run_to_hover confirm_phases=False)")
     args = parser.parse_args()
     setup = load_setup(args)
     print(f"plan: pick a {args.type} plug -> lubricate -> hover {args.height * 100:.0f} cm above hole "
@@ -285,7 +287,7 @@ def main():
     log_dir.mkdir(parents=True, exist_ok=True)
     log = {"stamp": stamp}
     try:
-        if run_to_hover(ur_left, camera, gripper, setup, args, log):
+        if run_to_hover(ur_left, camera, gripper, setup, args, log, confirm_phases=not args.auto):
             print("done")
     finally:
         close_camera()
