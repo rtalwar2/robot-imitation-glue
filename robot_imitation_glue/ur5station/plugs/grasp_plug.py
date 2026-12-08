@@ -20,6 +20,7 @@ Only an operator at the station runs this (it moves the robot and the gripper):
 """
 
 import argparse
+import functools
 import json
 import time
 from pathlib import Path
@@ -75,9 +76,33 @@ def capture(camera, ur_left, tcp_to_camera):
     return image_bgr, np.median(np.stack(depths), axis=0), camera_pose
 
 
+@functools.cache
+def load_detector():
+    """SAM 3 (loads in ~10 s, so call it before the robot moves), or None when it cannot run here."""
+    try:
+        from robot_imitation_glue.ur5station.plugs import plug_sam3
+
+        plug_sam3.model()
+        return plug_sam3
+    except (ImportError, RuntimeError, OSError) as error:
+        print(f"[detect] SAM 3 unavailable, using the classical segmentation: {error}")
+        return None
+
+
+def detect_plugs(image_bgr):
+    detector = load_detector()
+    if detector is None:
+        return plug_segmentation.segment_plugs(image_bgr)
+    plugs = detector.segment_plugs(image_bgr)
+    n_classical = len(plug_segmentation.segment_plugs(image_bgr))
+    if n_classical != len(plugs):
+        print(f"[detect] SAM 3 finds {len(plugs)} plugs, the classical segmentation {n_classical}")
+    return plugs
+
+
 def plan(image_bgr, depth, intrinsics, camera_pose, current_rotation, plug_type, number):  # noqa: C901
     """Segment, back-project and plan; returns (plugs, chosen plug, its plan)."""
-    plugs = plug_segmentation.segment_plugs(image_bgr)
+    plugs = detect_plugs(image_bgr)
     for plug in plugs:
         plug["type"] = grasp_planning.TYPE_NAMES[plug["type_id"]]
         try:
@@ -141,7 +166,7 @@ def save_failed_capture(image_bgr, depth):
         near, far = np.percentile(depth[valid], [2, 98])
         scaled = np.clip((depth - near) / max(far - near, 1e-6) * 255, 0, 255).astype(np.uint8)
         depth_vis = np.where(valid[..., None], cv2.applyColorMap(scaled, cv2.COLORMAP_TURBO), 0).astype(np.uint8)
-    segmentation = plug_segmentation.draw(image_bgr.copy(), plug_segmentation.segment_plugs(image_bgr))
+    segmentation = plug_segmentation.draw(image_bgr.copy(), detect_plugs(image_bgr))
     cv2.imwrite(str(log_dir / f"{stamp}_failed_image.png"), image_bgr)
     cv2.imwrite(str(log_dir / f"{stamp}_failed_segmentation.png"), segmentation)
     cv2.imwrite(str(log_dir / f"{stamp}_failed_depth.png"), depth_vis)
@@ -302,6 +327,7 @@ def main():  # noqa: C901
     with open(Path(args.plate_view) / "robot_pose.json") as f:
         plate_view_joints = np.array(json.load(f)["joint_configuration"])
 
+    load_detector()
     ur_left = URrtde(ip_address=args.robot_ip)
     camera = register_holes.WristCamera(depth=True)
     gripper = None if args.plan_only else gripper_module.make_gripper()  # --plan-only never touches the gripper

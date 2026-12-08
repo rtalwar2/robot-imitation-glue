@@ -279,6 +279,7 @@ def main():
 
     from robot_imitation_glue.ur5station.plugs import gripper as gripper_module
 
+    grasp_plug.load_detector()
     ur_left = URrtde(ip_address=args.robot_ip)
     camera, close_camera = register_holes.open_wrist_camera(args.record_wrist_video)
     gripper = gripper_module.make_gripper()

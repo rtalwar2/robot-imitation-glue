@@ -12,6 +12,7 @@ resolution-markers = [
 ]
 
 [manifest]
+constraints = [{ name = "opencv-python-headless", specifier = ">4.10.0.84" }]
 overrides = [
     { name = "opencv-python", marker = "sys_platform == 'never'" },
     { name = "opencv-python-headless", marker = "sys_platform == 'never'" },
@@ -1923,12 +1924,12 @@ wheels = [
 
 [[package]]
 name = "opencv-python-headless"
-version = "4.10.0.84"
+version = "5.1.0.95"
 source = { registry = "https://pypi.org/simple" }
 dependencies = [
     { name = "numpy" },
 ]
-sdist = { url = "https://files.pythonhosted.org/packages/2f/7e/d20f68a5f1487adf19d74378d349932a386b1ece3be9be9915e5986db468/opencv-python-headless-4.10.0.84.tar.gz", hash = "sha256:f2017c6101d7c2ef8d7bc3b414c37ff7f54d64413a1847d89970b6b7069b4e1a", size = 95117755, upload-time = "2024-06-17T18:32:15.606Z" }
+sdist = { url = "https://files.pythonhosted.org/packages/6b/51/33b8c7255f3bdd920d6238aa478faf1e2136d5a51f17d826c13902ca7195/opencv_python_headless-5.1.0.95.tar.gz", hash = "sha256:9002add14b121b9a0d64dcaff48e5cac69a7987efcf2847f7db075c2d3b9633b", size = 83423991, upload-time = "2026-11-17T18:19:14.93Z" }
 
 [[package]]
 name = "opentelemetry-api"
@@ -2595,6 +2596,12 @@ teleop = [
     { name = "lerobot", extra = ["phone"] },
     { name = "pure-python-adb" },
 ]
+vision = [
+    { name = "pillow" },
+    { name = "torch", version = "2.11.0", source = { registry = "https://pypi.org/simple" }, marker = "sys_platform != 'linux'" },
+    { name = "torch", version = "2.11.0+cu128", source = { registry = "https://download.pytorch.org/whl/cu128" }, marker = "sys_platform == 'linux'" },
+    { name = "transformers" },
+]
 
 [package.dev-dependencies]
 dev = [
@@ -2621,6 +2628,7 @@ requires-dist = [
     { name = "numpy" },
     { name = "opencv-contrib-python" },
     { name = "pillow", marker = "extra == 'remote-policy'" },
+    { name = "pillow", marker = "extra == 'vision'" },
     { name = "pure-python-adb", marker = "extra == 'teleop'" },
     { name = "pynput" },
     { name = "pyrealsense2", marker = "extra == 'hardware'" },
@@ -2629,11 +2637,13 @@ requires-dist = [
     { name = "rerun-sdk" },
     { name = "scipy" },
     { name = "torch", marker = "extra == 'baseline'" },
+    { name = "torch", marker = "extra == 'vision'" },
     { name = "torchvision", marker = "extra == 'baseline'" },
     { name = "tqdm" },
+    { name = "transformers", marker = "extra == 'vision'" },
     { name = "ur-analytic-ik", marker = "extra == 'hardware'" },
 ]
-provides-extras = ["airo", "lerobot", "teleop", "baseline", "hardware", "remote-policy"]
+provides-extras = ["airo", "lerobot", "teleop", "baseline", "vision", "hardware", "remote-policy"]
 
 [package.metadata.requires-dev]
 dev = [{ name = "pytest" }]

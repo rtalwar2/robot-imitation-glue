@@ -48,7 +48,7 @@ def tray_mask(hsv):
     contours, _ = cv2.findContours(wood, cv2.RETR_EXTERNAL, cv2.CHAIN_APPROX_SIMPLE)
     mask = np.zeros(hsv.shape[:2], np.uint8)
     if contours:
-        cv2.drawContours(mask, [max(contours, key=cv2.contourArea)], -1, 255, -1)
+        cv2.drawContours(mask, [max(contours, key=cv2.contourArea)], -1, (255,), -1)
     mask = cv2.erode(mask, ellipse(TRAY_ERODE_PX))
     mask[:BORDER_PX], mask[-BORDER_PX:], mask[:, :BORDER_PX], mask[:, -BORDER_PX:] = 0, 0, 0, 0
     return mask, wood
@@ -82,7 +82,7 @@ def blobs(mask, color):
         if area / cv2.contourArea(cv2.convexHull(contour)) < MIN_SOLIDITY:
             continue
         filled = np.zeros(mask.shape, np.uint8)
-        cv2.drawContours(filled, [contour], -1, 255, -1)
+        cv2.drawContours(filled, [contour], -1, (255,), -1)
         plug = {"color": color, "mask": filled, **describe(filled)}
         if plug["axis_ratio"] <= MAX_AXIS_RATIO:
             plugs.append(plug)
@@ -97,7 +97,7 @@ def cluster_black_types(plugs, n_types=N_BLACK_TYPES, seed=0):
     scaled = (features - features.mean(0)) / (features.std(0) + 1e-9)
     cv2.setRNGSeed(seed)
     criteria = (cv2.TERM_CRITERIA_EPS + cv2.TERM_CRITERIA_MAX_ITER, 100, 1e-4)
-    _, labels, _ = cv2.kmeans(scaled, n_types, None, criteria, 20, cv2.KMEANS_PP_CENTERS)
+    _, labels, _ = cv2.kmeans(scaled, n_types, np.zeros((len(plugs), 1), np.int32), criteria, 20, cv2.KMEANS_PP_CENTERS)
     labels = labels.flatten()
     order = np.argsort([features[labels == k, 0].mean() for k in range(n_types)])
     rank = {int(k): i for i, k in enumerate(order)}
@@ -116,14 +116,19 @@ def segment_plugs(image_bgr):
     seed = ((v < BLACK_SEED_V_FRACTION * tray_v) * 255).astype(np.uint8)
     dark = ((v < BLACK_V_FRACTION * tray_v) * 255).astype(np.uint8) & cv2.dilate(seed, ellipse(BLACK_GROW_PX)) & tray
     bright = (((v > WHITE_V_FRACTION * tray_v) & (s < WHITE_S_FRACTION * tray_s)) * 255).astype(np.uint8) & tray
-    black, white = blobs(dark, "black"), blobs(bright, "white")
-    for plug in white:
+    return number(blobs(dark, "black") + blobs(bright, "white"))
+
+
+def number(plugs):
+    """Give plugs a `type_id` and a `number` (left to right, top to bottom)."""
+    black = [p for p in plugs if p["color"] == "black"]
+    for plug in plugs:
         plug["type_id"] = 0
     for plug, type_index in zip(black, cluster_black_types(black)):
         plug["type_id"] = 1 + type_index
-    plugs = sorted(white + black, key=lambda p: (round(p["center_px"][1] / 80), p["center_px"][0]))
-    for number, plug in enumerate(plugs):
-        plug["number"] = number
+    plugs = sorted(plugs, key=lambda p: (round(p["center_px"][1] / 80), p["center_px"][0]))
+    for index, plug in enumerate(plugs):
+        plug["number"] = index
     return plugs
 
 
