@@ -53,6 +53,9 @@ JOINT_SPEED = 0.3  # rad/s, moves to the plate view and the pre-grasp pose
 LINEAR_SPEED = 0.02  # m/s, the short vertical moves next to the plate (straight, so the fingers do not swing)
 N_DEPTH_FRAMES = 10
 PLATE_VIEW_JOINT_TOL_RAD = 0.01
+# a held plug sits here in the wrist image (rigid in the fingers; measured 2026-12-08, big round plug)
+HELD_PLUG_PX = (640, 590)
+HELD_CHECK_RADIUS_PX = 60  # a held plug fills ~90 px, one left on the tray below only ~48 px
 AUTO_PLAN_SHOW_S = 1.5  # pick(auto=True): how long the plan is shown (q aborts) before the grasp starts
 
 # flange -> fingertips with the tool down; an over-estimate only starts the contact descent higher. TODO: measure.
@@ -196,6 +199,18 @@ def show_plan_briefly(vis, window_name, seconds):
         cv2.destroyWindow(window_name)
 
 
+def plug_in_gripper(image_bgr, color):
+    """True if a plug of `color` fills the disc between the fingertips in the wrist image."""
+    hsv = cv2.cvtColor(image_bgr, cv2.COLOR_BGR2HSV)
+    disc = np.zeros(hsv.shape[:2], np.uint8)
+    cv2.circle(disc, HELD_PLUG_PX, HELD_CHECK_RADIUS_PX, 255, -1)
+    v, s = hsv[..., 2][disc > 0], hsv[..., 1][disc > 0]
+    scene_v, scene_s = np.median(hsv[..., 2]), np.median(hsv[..., 1])
+    if color == "white":
+        return bool(np.percentile(v, 20) > 1.3 * scene_v and np.percentile(s, 80) < 0.75 * scene_s)
+    return bool(np.percentile(v, 80) < 0.5 * scene_v)
+
+
 def shifted(pose, dz):
     out = pose.copy()
     out[2, 3] += dz
@@ -296,7 +311,7 @@ def main():  # noqa: C901
         args.lift_white, plan_only=args.plan_only,
     )  # fmt: skip
     if held is not None:
-        print("done: plug held (confirmed)" if held else "done: hold not confirmed, check the gripper")
+        print("done: plug held" if held else "done: plug not held")
 
 
 def pick(  # noqa: C901
@@ -373,7 +388,13 @@ def pick(  # noqa: C901
         if not go:
             print("aborted, not moving")
             return None
-        return execute(ur_left, gripper, plug, grasp, lift, log)
+        execute(ur_left, gripper, plug, grasp, lift, log)
+        after = camera.get_bgr()
+        held = plug_in_gripper(after, plug["color"])
+        cv2.imwrite(str(log_dir / f"{stamp}_after.png"), after)
+        log["held_in_image"] = held
+        print("[grasp] plug HELD (seen between the fingertips)" if held else "[grasp] plug NOT held (not in the image)")
+        return held
     finally:
         with open(log_dir / f"{stamp}.json", "w") as f:
             json.dump(log, f, indent=2)
