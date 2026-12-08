@@ -11,3 +11,4 @@ outputs/
 .venv/
 # plug_twin generated results (logs, plots, splats): local only
 plug_twin/out/
+calibration_*/

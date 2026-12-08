@@ -31,13 +31,8 @@ import numpy as np
 from robot_imitation_glue.ur5station.plugs import sheet_holes
 
 LEFT_ROBOT_IP = "10.42.0.163"  # arm with the gripper and the wrist camera
-# eye-in-hand ur_left TCP -> wrist camera. 2026-11-05 recalibration (calibration_2026-11-05_10:51:13, ChArUco, 16
-# samples, all with the board detected): OpenCV Park eye-in-hand on all samples; Tsai/Daniilidis agree to 1 mm. The board
-# lands within 2.6 mm mean / 4.7 mm max and 0.6 deg mean across the samples (22.9 mm mean / 57 mm max with the
-# 2026-10-29 file, kept as camera_pose_left_wrist_2026-10-29.json). Versus 2026-10-29 the camera is 37 mm further along
-# tool x and 1.6 deg less tilted. airo's own results in that folder are not usable (they were solved as eye_to_hand).
-# Older: camera_pose_left_wrist_2026-10-09.json (bottle rig). Redo it if the camera mount changes, never record the same
-# pose twice, and run airo-camera-toolkit with --mode eye_in_hand.
+# flange -> wrist camera (pendant TCP must stay 0), OpenCV Park eye-in-hand on 14 samples of
+# calibration_2026-12-08_wrist6; the fixed board lands within 1.5 mm mean / 3.3 mm max in the base frame.
 CAMERA_POSE_PATH = Path(__file__).parent / "camera_pose_left_wrist.json"
 # the wrist RealSense by serial: another RealSense (the instrumentation scene camera) may be connected too
 WRIST_CAMERA_SERIAL = "817612070315"
