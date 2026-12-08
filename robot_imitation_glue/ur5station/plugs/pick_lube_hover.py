@@ -45,7 +45,7 @@ REGISTRY_PATH = "outputs/plugs/sheet_holes.json"
 LOG_DIR = "outputs/plugs/runs"
 PLUG_TYPE = "big_round_black"  # plug to pick; --type overrides (--number picks a specific segmented plug)
 LUBRICATE = False  # dip the plug after the pick (--lubricate); off: the plugs are pre-dipped
-TARGET_HOLE = 0  # hole for it (see hover_hole --list); needed when the type fits two holes; --hole overrides
+TARGET_HOLE = None  # needed only when the type fits several holes (see hover_hole --list); --hole overrides
 
 # ur_left's home from the bottle experiment (robot-imitation-glue/bottle_experiment/open_bottle_agent.py)
 # LEFT_HOME_JOINTS = np.array([0.06980903, -0.46889468, -1.61281288, -1.67641511, 1.54615736, 0.0]) backup old
