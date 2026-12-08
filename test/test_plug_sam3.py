@@ -27,3 +27,15 @@ def test_real_tray_frames(name, black_px, white_px):
         assert len(found) == len(expected), (color, found)
         for (x, y), (ex, ey) in zip(found, sorted(expected)):
             assert abs(x - ex) < 10 and abs(y - ey) < 10
+
+
+LIGHT_PLUGS = [((544, 257), "black"), ((715, 280), "black"), ((577, 415), "black"), ((737, 424), "black"), ((499, 334), "white")]
+
+
+@pytest.mark.parametrize("name", ["0056_03.74", "0058_03.87", "0063_04.20", "0081_05.40", "0130_08.67", "0145_09.67"])
+def test_lamp_and_hand_over_the_tray(name):
+    """Frames from a 10 s plate-view recording with a lamp and a hand over the tray (2026-12-08)."""
+    plugs = plug_sam3.segment_plugs(cv2.imread(str(DATA / "lamp" / f"{name}.jpg")))
+    assert len(plugs) == len(LIGHT_PLUGS)
+    for (x, y), color in LIGHT_PLUGS:
+        assert any(abs(p["center_px"][0] - x) < 15 and abs(p["center_px"][1] - y) < 15 and p["color"] == color for p in plugs)

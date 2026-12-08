@@ -22,7 +22,11 @@ from robot_imitation_glue.ur5station.plugs import plug_segmentation as classical
 MODEL_ID = "facebook/sam3"
 PROMPT = "grommet"  # "black rubber plug" missed plugs under warm light and never found the white one
 SCORE_THRESHOLD = 0.4
+TRAY_PROMPT = "tray"  # "wooden tray" sometimes takes in the whole table
 MASK_THRESHOLD = 0.5
+# white: the plug's darkest quarter is this much brighter than the wood around it (glare on a black plug only lights
+# part of it); light test: black <= 1.03, white >= 1.87
+WHITE_CONTRAST = 1.4
 
 
 @functools.cache
@@ -47,28 +51,45 @@ def masks(image_bgr, prompt=PROMPT, threshold=SCORE_THRESHOLD):
     return list(zip(found, result["scores"].float().cpu().numpy().tolist()))
 
 
+def tray_mask(image_bgr):
+    """Convex hull of SAM 3's best tray mask, shrunk from the rim like the classical one; None if no tray is seen.
+    Unlike the wood-hue mask it survives glare and a hand over the tray."""
+    found = masks(image_bgr, prompt=TRAY_PROMPT)
+    if not found:
+        return None
+    contours, _ = cv2.findContours(max(found, key=lambda m: m[1])[0], cv2.RETR_EXTERNAL, cv2.CHAIN_APPROX_SIMPLE)
+    tray = np.zeros(image_bgr.shape[:2], np.uint8)
+    cv2.drawContours(tray, [cv2.convexHull(max(contours, key=cv2.contourArea))], -1, (255,), -1)
+    return cv2.erode(tray, classical.ellipse(classical.TRAY_ERODE_PX))
+
+
 def segment_plugs(image_bgr):
     """Same output as plug_segmentation.segment_plugs, plus a `score` per plug."""
     hsv = cv2.cvtColor(image_bgr, cv2.COLOR_BGR2HSV)
-    tray, wood = classical.tray_mask(hsv)
-    surface = (tray > 0) & (wood > 0)
-    if surface.sum() < 1000:
+    tray = tray_mask(image_bgr)
+    if tray is None:
+        tray, _ = classical.tray_mask(hsv)
+    if (tray > 0).sum() < 1000:
         return []
-    tray_v = np.median(hsv[..., 2][surface])
+    v = hsv[..., 2]
     plugs = []
-    for mask, score in masks(image_bgr):
+    for mask, score in sorted(masks(image_bgr), key=lambda m: -m[1]):
         contours, _ = cv2.findContours(mask, cv2.RETR_EXTERNAL, cv2.CHAIN_APPROX_NONE)
         if not contours:
             continue
         filled = np.zeros(mask.shape, np.uint8)
         cv2.drawContours(filled, [max(contours, key=cv2.contourArea)], -1, (255,), -1)
         plug = classical.describe(filled)
-        cx, cy = (int(v) for v in plug["center_px"])
+        cx, cy = (int(c) for c in plug["center_px"])
+        if any(p["mask"][cy, cx] for p in plugs):  # SAM 3 sometimes returns one plug twice
+            continue
         if not tray[cy, cx] or not classical.MIN_PLUG_AREA_PX <= plug["area_px"] <= classical.MAX_PLUG_AREA_PX:
             continue
         if plug["axis_ratio"] > classical.MAX_AXIS_RATIO:
             continue
-        color = "white" if np.median(hsv[..., 2][filled > 0]) > tray_v else "black"
+        ring = (cv2.dilate(filled, classical.ellipse(31)) > 0) & ~(cv2.dilate(filled, classical.ellipse(7)) > 0)
+        white = np.percentile(v[filled > 0], 25) > WHITE_CONTRAST * np.median(v[ring])
+        color = "white" if white else "black"
         plugs.append({"color": color, "mask": filled, "score": score, **plug})
     return classical.number(plugs)
 
