@@ -15,8 +15,8 @@ Only an operator at the station runs this (it moves the robot and the gripper):
    --number, the plug of the requested type with the most finger clearance is taken. The plan (fingers in yellow) is
    shown and saved; Enter executes it, q aborts.
 3. Open to the plug's width + 2 * FINGER_MARGIN_M, move above the plug, descend until the fingertips touch the
-   tray (contact.descend_until_contact), lift LIFT_*_M so they graze the tray once closed, close fully at
-   GRASP_FORCE_N and retreat RETREAT_M up. The gripper's object detection confirms the hold.
+   tray (contact.descend_until_contact), lift LIFT_*_M so they graze the tray once closed, close to the plug's width
+   minus GRASP_SQUEEZE_M at the minimum force and speed, and retreat RETREAT_M up.
 """
 
 import argparse
@@ -42,7 +42,9 @@ FINGER_AXIS = "x"  # ur_left TCP axis the fingers close along -- VERIFY
 FINGER_WIDTH_M = 0.022  # finger footprint across the closing direction, for the clearance check
 FINGER_MARGIN_M = 0.008  # free space between each open finger and the plug
 MIN_CLEARANCE_M = 0.003  # open fingers must stay this far from every other plug
-GRASP_FORCE_N = 40.0  # closes fully at this force limit and stalls on the plug (2F-85: 25-220 N)
+GRASP_SQUEEZE_M = 0.003  # close to the plug's measured width minus this: closing fully squeezed it out (13 mm)
+GRASP_FORCE_N = 25.0  # the 2F-85's minimum (25-220 N)
+GRASP_SPEED = 0.02  # m/s, the 2F-85's minimum
 PREGRASP_ABOVE_TOP_M = 0.02  # fingertips above the plug top before the descent
 TOUCH_SPEED = 0.005  # m/s, the contact descent
 CONTACT_MAX_DESCENT_M = 0.06  # no contact within this descent from the pre-grasp pose: something is wrong, abort
@@ -249,12 +251,14 @@ def execute(ur_left, gripper, plug, grasp, lift, log):
 
     ur_left.move_linear_to_tcp_pose(shifted(contact, lift), linear_speed=LINEAR_SPEED).wait()
     plug_width = grasp["open_width"] - 2 * FINGER_MARGIN_M  # the plug's measured extent along the closing direction
-    width = move_gripper_to(gripper, 0.0, force=GRASP_FORCE_N)
+    target = plug_width - GRASP_SQUEEZE_M
+    gripper.speed = GRASP_SPEED
+    width = move_gripper_to(gripper, target, force=GRASP_FORCE_N)
     confirmed = gripper.is_an_object_grasped()
-    log.update({"plug_width_m": plug_width, "closed_width_m": width, "held_confirmed": confirmed})
+    log.update({"plug_width_m": plug_width, "close_target_m": target, "closed_width_m": width, "held_confirmed": confirmed})
     print(
-        f"[grasp] plug {plug_width * 1000:.1f} mm wide, fingers stopped at {width * 1000:.1f} mm: "
-        + ("plug CONFIRMED (gripper detected an object)" if confirmed else "NO object detected")
+        f"[grasp] plug {plug_width * 1000:.1f} mm wide, closed to {width * 1000:.1f} mm (target {target * 1000:.1f}): "
+        + ("object detected" if confirmed else "no object detected (soft plug: check visually)")
     )
     ur_left.move_linear_to_tcp_pose(shifted(ur_left.get_tcp_pose(), RETREAT_M), linear_speed=LINEAR_SPEED * 2).wait()
     return confirmed
