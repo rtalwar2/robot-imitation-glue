@@ -1,0 +1,195 @@
+"""
+CRAP fingertip over airo-ipc: one process owns the serial port and publishes the latest FingerFrame on shared memory.
+
+    python -m robot_imitation_glue.ur5station.plugs.finger_ipc publish [--source /dev/ttyACM0 | capture dir | raw dump]
+    python -m robot_imitation_glue.ur5station.plugs.finger_ipc rerun
+
+The board's reader (finger_source.iter_samples) lives in the CRAP firmware repo's tools/ (CRAP_FINGER_TOOLS). Its
+camera path is IP-sensitive: use it, do not copy it here. Microphone audio is a ring buffer with a running sample count,
+so a reader that polls slower than the blocks arrive loses nothing.
+"""
+
+import argparse
+import os
+import sys
+import threading
+import time
+from dataclasses import dataclass
+from pathlib import Path
+
+import numpy as np
+from airo_ipc.cyclone_shm.idl_shared_memory.base_idl import BaseIdl
+from airo_ipc.cyclone_shm.patterns.sm_reader import SMReader, WaitingForFirstMessageException
+from airo_ipc.cyclone_shm.patterns.sm_writer import SMWriter
+from cyclonedds.domain import DomainParticipant
+
+FINGER_TOOLS = Path(os.environ.get("CRAP_FINGER_TOOLS", "~/crap_finger/tools")).expanduser()
+TOPIC = "crap_finger"
+BASES = ("100k", "10k", "1k", "100")
+MIC_RING = 32000  # 2 s at 16 kHz
+CAMERA_SHAPE = (320, 320)
+PUBLISH_HZ = 60
+
+
+@dataclass
+class FingerFrame(BaseIdl):
+    time: np.ndarray  # (1,) float64, host time of the newest sample
+    matrix: np.ndarray  # (4, 4, 4) uint16 raw ADC, one 4x4 per base in BASES
+    matrix_time: np.ndarray  # (4,) float64
+    tof_mm: np.ndarray  # (8, 8) float32
+    tof_time: np.ndarray  # (1,)
+    camera: np.ndarray  # (320, 320) uint8
+    camera_time: np.ndarray  # (1,)
+    mic: np.ndarray  # (2, MIC_RING) int16, left/right; sample n is at n % MIC_RING
+    mic_count: np.ndarray  # (1,) int64, samples written so far
+    mic_rate: np.ndarray  # (1,) int64
+    mic_time: np.ndarray  # (1,), host time of the newest mic block
+
+    @staticmethod
+    def empty():
+        return FingerFrame(
+            time=np.zeros(1), matrix=np.zeros((len(BASES), 4, 4), np.uint16), matrix_time=np.zeros(len(BASES)),
+            tof_mm=np.full((8, 8), np.nan, np.float32), tof_time=np.zeros(1),
+            camera=np.zeros(CAMERA_SHAPE, np.uint8), camera_time=np.zeros(1),
+            mic=np.zeros((2, MIC_RING), np.int16), mic_count=np.zeros(1, np.int64), mic_rate=np.zeros(1, np.int64),
+            mic_time=np.zeros(1),
+        )  # fmt: skip
+
+    def copy(self):
+        return FingerFrame(**{name: getattr(self, name).copy() for name, *_ in self.get_fields()})
+
+    def add(self, sample):
+        """Fold one finger_source Sample into the frame."""
+        t = sample.host_time
+        if sample.kind == "matrix" and sample.base in BASES:
+            i = BASES.index(sample.base)
+            self.matrix[i], self.matrix_time[i] = sample.values, t
+        elif sample.kind == "mic":
+            block = np.stack([sample.left, sample.right])
+            start = int(self.mic_count[0])
+            idx = (start + np.arange(block.shape[1])) % MIC_RING
+            self.mic[:, idx] = block
+            self.mic_count[0] = start + block.shape[1]
+            self.mic_rate[0], self.mic_time[0] = sample.sample_rate, t
+        elif sample.kind == "tof":
+            self.tof_mm[:], self.tof_time[0] = sample.depth_mm, t
+        elif sample.kind == "camera" and sample.image.shape == CAMERA_SHAPE:
+            self.camera[:], self.camera_time[0] = sample.image, t
+        else:
+            return
+        self.time[0] = max(self.time[0], t)
+
+
+def mic_since(frame, count):
+    """(new samples (2, n), new count): the audio written after sample `count` (at most one ring)."""
+    end = int(frame.mic_count[0])
+    start = max(count, end - MIC_RING)
+    return frame.mic[:, np.arange(start, end) % MIC_RING], end
+
+
+def iter_samples(source, **kwargs):
+    sys.path.insert(0, str(FINGER_TOOLS))
+    from finger_source import iter_samples as finger_samples  # ty: ignore[import-not-found]
+
+    return finger_samples(source, **kwargs)
+
+
+def publish(source="/dev/ttyACM0", rate_hz=PUBLISH_HZ, stop=None, **kwargs):
+    """Read the finger in a thread and publish the latest FingerFrame at `rate_hz` until `stop` is set."""
+    stop = stop or threading.Event()
+    frame, lock, errors = FingerFrame.empty(), threading.Lock(), []
+
+    def read():
+        try:
+            for sample in iter_samples(source, stop=stop, **kwargs):
+                with lock:
+                    frame.add(sample)
+        except Exception as error:  # noqa: BLE001  reported by the publish loop
+            errors.append(error)
+        stop.set()
+
+    writer = SMWriter(DomainParticipant(), TOPIC, FingerFrame.empty())
+    reader = threading.Thread(target=read, daemon=True)
+    reader.start()
+    while not stop.is_set():
+        with lock:
+            snapshot = frame.copy()
+        writer(snapshot)
+        time.sleep(1 / rate_hz)
+    reader.join(timeout=2)
+    if errors:
+        raise errors[0]
+
+
+class FingerReader:
+    """Latest FingerFrame from a running publisher (the constructor waits for it)."""
+
+    def __init__(self):
+        self._reader = SMReader(DomainParticipant(), TOPIC, FingerFrame.empty())
+
+    def latest(self):
+        try:
+            frame = self._reader()
+        except WaitingForFirstMessageException:
+            return None
+        return FingerFrame.copy(frame)  # ty: ignore[invalid-argument-type]
+
+
+def log_to_rerun(rate_hz=30):
+    """Subscriber: the finger streams in the Rerun viewer, on the shared "time" timeline of the volvo_demo app."""
+    import rerun as rr
+
+    rr.init("volvo_demo", spawn=True)
+    reader = FingerReader()
+    seen = {"matrix": np.zeros(len(BASES)), "tof": 0.0, "camera": 0.0}
+    mic_count = None
+    while True:
+        frame = reader.latest()
+        if frame is None:
+            time.sleep(0.1)
+            continue
+        for i, base in enumerate(BASES):
+            if frame.matrix_time[i] > seen["matrix"][i]:
+                seen["matrix"][i] = frame.matrix_time[i]
+                rr.set_time("time", timestamp=frame.matrix_time[i])
+                rr.log(f"finger/matrix/{base}/heatmap", rr.Tensor(frame.matrix[i]))
+                rr.log(f"finger/matrix/{base}/taxels", rr.Scalars(frame.matrix[i].ravel().astype(np.float64)))
+        if frame.tof_time[0] > seen["tof"]:
+            seen["tof"] = frame.tof_time[0]
+            rr.set_time("time", timestamp=seen["tof"])
+            rr.log("finger/tof/depth", rr.DepthImage(np.nan_to_num(frame.tof_mm), meter=1000.0))
+            centre = frame.tof_mm[3:5, 3:5]
+            rr.log("finger/tof/distance", rr.Scalars([float(np.nanmean(centre)) if np.isfinite(centre).any() else 0.0]))
+        if frame.camera_time[0] > seen["camera"]:
+            seen["camera"] = frame.camera_time[0]
+            rr.set_time("time", timestamp=seen["camera"])
+            rr.log("finger/camera/image", rr.Image(frame.camera))
+        if mic_count is None:
+            mic_count = int(frame.mic_count[0])
+        audio, mic_count = mic_since(frame, mic_count)
+        if audio.shape[1]:
+            rr.set_time("time", timestamp=frame.mic_time[0])
+            rms = np.sqrt(np.mean(audio.astype(np.float64) ** 2, axis=1))
+            rr.log("finger/mic/rms", rr.Scalars(rms))
+        time.sleep(1 / rate_hz)
+
+
+def main():
+    parser = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
+    parser.add_argument("command", choices=["publish", "rerun"])
+    parser.add_argument("--source", default="/dev/ttyACM0", help="serial port, capture dir or raw dump")
+    parser.add_argument("--loop", action="store_true", help="replay: loop the capture")
+    parser.add_argument("--record", help="live: also dump the raw stream to this file")
+    args = parser.parse_args()
+    try:
+        if args.command == "publish":
+            replay = not args.source.startswith("/dev/")
+            publish(args.source, loop=args.loop, **({} if replay else {"record": args.record}))
+        else:
+            log_to_rerun()
+    except KeyboardInterrupt:
+        pass
+
+
+if __name__ == "__main__":
+    main()
