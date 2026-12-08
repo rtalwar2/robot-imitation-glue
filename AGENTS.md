@@ -146,6 +146,14 @@ continue from the measured pose, and `collect_data` does not record that step. C
   pattern for new scripts, and do not commit machine-specific absolute paths as defaults.
 - Do not commit `datasets/`, `outputs/`, checkpoints or large media (see `.gitignore`).
 
+## Volvo demo branch (`volvo-demo`, capybara)
+
+Autonomous plug pick + scripted insertion on a UR5 with a Robotiq 2F-85 (one sensorised fingertip), a RealSense and a live Rerun dashboard of the fingertip streams.
+- Claude maintains this code long term. Reuse airo-mono (robots, grippers, cameras, spatial algebra) before writing anything new.
+- Keep comments short; no explanatory essays in the code.
+- Use uv for everything and type-check with `ty check`.
+- Grip widths and grasp offsets are hand-calibrated constants per plug type. The 2F-85 forward travel on closing is not modelled.
+
 ## Safety rules for agents
 
 - Never run anything under `ur5station/`, `ur3station/`, `hardware/`, `lerobot_dataset/replay_episode.py`, or the
