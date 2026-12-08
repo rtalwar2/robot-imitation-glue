@@ -28,7 +28,7 @@ from pathlib import Path
 import cv2
 import numpy as np
 
-from robot_imitation_glue.ur5station.plugs import grasp_planning, plug_segmentation, register_holes
+from robot_imitation_glue.ur5station.plugs import dashboard, grasp_planning, plug_segmentation, register_holes
 from robot_imitation_glue.ur5station.plugs.tcp import FLANGE_TO_FINGERTIPS_M
 
 LEFT_ROBOT_IP = "10.42.0.163"
@@ -260,6 +260,7 @@ def execute(ur_left, gripper, plug, grasp, lift, log):
         raise SystemExit(f"[grasp] the gripper opened only to {width * 1000:.1f} mm; not descending")
     ur_left.move_to_tcp_pose(pregrasp, joint_speed=JOINT_SPEED).wait()
     print("[grasp] above the plug; descending until contact -- keep a hand on the e-stop")
+    dashboard.phase("grasp", "descend until contact")
 
     control, receive = ur_left.rtde_control, ur_left.rtde_receive
     control.zeroFtSensor()
@@ -288,6 +289,7 @@ def execute(ur_left, gripper, plug, grasp, lift, log):
         ur_left.move_linear_to_tcp_pose(pregrasp, linear_speed=LINEAR_SPEED).wait()
         raise SystemExit(f"[grasp] contact implausible: probably hit {what}; aborted and retracted")
 
+    dashboard.phase("grasp", f"contact after {descent * 1000:.1f} mm descent")
     ur_left.move_linear_to_tcp_pose(shifted(contact, lift), linear_speed=LINEAR_SPEED).wait()
     plug_width = grasp["open_width"] - 2 * FINGER_MARGIN_M  # the plug's measured extent along the closing direction
     target = plug_width - GRASP_SQUEEZE_M
@@ -299,6 +301,7 @@ def execute(ur_left, gripper, plug, grasp, lift, log):
         f"[grasp] plug {plug_width * 1000:.1f} mm wide, closed to {width * 1000:.1f} mm (target {target * 1000:.1f}): "
         + ("object detected" if confirmed else "no object detected (soft plug: check visually)")
     )
+    dashboard.phase("grasp", f"closed to {width * 1000:.1f} mm on a {plug_width * 1000:.1f} mm plug")
     ur_left.move_linear_to_tcp_pose(shifted(ur_left.get_tcp_pose(), RETREAT_M), linear_speed=LINEAR_SPEED * 2).wait()
     return confirmed
 
@@ -360,6 +363,7 @@ def pick(  # noqa: C901
         from robot_imitation_glue.ur5station.plugs.gripper import move_gripper_to
 
         move_gripper_to(gripper, MAX_OPEN_WIDTH_M)  # closed fingers hang into the plate view
+    dashboard.phase("plate view", "detect the plugs")
     intrinsics = camera.intrinsics_matrix()
     image_bgr, depth, camera_pose = capture(camera, ur_left, tcp_to_camera)
     current_rotation = ur_left.get_tcp_pose()[:3, :3]
@@ -384,6 +388,8 @@ def pick(  # noqa: C901
     ]
     vis = draw_plan(image_bgr, plugs, plug, grasp, intrinsics, camera_pose, lines)
     cv2.imwrite(str(log_dir / f"{stamp}_plan.png"), vis)
+    dashboard.image("robot/plan", vis)
+    dashboard.phase("plan", lines[0])
     cv2.imwrite(str(log_dir / f"{stamp}_image.png"), image_bgr)
     log = {
         "stamp": stamp,
@@ -418,6 +424,8 @@ def pick(  # noqa: C901
         held = plug_in_gripper(after, plug["color"])
         cv2.imwrite(str(log_dir / f"{stamp}_after.png"), after)
         log["held_in_image"] = held
+        dashboard.image("robot/after_grasp", after)
+        dashboard.phase("hold check", "plug held" if held else "plug NOT held")
         print("[grasp] plug HELD (seen between the fingertips)" if held else "[grasp] plug NOT held (not in the image)")
         return held
     finally:

@@ -285,37 +285,48 @@ class RecordedCamera:
 
     FRAME_TIMEOUT_S = 60.0  # > WristCamera's reconnect timeout: a lost camera raises there first
 
-    def __init__(self, camera, path):
+    def __init__(self, camera, path=None, on_frame=None):
         import subprocess
         import threading
 
         self.camera = camera
         self.depth = camera.depth
-        self.path = Path(path)
-        self.path.parent.mkdir(parents=True, exist_ok=True)
+        self.on_frame = on_frame  # on_frame(bgr, unix time), from the grabbing thread (the Rerun dashboard)
         first = camera.get_bgr()
         height, width = first.shape[:2]
-        self._ffmpeg = subprocess.Popen(
-            ["ffmpeg", "-loglevel", "error", "-y", "-f", "rawvideo", "-pix_fmt", "bgr24", "-s", f"{width}x{height}",
-             "-framerate", str(getattr(camera, "fps", 15)), "-i", "-", "-c:v", "libx264", "-preset", "veryfast", "-crf", "18",
-             "-pix_fmt", "yuv420p", str(self.path)], stdin=subprocess.PIPE,
-        )  # fmt: skip
-        self._times = open(f"{self.path}.times.txt", "w")
+        self.path, self._video = None, None  # _video: (ffmpeg process, frame times file)
+        if path is not None:
+            self.path = Path(path)
+            self.path.parent.mkdir(parents=True, exist_ok=True)
+            self._video = (self._start_ffmpeg(subprocess, width, height), open(f"{self.path}.times.txt", "w"))
         self._new_frame = threading.Condition()
         self._frame = (0, first, camera.get_depth() if self.depth else None)
         self._error = None
         self._stop = False
         self._thread = threading.Thread(target=self._run, name="wrist camera recorder", daemon=True)
         self._thread.start()
-        print(f"[{camera.name}] recording to {self.path}")
+        if self.path is not None:
+            print(f"[{camera.name}] recording to {self.path}")
+
+    def _start_ffmpeg(self, subprocess, width, height):
+        return subprocess.Popen(
+            ["ffmpeg", "-loglevel", "error", "-y", "-f", "rawvideo", "-pix_fmt", "bgr24", "-s", f"{width}x{height}",
+             "-framerate", str(getattr(self.camera, "fps", 15)), "-i", "-", "-c:v", "libx264", "-preset", "veryfast", "-crf", "18",
+             "-pix_fmt", "yuv420p", str(self.path)], stdin=subprocess.PIPE,
+        )  # fmt: skip
 
     def _run(self):
         try:
             while not self._stop:
                 image = self.camera.get_bgr()
                 depth = self.camera.get_depth() if self.depth else None
-                self._times.write(f"{time.time():.4f}\n")
-                self._ffmpeg.stdin.write(image.tobytes())
+                t = time.time()
+                if self._video is not None:
+                    ffmpeg, times = self._video
+                    times.write(f"{t:.4f}\n")
+                    ffmpeg.stdin.write(image.tobytes())
+                if self.on_frame is not None:
+                    self.on_frame(image, t)
                 with self._new_frame:
                     self._frame = (self._frame[0] + 1, image, depth)
                     self._new_frame.notify_all()
@@ -347,21 +358,24 @@ class RecordedCamera:
     def close(self):
         self._stop = True
         self._thread.join(timeout=5.0)
-        self._times.close()
+        if self._video is None:
+            return
+        ffmpeg, times = self._video
+        times.close()
         try:
-            self._ffmpeg.stdin.close()
+            ffmpeg.stdin.close()
         except BrokenPipeError:
             pass
-        self._ffmpeg.wait(timeout=30.0)
+        ffmpeg.wait(timeout=30.0)
         print(f"[{self.camera.name}] recording saved: {self.path}")
 
 
-def open_wrist_camera(record_path=None, depth=True):
-    """The wrist camera, recorded to `record_path` if given. Returns (camera, close)."""
+def open_wrist_camera(record_path=None, depth=True, on_frame=None):
+    """The wrist camera, recorded to `record_path` and/or streamed to `on_frame` if given. Returns (camera, close)."""
     camera = WristCamera(depth=depth)
-    if not record_path:
+    if not record_path and on_frame is None:
         return camera, lambda: None
-    recorded = RecordedCamera(camera, record_path)
+    recorded = RecordedCamera(camera, record_path or None, on_frame)
     return recorded, recorded.close
 
 

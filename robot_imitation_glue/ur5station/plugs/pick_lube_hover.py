@@ -32,13 +32,14 @@ Phases, each waiting for Enter (q aborts) before the arm moves:
 
 import argparse
 import json
+import threading
 import time
 from pathlib import Path
 
 import cv2
 import numpy as np
 
-from robot_imitation_glue.ur5station.plugs import grasp_plug, hover_hole, register_holes, save_pose, sheet_holes
+from robot_imitation_glue.ur5station.plugs import dashboard, grasp_plug, hover_hole, register_holes, save_pose, sheet_holes
 from robot_imitation_glue.ur5station.plugs.contact import descend_until_contact
 
 LEFT_ROBOT_IP = "10.42.0.163"
@@ -214,9 +215,11 @@ def run_to_hover(ur_left, camera, gripper, setup, args, log, at_home=None, confi
         return False
     if not held:
         print("the plug is not held (wrist image); stopping")
+        dashboard.phase("stopped", "plug not held after the grasp")
         return False
 
     # 2. lubricate (skipped when the plug was lubricated beforehand)
+    dashboard.phase("lubricate", "dip" if args.lubricate else "skipped (pre-lubricated)")
     log["lubricated"] = bool(args.lubricate)
     if args.lubricate:
         if confirm_phases:
@@ -230,6 +233,7 @@ def run_to_hover(ur_left, camera, gripper, setup, args, log, at_home=None, confi
         wait_enter("phase 3/4: go home and look for the big tag")
     log["unreachable_attempts"] = []
     while True:
+        dashboard.phase("tag search", "home, find the big tag")
         big_pose = find_sheet(
             ur_left, camera, setup["registry"], tcp_to_camera, setup["viewpoints"], hole_index, at_home=at_home,
             accept_found=not confirm_phases,
@@ -239,6 +243,7 @@ def run_to_hover(ur_left, camera, gripper, setup, args, log, at_home=None, confi
             return False
         log["big_marker_pose_in_base"] = big_pose.tolist()
         hole_pose = sheet_holes.hole_pose_from_sheet(big_pose, hole)
+        dashboard.phase("tag search", f"hole {hole_index} at {np.round(hole_pose[:3, 3] * 100, 1).tolist()} cm")
 
         # 4. hover, if the robot can get there; otherwise the operator moves the sheet and the tag is found again
         try:
@@ -257,8 +262,10 @@ def run_to_hover(ur_left, camera, gripper, setup, args, log, at_home=None, confi
     if confirm_phases and not grasp_plug.confirm("phase 4/4: move ur_left to the hover pose?"):
         print("not moving")
         return False
+    dashboard.phase("hover", f"move above hole {hole_index}")
     ur_left.move_to_tcp_pose(target, joint_speed=TRANSIT_JOINT_SPEED).wait()
     reached = ur_left.get_tcp_pose()  # flange
+    dashboard.phase("hover", f"{np.linalg.norm(reached[:3, 3] - target[:3, 3]) * 1000:.1f} mm from the target")
     log["hole_pose_in_base"] = hole_pose.tolist()
     log["hover_tcp_pose"] = reached.tolist()
     print(f"hovering above hole {hole_index}, {np.linalg.norm(reached[:3, 3] - target[:3, 3]) * 1000:.1f} mm from "
@@ -270,6 +277,7 @@ def main():
     parser = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     add_arguments(parser)
     parser.add_argument("--auto", action="store_true", help="no confirmations (run_to_hover confirm_phases=False)")
+    parser.add_argument("--rerun", action=argparse.BooleanOptionalAction, default=True, help="log to the Rerun dashboard")
     args = parser.parse_args()
     setup = load_setup(args)
     print(f"plan: pick a {args.type} plug -> lubricate -> hover {args.height * 100:.0f} cm above hole "
@@ -281,7 +289,13 @@ def main():
 
     grasp_plug.load_detector()
     ur_left = URrtde(ip_address=args.robot_ip)
-    camera, close_camera = register_holes.open_wrist_camera(args.record_wrist_video)
+    if args.rerun:
+        dashboard.start()
+    camera, close_camera = register_holes.open_wrist_camera(
+        args.record_wrist_video, on_frame=dashboard.wrist_frame if args.rerun else None
+    )
+    stop_follow = threading.Event()
+    dashboard.follow_robot(ur_left, stop_follow)
     gripper = gripper_module.make_gripper()
     stamp = time.strftime("%Y%m%d_%H%M%S")
     log_dir = Path(LOG_DIR)
@@ -291,6 +305,7 @@ def main():
         if run_to_hover(ur_left, camera, gripper, setup, args, log, confirm_phases=not args.auto):
             print("done")
     finally:
+        stop_follow.set()
         close_camera()
         with open(log_dir / f"{stamp}.json", "w") as f:
             json.dump(log, f, indent=2)

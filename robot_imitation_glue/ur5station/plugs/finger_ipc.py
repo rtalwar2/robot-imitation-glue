@@ -137,9 +137,9 @@ class FingerReader:
 
 def log_to_rerun(rate_hz=30):
     """Subscriber: the finger streams in the Rerun viewer, on the shared "time" timeline of the volvo_demo app."""
-    import rerun as rr
+    from robot_imitation_glue.ur5station.plugs import dashboard
 
-    rr.init("volvo_demo", spawn=True)
+    rr = dashboard.start()
     reader = FingerReader()
     seen = {"matrix": np.zeros(len(BASES)), "tof": 0.0, "camera": 0.0}
     mic_count = None
