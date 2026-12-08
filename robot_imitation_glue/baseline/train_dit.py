@@ -22,14 +22,17 @@ camera image).
 `--architecture`: "pooled" (the small DiT: one pooled feature vector per camera) or "tokens" (closer to DiT-Block
 Policy: spatial resnet tokens, a transformer encoder, per-layer adaLN conditioning; see dit_policy.py). Its size
 arguments default to that architecture's values (pooled: hidden 256, 4 layers, 4 heads, lr 1e-4, warmup 500; tokens:
-DiT-Block Policy's hidden 512, 6 layers, 8 heads, feed-forward 2048, dropout 0.1, lr 3e-4, warmup 2000).
+DiT-Block Policy's hidden 512, 6 layers, 8 heads, feed-forward 2048, dropout 0.1, warmup 2000, but lr 1e-4 instead of
+its 3e-4, see ARCHITECTURE_DEFAULTS).
 `--image-size 0` keeps every image at its own resolution and aspect ratio (only the random crop of `--crop-ratio`);
 the default (128) resizes every image to that square, as the BC baseline.
 Modern options (all off by default): `--vision-encoder dinov3` (tokens: a DINOv3 ViT-S/16 per camera, gated weights:
 accept the DINOv3 License on Hugging Face) and `--audio-encoder ast` (tokens: the AudioSet AST on the raw
 spectrogram, normalized with the dataset's audio_stats.json), both fine-tuned at `--encoder-lr-scale` x the learning
 rate; `--ema` (the saved policy is an exponential moving average of the weights), `--time-sampling logit_normal`,
-`--bf16`.
+`--bf16`, `--pooling attention` (tokens: learned-query attention pooling of the encoder layers instead of their
+token mean, `--pool-queries`, `--pool-layers all|last`), `--image-transforms` (the colour augmentation of the lerobot Diffusion Policy configs on the cameras, not on
+the spectrogram; see IMAGE_TRANSFORMS).
 `--steps` trains for that many optimizer steps instead of `--epochs`, with a checkpoint every `--save-every-steps`
 (policy_step<N>.ckpt) and the last one as policy.ckpt.
 """
@@ -57,6 +60,32 @@ from robot_imitation_glue.baseline.policy import (
 )
 from robot_imitation_glue.baseline.train import BCDataset, LeRobotDataset, set_seed
 
+# --image-transforms: the colour augmentation of the plug lerobot Diffusion Policy configs
+# (ur5station/lerobot_train, dataset.image_transforms): per frame a random subset of up to 3 of these, in random
+# order, before the random crop. ColorJitter / lerobot's SharpnessJitter keyword arguments.
+IMAGE_TRANSFORMS = {
+    "brightness": ("ColorJitter", {"brightness": (0.8, 1.2)}),
+    "contrast": ("ColorJitter", {"contrast": (0.8, 1.2)}),
+    "saturation": ("ColorJitter", {"saturation": (0.5, 1.5)}),
+    "hue": ("ColorJitter", {"hue": (-0.05, 0.05)}),
+    "sharpness": ("SharpnessJitter", {"sharpness": (0.5, 1.5)}),
+}
+MAX_NUM_TRANSFORMS = 3
+
+
+def make_image_transforms():
+    """lerobot's ImageTransforms with IMAGE_TRANSFORMS (CHW float images in [0, 1] in, same shape out)."""
+    from lerobot.transforms import ImageTransforms
+    from lerobot.transforms.transforms import ImageTransformConfig, ImageTransformsConfig
+
+    tfs = {
+        name: ImageTransformConfig(weight=1.0, type=kind, kwargs=kwargs)
+        for name, (kind, kwargs) in IMAGE_TRANSFORMS.items()
+    }
+    return ImageTransforms(
+        ImageTransformsConfig(enable=True, max_num_transforms=MAX_NUM_TRANSFORMS, random_order=True, tfs=tfs)
+    )
+
 
 class DiTDataset(BCDataset):
     """`BCDataset` that returns a chunk of `prediction_horizon` future actions plus a validity mask.
@@ -78,10 +107,15 @@ class DiTDataset(BCDataset):
         relative_actions: bool = False,
         reference_key: str | None = None,
         raw_keys: tuple[str, ...] = (),
+        image_transforms=None,
+        transform_keys: tuple[str, ...] = (),
     ):
         super().__init__(lerobot_dataset, image_keys, state_key, action_key, image_size, crop_ratio)
         # images passed as they are, without crop or resize (spectrograms for an audio encoder: AST needs all mel bins)
         self.raw_keys = set(raw_keys)
+        # augmentation (make_image_transforms) of `transform_keys` only: the cameras, not the spectrograms
+        self.image_transforms = image_transforms
+        self.transform_keys = set(transform_keys)
         self.prediction_horizon = prediction_horizon
         self.relative_actions = relative_actions
         self.reference_key = reference_key
@@ -89,10 +123,13 @@ class DiTDataset(BCDataset):
             raise ValueError(f"reference key '{reference_key}' not found in the dataset")
 
     def preprocess_images(self, sample: dict) -> dict[str, torch.Tensor]:
-        """as BCDataset (random crop, resize), except `raw_keys`, which are only converted to CHW float."""
+        """as BCDataset (random crop, resize), except `raw_keys`, which are only converted to CHW float; with
+        image_transforms, `transform_keys` are colour-augmented first (as lerobot does, before the policy's crop)."""
         images = {}
         for key in self.image_keys:
             image = to_chw_float_image(sample[key])
+            if self.image_transforms is not None and key in self.transform_keys:
+                image = self.image_transforms(image).clamp(0.0, 1.0)
             if key not in self.raw_keys:
                 image = crop_image(image, self.crop_ratio, random_crop=True)
                 image = resize_image(image.unsqueeze(0), self.image_size).squeeze(0)
@@ -140,6 +177,8 @@ def make_dataset(args, root=None) -> DiTDataset:
         args.relative_actions,
         args.reference_key,
         raw_keys=tuple(args.audio_keys) if args.audio_encoder == "ast" else (),
+        image_transforms=make_image_transforms() if args.image_transforms else None,
+        transform_keys=tuple(key for key in args.image_keys if key not in args.audio_keys),
     )
 
 
@@ -224,7 +263,9 @@ def train(args) -> None:  # noqa: C901
 
     device = torch.device(args.device) if args.device else torch.device("cuda" if torch.cuda.is_available() else "cpu")
     # a separate pass without drop_last, so every frame contributes to the statistics
-    stats_dataloader = DataLoader(stats_dataset, batch_size=args.batch_size, shuffle=False, num_workers=args.num_workers)
+    stats_dataloader = DataLoader(
+        stats_dataset, batch_size=args.batch_size, shuffle=False, num_workers=args.num_workers
+    )
     proprio_normalizer, action_normalizer = compute_normalization_stats(stats_dataloader)
     proprio_normalizer, action_normalizer = proprio_normalizer.to(device), action_normalizer.to(device)
 
@@ -232,6 +273,7 @@ def train(args) -> None:  # noqa: C901
     sizes["time_sampling"] = args.time_sampling
     if args.architecture == "tokens":
         sizes.update(ff_dim=args.ff_dim, dropout=args.dropout, vision_encoder=args.vision_encoder)
+        sizes.update(pooling=args.pooling, pool_queries=args.pool_queries, pool_layers=args.pool_layers)
         sizes.update(audio_encoder=args.audio_encoder, audio_keys=args.audio_keys)
         if args.audio_encoder == "ast":
             # the spectrogram's time dimension (AST position embeddings) and the dataset's audio statistics
@@ -243,8 +285,8 @@ def train(args) -> None:  # noqa: C901
             raise ValueError(
                 "--vision-encoder dinov3 / --audio-encoder ast need --use-imagenet-pretrained (their weights)"
             )
-    elif args.vision_encoder != "resnet" or args.audio_encoder != "resnet":
-        raise ValueError("--vision-encoder / --audio-encoder need --architecture tokens")
+    elif args.vision_encoder != "resnet" or args.audio_encoder != "resnet" or args.pooling != "mean":
+        raise ValueError("--vision-encoder / --audio-encoder / --pooling need --architecture tokens")
     policy = make_dit_policy(
         architecture=args.architecture,
         camera_keys=args.image_keys,
@@ -268,6 +310,8 @@ def train(args) -> None:  # noqa: C901
             "lr": args.learning_rate * args.encoder_lr_scale,
         },
     ]
+    for name, group in zip(("full lr", "encoder lr"), groups):
+        print(f"{name} {group['lr']:.1e}: {sum(p.numel() for p in group['params']) / 1e6:.1f}M parameters")
     optimizer = torch.optim.AdamW([g for g in groups if g["params"]], weight_decay=args.weight_decay)
     scheduler = make_lr_scheduler(optimizer, args.warmup_steps, total_steps)
     ema = EMA(policy, args.ema_max_decay) if args.ema else None
@@ -282,10 +326,18 @@ def train(args) -> None:  # noqa: C901
             args.image_size,
             args.crop_ratio,
             extra={"relative_actions": args.relative_actions, "reference_key": args.reference_key, "step": step,
-                   "ema": ema is not None, "mix_dataset_root": args.mix_dataset_root,
+                   "ema": ema is not None, "image_transforms": args.image_transforms, "mix_dataset_root": args.mix_dataset_root,
                    "mix_ratio": args.mix_ratio if args.mix_dataset_root else 0.0},  # fmt: skip
         )
         print(f"Saved checkpoint to {path}")
+
+    run = None
+    if args.wandb_project:
+        import wandb
+
+        run = wandb.init(project=args.wandb_project, entity=args.wandb_entity, name=args.wandb_run_name or output_dir.name,
+                         config=vars(args), dir=str(output_dir))  # fmt: skip
+    window_loss, window_grad, window_n = 0.0, 0.0, 0
 
     step = 0
     for epoch in range(1, epochs + 1):
@@ -303,7 +355,7 @@ def train(args) -> None:  # noqa: C901
                 loss = policy.compute_loss(images, proprio, action, mask)
             optimizer.zero_grad(set_to_none=True)
             loss.backward()
-            torch.nn.utils.clip_grad_norm_(policy.parameters(), args.grad_clip)
+            grad_norm = torch.nn.utils.clip_grad_norm_(policy.parameters(), args.grad_clip)  # before clipping
             optimizer.step()
             scheduler.step()
             if ema is not None:
@@ -313,6 +365,13 @@ def train(args) -> None:  # noqa: C901
             n_batches += 1
             step += 1
             pbar.set_postfix(loss=f"{loss.item():.4f}")
+            if run is not None:
+                window_loss, window_grad, window_n = window_loss + loss.item(), window_grad + grad_norm.item(), window_n + 1
+                if step % args.log_every_steps == 0:
+                    lrs = scheduler.get_last_lr()
+                    run.log({"train/loss": window_loss / window_n, "train/grad_norm": window_grad / window_n,
+                             "train/lr": lrs[0], "train/encoder_lr": lrs[-1], "train/epoch": epoch}, step=step)  # fmt: skip
+                    window_loss, window_grad, window_n = 0.0, 0.0, 0
             if args.steps and step % args.save_every_steps == 0:
                 save(output_dir / f"policy_step{step}.ckpt")
             if step >= total_steps:
@@ -322,6 +381,8 @@ def train(args) -> None:  # noqa: C901
             f"Epoch {epoch:03d} | step {step} | train_loss={loss_sum / max(n_batches, 1):.6f} | "
             f"lr={scheduler.get_last_lr()[0]:.2e}"
         )
+        if run is not None:
+            run.log({"train/epoch_loss": loss_sum / max(n_batches, 1)}, step=step)
         if step >= total_steps:
             break
 
@@ -329,14 +390,18 @@ def train(args) -> None:  # noqa: C901
             save(output_dir / "policy.ckpt")
 
     save(output_dir / "policy.ckpt")
+    if run is not None:
+        run.finish()
     print("Training complete.")
 
 
 # per --architecture: the small pooled DiT's values, and DiT-Block Policy's (dit-policy experiments/agent/diffusion.yaml,
-# finetune.yaml) for the tokens DiT
+# finetune.yaml) for the tokens DiT, except its learning rate: DiT-Block Policy's 3e-4 was tuned for a ResNet18 encoder
+# at batch 150; with the DINOv3/AST encoders, batch 64 and 50 % sim data it diverged (grad norm 1e10 at step ~7.8k,
+# twice), while 1e-4 (as lerobot's diffusion policy and pusht-slim) trained cleanly (2026-11)
 ARCHITECTURE_DEFAULTS = {
     "pooled": dict(hidden_dim=256, n_layers=4, n_heads=4, learning_rate=1e-4, warmup_steps=500),
-    "tokens": dict(hidden_dim=512, n_layers=6, n_heads=8, learning_rate=3e-4, warmup_steps=2000),
+    "tokens": dict(hidden_dim=512, n_layers=6, n_heads=8, learning_rate=1e-4, warmup_steps=2000),
 }
 
 
@@ -347,11 +412,18 @@ def parse_args():
         "--image-keys", type=str, nargs="+", required=True, help="Image feature keys to use as camera inputs"
     )
     parser.add_argument(
-        "--mix-dataset-root", type=str, default=None, help="a second dataset (same keys) to co-train on, e.g. sim demos"
+        "--mix-dataset-root",
+        type=str,
+        default=None,
+        help="a second dataset (same keys) to co-train on, e.g. sim demos",
     )
     parser.add_argument(
         "--mix-ratio", type=float, default=0.5, help="with --mix-dataset-root: the fraction of samples drawn from it"
     )
+    parser.add_argument("--wandb-project", default=None, help="log training curves to this wandb project (off if unset)")
+    parser.add_argument("--wandb-entity", default=None, help="wandb entity (default: the logged-in user's)")
+    parser.add_argument("--wandb-run-name", default=None, help="wandb run name (default: the output dir's name)")
+    parser.add_argument("--log-every-steps", type=int, default=50, help="wandb: average loss/grad norm over this many steps")
     parser.add_argument("--state-key", type=str, default="observation.state", help="Proprioception feature key")
     parser.add_argument("--action-key", type=str, default="action", help="Action feature key")
     parser.add_argument("--output-dir", type=str, default="outputs/baseline-dit", help="Directory to save checkpoints")
@@ -365,6 +437,12 @@ def parse_args():
         default=0.9,
         help="Images are cropped to this fraction of their height and width before resizing: a random crop during "
         "training (augmentation), a center crop at inference. 1 disables",
+    )
+    parser.add_argument(
+        "--image-transforms",
+        action="store_true",
+        help="colour augmentation of the cameras as the lerobot Diffusion Policy configs (IMAGE_TRANSFORMS: brightness, "
+        "contrast, saturation, hue, sharpness; up to 3 per frame); not the --audio-keys",
     )
     parser.add_argument("--prediction-horizon", type=int, default=16, help="Number of future actions to predict")
     parser.add_argument("--architecture", choices=["pooled", "tokens"], default="pooled")
@@ -381,6 +459,16 @@ def parse_args():
     parser.add_argument("--ema", action="store_true", help="evaluate (save) an EMA of the weights")
     parser.add_argument("--ema-max-decay", type=float, default=0.9999)
     parser.add_argument("--bf16", action="store_true", help="bf16 autocast for the forward pass (CUDA)")
+    parser.add_argument(
+        "--pooling",
+        choices=["mean", "attention"],
+        default="mean",
+        help="tokens: how decoder block i summarises encoder layer i (attention: learned queries, AttentionPool)",
+    )
+    parser.add_argument("--pool-queries", type=int, default=8, help="tokens, --pooling attention: queries per layer")
+    parser.add_argument(
+        "--pool-layers", choices=["all", "last"], default="all", help="tokens, --pooling attention: layers pooled"
+    )
     parser.add_argument("--ff-dim", type=int, default=2048, help="tokens: transformer feed-forward width")
     parser.add_argument("--dropout", type=float, default=0.1, help="tokens: transformer dropout")
 
@@ -389,7 +477,7 @@ def parse_args():
     parser.add_argument("--num-workers", type=int, default=8)
     parser.add_argument("--steps", type=int, default=None, help="optimizer steps (instead of --epochs)")
     parser.add_argument("--save-every-steps", type=int, default=25000, help="with --steps")
-    parser.add_argument("--learning-rate", type=float, default=None, help="default: pooled 1e-4, tokens 3e-4")
+    parser.add_argument("--learning-rate", type=float, default=None, help="default: 1e-4 (both architectures)")
     parser.add_argument("--weight-decay", type=float, default=1e-4)
     parser.add_argument("--warmup-steps", type=int, default=None, help="default: pooled 500, tokens 2000")
     parser.add_argument("--grad-clip", type=float, default=10.0, help="Max gradient norm")

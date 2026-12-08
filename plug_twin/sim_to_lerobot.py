@@ -3,7 +3,7 @@ dataset's keys, so prepare_dataset builds the training data exactly as for the r
 (the twin's seat frame per episode) for prepare_dataset --seated-labels.
 
     uv run --frozen python plug_twin/sim_to_lerobot.py <out dataset dir> [--all] [--sim-dir out/sim_demos]
-    (default: only episodes that seat)
+    (default: only episodes that seat; --shard k/n writes one contiguous block, for parallel export + aggregate)
 """
 
 import argparse
@@ -60,8 +60,11 @@ def main():
     ap.add_argument("out", type=Path)
     ap.add_argument("--all", action="store_true", help="also the episodes the twin never seats")
     ap.add_argument("--sim-dir", type=Path, default=SIM_DIR)
+    ap.add_argument("--shard", default="0/1", help="k/n: write only the k-th of n contiguous blocks of the files")
     a = ap.parse_args()
     files = sorted(glob.glob(str(a.sim_dir / "ep*.npz")))
+    k_shard, n_shard = map(int, a.shard.split("/"))
+    files = list(np.array_split(np.array(files, dtype=object), n_shard)[k_shard])
     recorder, labels, n = None, {}, 0
     for f in files:
         z = np.load(f)

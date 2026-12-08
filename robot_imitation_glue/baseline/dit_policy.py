@@ -368,6 +368,30 @@ def _sinusoidal_positions(n_tokens: int, dim: int, device) -> torch.Tensor:
     return encoding[None]
 
 
+class AttentionPool(nn.Module):
+    """(B, N, d) tokens -> (B, K, d): K learned queries cross-attend to the tokens (Set Transformer PMA / SigLIP MAP
+    head). The queries start small, so the attention is ~uniform at init (about a mean of the value projections)
+    and learns where to look."""
+
+    def __init__(self, dim: int, n_queries: int = 8, n_heads: int = 8, dropout: float = 0.0):
+        super().__init__()
+        self.queries = nn.Parameter(torch.randn(1, n_queries, dim) * 0.02)
+        self.norm = nn.LayerNorm(dim)
+        self.attention = nn.MultiheadAttention(dim, n_heads, dropout=dropout, batch_first=True)
+
+    def forward(self, x: torch.Tensor, return_weights: bool = False):
+        queries = self.queries.expand(x.shape[0], -1, -1)
+        tokens = self.norm(x)
+        pooled, weights = self.attention(
+            queries, tokens, tokens, need_weights=return_weights, average_attn_weights=False
+        )
+        return (pooled, weights) if return_weights else pooled  # weights: (B, heads, K, N)
+
+
+POOLINGS = ("mean", "attention")
+POOL_LAYERS = ("all", "last")
+
+
 class DiTTokenPolicy(FlowMatchingPolicy):
     """The "tokens" DiT, closer to DiT-Block Policy (see the module docstring), trained with flow matching.
 
@@ -375,7 +399,12 @@ class DiTTokenPolicy(FlowMatchingPolicy):
     proprioception token, with a sinusoidal position encoding; a transformer encoder (post-norm, as theirs) over
     them. Decoder: `n_layers` adaLN-Zero blocks over the action tokens; block i is conditioned on
     mean(encoder layer i output) + time embedding, the output layer on the last encoder layer. The encoder does not
-    depend on the flow time, so the sampler runs it once per chunk."""
+    depend on the flow time, so the sampler runs it once per chunk.
+
+    `pooling="attention"` replaces that mean by an `AttentionPool` (`pool_queries` learned queries, flattened and
+    projected back to hidden_dim) on every encoder layer (`pool_layers="all"`) or only on the last one ("last": the
+    decoder's last block and the output layer; the other layers keep the mean). A plain mean weighs every token
+    equally, so the few tokens of the plug and the hole are diluted among ~185 DINOv3 tokens per camera."""
 
     def __init__(
         self,
@@ -399,9 +428,16 @@ class DiTTokenPolicy(FlowMatchingPolicy):
         audio_norm_std: float = 1.0,
         vision_backbone_config: dict | None = None,
         audio_backbone_config: dict | None = None,
+        pooling: str = "mean",
+        pool_queries: int = 8,
+        pool_layers: str = "all",
     ):
         super().__init__()
         assert architecture == "tokens", architecture
+        if pooling not in POOLINGS or pool_layers not in POOL_LAYERS:
+            raise ValueError(
+                f"pooling {'|'.join(POOLINGS)}, pool_layers {'|'.join(POOL_LAYERS)}: {pooling}, {pool_layers}"
+            )
         if ff_dim % hidden_dim:
             raise ValueError(f"ff_dim ({ff_dim}) must be a multiple of hidden_dim ({hidden_dim})")
         if vision_encoder not in ("resnet", "dinov3") or audio_encoder not in ("resnet", "ast"):
@@ -429,6 +465,9 @@ class DiTTokenPolicy(FlowMatchingPolicy):
             "audio_time_dim": audio_time_dim,
             "audio_norm_mean": audio_norm_mean,
             "audio_norm_std": audio_norm_std,
+            "pooling": pooling,
+            "pool_queries": pool_queries,
+            "pool_layers": pool_layers,
         }
         self.camera_keys = list(camera_keys)
         self.action_dim = action_dim
@@ -468,6 +507,16 @@ class DiTTokenPolicy(FlowMatchingPolicy):
             ]
         )
 
+        # the encoder layers whose output is attention-pooled (the others: the mean of their tokens)
+        if pooling == "attention":
+            self.pooled_layers = list(range(n_layers)) if pool_layers == "all" else [n_layers - 1]
+        else:
+            self.pooled_layers = []
+        self.pools = nn.ModuleList(
+            [AttentionPool(hidden_dim, pool_queries, n_heads, dropout) for _ in self.pooled_layers]
+        )
+        self.pool_proj = nn.ModuleList([nn.Linear(pool_queries * hidden_dim, hidden_dim) for _ in self.pooled_layers])
+
         self.timestep_encoder = TimestepEncoder(hidden_dim)
         self.action_proj = nn.Sequential(
             nn.Linear(action_dim, action_dim), nn.GELU(approximate="tanh"), nn.Linear(action_dim, hidden_dim)
@@ -479,20 +528,50 @@ class DiTTokenPolicy(FlowMatchingPolicy):
         )
         self.final_layer = FinalLayer(hidden_dim, action_dim)
 
-    def encode_observation(self, images: dict[str, torch.Tensor], proprio: torch.Tensor) -> list[torch.Tensor]:
-        """The mean of every encoder layer's output tokens: (B, hidden_dim) per layer."""
+    def _encoder_inputs(self, images: dict[str, torch.Tensor], proprio: torch.Tensor):
+        """(the encoder's input tokens (B, N, hidden_dim), [(input key, first token, end token)], proprio last)."""
         tokens = [
             self.image_proj[i](encoder(images[key])) + self.camera_emb[i]
             for i, (key, encoder) in enumerate(zip(self.camera_keys, self.encoders))
         ]
         tokens.append(self.proprio_proj(proprio)[:, None])
+        layout, start = [], 0
+        for key, t in zip(self.camera_keys + ["proprio"], tokens):
+            layout.append((key, start, start + t.shape[1]))
+            start += t.shape[1]
         x = torch.cat(tokens, dim=1)
-        x = x + _sinusoidal_positions(x.shape[1], x.shape[2], x.device)
-        means = []
-        for layer in self.encoder_layers:
+        return x + _sinusoidal_positions(x.shape[1], x.shape[2], x.device), layout
+
+    def _pool(self, layer_index: int, x: torch.Tensor, return_weights: bool = False):
+        if layer_index not in self.pooled_layers:
+            return (x.mean(dim=1), None) if return_weights else x.mean(dim=1)
+        i = self.pooled_layers.index(layer_index)
+        pooled, weights = self.pools[i](x, return_weights=True) if return_weights else (self.pools[i](x), None)
+        pooled = self.pool_proj[i](pooled.flatten(1))
+        return (pooled, weights) if return_weights else pooled
+
+    def encode_observation(self, images: dict[str, torch.Tensor], proprio: torch.Tensor) -> list[torch.Tensor]:
+        """Every encoder layer's output tokens pooled (mean, or attention pooling): (B, hidden_dim) per layer."""
+        x, _ = self._encoder_inputs(images, proprio)
+        pooled = []
+        for i, layer in enumerate(self.encoder_layers):
             x = layer(x)
-            means.append(x.mean(dim=1))
-        return means
+            pooled.append(self._pool(i, x))
+        return pooled
+
+    @torch.no_grad()
+    def attention_maps(self, images: dict[str, torch.Tensor], proprio: torch.Tensor):
+        """(attention weights (B, heads, K, N) of every attention-pooled encoder layer (in `pooled_layers` order),
+        token layout [(input key, first token, end token)]). Per camera: DINOv3 gives CLS + 4 registers, then its
+        (H/16)x(W/16) patch grid row-major; the GroupNorm resnet a ceil(H/32)xceil(W/32) grid; the proprio token is
+        last."""
+        x, layout = self._encoder_inputs(images, proprio)
+        maps = []
+        for i, layer in enumerate(self.encoder_layers):
+            x = layer(x)
+            if i in self.pooled_layers:
+                maps.append(self._pool(i, x, return_weights=True)[1])
+        return maps, layout
 
     def predict_velocity(self, noisy_actions: torch.Tensor, t: torch.Tensor, encoded: list[torch.Tensor]):
         time = self.timestep_encoder(t)

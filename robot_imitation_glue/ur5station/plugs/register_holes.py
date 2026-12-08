@@ -269,6 +269,97 @@ def put_big_tag_check(vis, big_marker, camera_pose_in_base, big_in_camera, big_s
     cv2.putText(vis, text, (10, 60), cv2.FONT_HERSHEY_SIMPLEX, 0.7, color, 2)
 
 
+class RecordedCamera:
+    """A WristCamera whose whole stream is also written to a video (--record-wrist-video), e.g. to show the pick,
+    lubricant and tag search views next to an external recording. The camera can only be opened by one process, so
+    the script that uses it has to record it.
+
+    One thread grabs every frame and hands it to ffmpeg (H.264 .mkv at the camera's nominal fps; the real time of
+    each frame, as unix time, is in `<path>.times.txt`, one line per frame). get_bgr() returns the next frame that thread grabs after the call, get_depth() the
+    depth of that same frame. close() ends the video."""
+
+    FRAME_TIMEOUT_S = 60.0  # > WristCamera's reconnect timeout: a lost camera raises there first
+
+    def __init__(self, camera, path):
+        import subprocess
+        import threading
+
+        self.camera = camera
+        self.depth = camera.depth
+        self.path = Path(path)
+        self.path.parent.mkdir(parents=True, exist_ok=True)
+        first = camera.get_bgr()
+        height, width = first.shape[:2]
+        self._ffmpeg = subprocess.Popen(
+            ["ffmpeg", "-loglevel", "error", "-y", "-f", "rawvideo", "-pix_fmt", "bgr24", "-s", f"{width}x{height}",
+             "-framerate", str(getattr(camera, "fps", 15)), "-i", "-", "-c:v", "libx264", "-preset", "veryfast", "-crf", "18",
+             "-pix_fmt", "yuv420p", str(self.path)], stdin=subprocess.PIPE,
+        )  # fmt: skip
+        self._times = open(f"{self.path}.times.txt", "w")
+        self._new_frame = threading.Condition()
+        self._frame = (0, first, camera.get_depth() if self.depth else None)
+        self._error = None
+        self._stop = False
+        self._thread = threading.Thread(target=self._run, name="wrist camera recorder", daemon=True)
+        self._thread.start()
+        print(f"[{camera.name}] recording to {self.path}")
+
+    def _run(self):
+        try:
+            while not self._stop:
+                image = self.camera.get_bgr()
+                depth = self.camera.get_depth() if self.depth else None
+                self._times.write(f"{time.time():.4f}\n")
+                self._ffmpeg.stdin.write(image.tobytes())
+                with self._new_frame:
+                    self._frame = (self._frame[0] + 1, image, depth)
+                    self._new_frame.notify_all()
+        except Exception as error:  # noqa: BLE001 -- handed to the caller of get_bgr()
+            with self._new_frame:
+                self._error = error
+                self._new_frame.notify_all()
+
+    def get_bgr(self):
+        with self._new_frame:
+            seen = self._frame[0]
+            arrived = self._new_frame.wait_for(
+                lambda: self._frame[0] > seen or self._error is not None, self.FRAME_TIMEOUT_S
+            )
+            if self._error is not None:
+                raise RuntimeError(f"{self.camera.name} recorder stopped: {self._error}") from self._error
+            if not arrived:
+                raise RuntimeError(f"no {self.camera.name} frame for {self.FRAME_TIMEOUT_S:.0f} s")
+            _, image, self._depth_of_last = self._frame
+            return image
+
+    def get_depth(self):
+        """Depth (m) of the frame returned by the last get_bgr()."""
+        return self._depth_of_last
+
+    def intrinsics_matrix(self):
+        return self.camera.intrinsics_matrix()
+
+    def close(self):
+        self._stop = True
+        self._thread.join(timeout=5.0)
+        self._times.close()
+        try:
+            self._ffmpeg.stdin.close()
+        except BrokenPipeError:
+            pass
+        self._ffmpeg.wait(timeout=30.0)
+        print(f"[{self.camera.name}] recording saved: {self.path}")
+
+
+def open_wrist_camera(record_path=None, depth=True):
+    """The wrist camera, recorded to `record_path` if given. Returns (camera, close)."""
+    camera = WristCamera(depth=depth)
+    if not record_path:
+        return camera, lambda: None
+    recorded = RecordedCamera(camera, record_path)
+    return recorded, recorded.close
+
+
 def capture(camera, ur_left, reader, tcp_to_camera, role, window_name):
     """Averages N_CAPTURE_FRAMES detections of `role` in the base frame. Returns (mean_pose, info) or (None, reason).
     For a hole capture, info also holds the same-image pose in the big tag's frame when the big tag was in view."""

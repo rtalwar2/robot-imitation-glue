@@ -202,3 +202,18 @@ def test_appending_to_a_dataset_without_the_new_features(tmp_path):
     dataset = LeRobotDataset(repo_id="test_dataset", root=tmp_path / "dataset")
     assert dataset.meta.total_episodes == 2 and dataset.meta.total_frames == 5
     assert "target_pose" not in dataset.features
+
+
+def test_episode_reward_label_is_persisted_per_episode(recorder):
+    # graded episode-level outcome (eval_plug_policy: 1 seated, 0.5 partially seated, 0 not in)
+    _record_steps(recorder, 2)
+    recorder.set_episode_reward(0.5)
+    recorder.set_episode_success(False)
+    recorder.save_episode()
+
+    _record_steps(recorder, 2)
+    recorder.save_episode()  # not labelled: the per-step default 0
+
+    dataset = _finish_and_reload(recorder)
+    reward = _saved_column(dataset, "next.reward").reshape(-1)
+    np.testing.assert_allclose(reward, [0.5, 0.5, 0.0, 0.0])

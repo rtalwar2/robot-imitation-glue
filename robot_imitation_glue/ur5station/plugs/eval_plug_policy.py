@@ -18,11 +18,15 @@ Each cycle (as collect_plug_demos):
        MAX_DISTANCE_FROM_HOLE_M from the hole
      MAX_ROLLOUT_S
      the policy's own "seated" output (a policy trained with prepare_dataset --seated-labels: an 11th action value)
-       above SEATED_THRESHOLD on SEATED_STEPS consecutive steps, before the next target is executed
+       above SEATED_THRESHOLD on --seated-steps (SEATED_STEPS) consecutive steps, before the next target is
+       executed; --seated-steps 0 never stops on it
    UR5eStation's safety checks (z < 0, reach, gripper up, MAX_TRANSLATION clip) still apply to every target.
-3. Label the rollout in the terminal: y = success (plug seated), n = failure, x = discard. With --record (default) the
-   rollout is saved as an episode of EVAL_DATASET_DIR with next.success set, with the keys of the demos (so the
-   same analysis applies), the action being the policy's absolute target and `policy_seated` its seated output.
+3. Label the rollout in the terminal: y = seated, p = partially seated, n = not in, x = discard. With --record
+   (default) the rollout is saved as an episode of EVAL_DATASET_DIR with next.success = seated and next.reward =
+   OUTCOME_REWARD of the label (1 seated, 0.5 partially seated, 0 not in) on every frame, with the keys of the demos
+   (so the same analysis applies), the action being the policy's absolute target and `policy_seated` its seated
+   output. Then an optional free-text comment (Enter: none). Label, comment and stop reason go to the cycle's log
+   (LOG_DIR) and, for a saved episode, to <dataset>/rollout_labels.jsonl (one line per episode).
 4. Enter: o opens the gripper first (if the policy still holds the plug), then the arm lifts LIFT_AFTER_M.
 
 The policy input is built here exactly as `prepare_dataset --action umi --state relative_eef --state-extras
@@ -62,13 +66,17 @@ RELEASE_WIDTH_M = 0.040  # "o" before the lift opens the gripper to this (the de
 GRIPPER_DEADBAND_M = 0.002  # policy gripper targets closer than this to the last command are not sent
 
 # rollout limits
-MAX_ROLLOUT_S = 90.0  # the demos took up to ~75 s
+# as the bottle protocol (§1.8): 2x the median demo duration rounded up to the next 5 s. The training set
+# plugs_light_umi_rel: median 51 s (30-65 s, 11 demos) -> 102 -> 105 s. Fixed 2026-11-12, same for every policy.
+MAX_ROLLOUT_S = 105.0
 MAX_FORCE_N = 120.0  # |force| of wrench_corrected
 MAX_TARGET_STEP_M = 0.025
 MAX_DISTANCE_FROM_HOLE_M = 0.20
+# operator label -> next.reward of the recorded episode (next.success = seated only)
+OUTCOME_REWARD = {"y": 1.0, "p": 0.5, "n": 0.0}
 STOP_ON_SEATED = True  # stop when the policy predicts the plug is seated (policies with a seated output)
 SEATED_THRESHOLD = 0.5
-SEATED_STEPS = 2
+SEATED_STEPS = 2  # --seated-steps; the 2026-11-12 real-only runs used 2
 
 WRIST_KEY, SCENE_KEY = "observation.images.wrist_image", "observation.images.scene_image"
 AUDIO_KEY, STATE_KEY, EEF_POSE_KEY = "observation.audio.spectogram_values", "observation.state", "observation.eef_pose"
@@ -165,6 +173,12 @@ def load_policy(kind, checkpoint, device=DEVICE, inference_steps=INFERENCE_STEPS
     return agent, inputs, config.input_features[STATE_KEY].shape[0]
 
 
+def recorded_action(action, gripper):
+    """The recorded action: the policy's [xyz, rot6d] target + the gripper width actually sent, float32 (the dataset's
+    dtype; the deadband's gripper command is a Python float, which np.append would turn into float64)."""
+    return np.append(np.asarray(action[:9], np.float32), np.float32(gripper)).astype(np.float32)
+
+
 def rollout_stop_reason(observation, new_pose, previous_target, hole_pose, elapsed_s):
     """Why the rollout must stop before executing `new_pose` (4x4), or None."""
     force = float(np.linalg.norm(np.asarray(observation["wrench_corrected"])[:3]))
@@ -193,7 +207,9 @@ def wait_for_start(env, window):
         time.sleep(0.05)
 
 
-def policy_rollout(env, agent, policy_observation, recorder, hole_pose, frequency=FREQUENCY):  # noqa: C901
+def policy_rollout(  # noqa: C901
+    env, agent, policy_observation, recorder, hole_pose, frequency=FREQUENCY, seated_steps_to_stop=SEATED_STEPS
+):
     """Run the policy from the current pose until the operator or a limit stops it.
 
     Returns (reason it stopped, number of executed steps, recording: whether an episode is open in `recorder`)."""
@@ -205,6 +221,11 @@ def policy_rollout(env, agent, policy_observation, recorder, hole_pose, frequenc
     control_period = 1.0 / frequency
     recording, n_steps, seated_steps = False, 0, 0
     try:
+        # warm-up inference (CUDA kernels, cuDNN autotuning: the first call took ~300 ms, 3 control periods) while
+        # the arm holds the hover pose, so the rollout's first chunk is not late; the result is discarded
+        policy_observation.reset()
+        agent.reset()
+        agent.get_action(policy_observation.step(env.get_observations(), hole_pose))
         if not wait_for_start(env, window):
             return "skipped", 0, False
         agent.reset()
@@ -230,7 +251,7 @@ def policy_rollout(env, agent, policy_observation, recorder, hole_pose, frequenc
             demos.log_step({**observation, **hole}, recording, n_steps, "policy", gripper_target=action[9])
             if key in STOP_KEYS:
                 return "operator", n_steps, recording
-            if STOP_ON_SEATED and seated_steps >= SEATED_STEPS:
+            if STOP_ON_SEATED and seated_steps_to_stop > 0 and seated_steps >= seated_steps_to_stop:
                 return "policy: seated", n_steps, recording
             new_pose, new_gripper = policy_action_to_abs_se3_converter(None, None, action)
             reason = rollout_stop_reason(observation, new_pose, target_pose, hole_pose, time.time() - start)
@@ -238,7 +259,12 @@ def policy_rollout(env, agent, policy_observation, recorder, hole_pose, frequenc
                 return reason, n_steps, recording
             if abs(new_gripper - env._last_gripper_command) < GRIPPER_DEADBAND_M:
                 new_gripper = env._last_gripper_command
-            executed = env.act(robot_pose_se3=new_pose, gripper_pose=new_gripper, timestamp=cycle_end)
+            # the servo duration is one control period from NOW (as collect_plug_demos): from the cycle start it is 0
+            # whenever the inference of a new chunk overran the period, and servoL with t = 0 stops the UR
+            # (C271A1 "runtime is too much behind")
+            executed = env.act(
+                robot_pose_se3=new_pose, gripper_pose=new_gripper, timestamp=time.time() + control_period
+            )
             if executed is False:
                 target_pose = env.get_robot_pose_se3()  # refused by the safety checks: not executed, not recorded
             else:
@@ -247,7 +273,7 @@ def policy_rollout(env, agent, policy_observation, recorder, hole_pose, frequenc
                 if recording:
                     targets = target_observation(new_gripper, target_pose=new_pose)
                     step = {**observation, **targets, **hole, "policy_seated": np.array([seated], dtype=np.float32)}
-                    recorder.record_step(step, np.append(action[:9], new_gripper))
+                    recorder.record_step(step, recorded_action(action, new_gripper))
             time.sleep(max(0.0, cycle_end - time.time()))
     except BaseException:
         if recording:
@@ -259,11 +285,52 @@ def policy_rollout(env, agent, policy_observation, recorder, hole_pose, frequenc
 
 
 def label_rollout():
-    """y / n / x from the operator."""
+    """y (seated) / p (partially seated) / n (not in) / x (discard) from the operator."""
     while True:
-        answer = input("\n=== plug seated? y = success, n = failure, x = discard the rollout: ").strip().lower()
-        if answer in ("y", "n", "x"):
+        answer = (
+            input("\n=== plug seated? y = seated, p = partially seated, n = not in, x = discard the rollout: ")
+            .strip()
+            .lower()
+        )
+        if answer in ("y", "p", "n", "x"):
             return answer
+
+
+def ask_comment():
+    """Optional free-text note on the rollout ('' = none)."""
+    return input("=== comment (optional, Enter: none): ").strip()
+
+
+def append_rollout_label(dataset_dir, episode, label, comment, stopped, checkpoint, seated_steps=None):
+    """One JSON line per saved episode in <dataset_dir>/rollout_labels.jsonl."""
+    entry = {
+        "episode": episode, "label": label, "outcome": OUTCOME_REWARD[label], "comment": comment,
+        "stopped": stopped, "checkpoint": str(checkpoint), "time": time.strftime("%Y-%m-%d %H:%M:%S"),
+    }  # fmt: skip
+    if seated_steps is not None:
+        entry["seated_steps"] = seated_steps
+    with open(Path(dataset_dir) / "rollout_labels.jsonl", "a") as f:
+        f.write(json.dumps(entry) + "\n")
+    return entry
+
+
+def saved_labels(dataset_dir, checkpoint):
+    """The y / p / n labels already in <dataset_dir>/rollout_labels.jsonl, so the count continues across sessions;
+    warns if the dataset holds rollouts of another checkpoint."""
+    path = Path(dataset_dir) / "rollout_labels.jsonl"
+    if not path.exists():
+        return []
+    entries = [json.loads(line) for line in path.read_text().splitlines() if line.strip()]
+    others = sorted({e["checkpoint"] for e in entries} - {str(checkpoint)})
+    if others:
+        print(f"WARNING: {dataset_dir} also has rollouts of {others}: they are counted too")
+    return [e["label"] for e in entries]
+
+
+def results_summary(results):
+    """'2 seated, 1 partial, 3 not in / 6' from the y / p / n labels."""
+    counts = {label: sum(r == label for r in results) for label in OUTCOME_REWARD}
+    return f"{counts['y']} seated, {counts['p']} partial, {counts['n']} not in / {len(results)}"
 
 
 def main():  # noqa: C901
@@ -280,6 +347,10 @@ def main():  # noqa: C901
         help="record the scene camera even if the policy does not use it (automatic seated scoring)",
     )  # fmt: skip
     parser.add_argument("--confirm-each-phase", action="store_true", default=demos.CONFIRM_EACH_PHASE)
+    parser.add_argument(
+        "--seated-steps", type=int, default=SEATED_STEPS if STOP_ON_SEATED else 0,
+        help="stop after this many consecutive steps with the policy's seated output > SEATED_THRESHOLD (0: never)",
+    )  # fmt: skip
     args = parser.parse_args()
     setup = pick_lube_hover.load_setup(args)
     hole = setup["hole"]
@@ -324,15 +395,20 @@ def main():  # noqa: C901
         )  # fmt: skip
     log_dir = Path(LOG_DIR)
     log_dir.mkdir(parents=True, exist_ok=True)
-    results = []
+    results = saved_labels(args.dataset, args.checkpoint) if args.record else []
+    if results:
+        print(f"{args.dataset}: {results_summary(results)} recorded in earlier sessions")
     try:
         cycle = 0
         while True:
             cycle += 1
             stamp = time.strftime("%Y%m%d_%H%M%S")
-            log = {"stamp": stamp, "cycle": cycle, "policy": args.policy, "checkpoint": str(args.checkpoint)}
+            log = {
+                "stamp": stamp, "cycle": cycle, "policy": args.policy, "checkpoint": str(args.checkpoint),
+                "seated_steps": args.seated_steps,
+            }  # fmt: skip
             prompt = "plate and sheet ready (plug out of the hole)? Enter starts the cycle, q + Enter stops: "
-            if input(f"\n=== cycle {cycle} ({sum(r == 'y' for r in results)}/{len(results)} so far): {prompt}") == "q":
+            if input(f"\n=== cycle {cycle} ({results_summary(results)} so far): {prompt}") == "q":
                 break
             try:
                 env.wrench_bias_captured = False
@@ -348,12 +424,15 @@ def main():  # noqa: C901
                 log["wrench_bias"] = env.wrench_bias.tolist()
                 hole_pose = np.asarray(log["hole_pose_in_base"])
                 demos.log_status(f"cycle {cycle}: hovering above hole {hole['index']} -- Enter starts the policy")
-                reason, n_steps, recording = policy_rollout(env, agent, policy_observation, recorder, hole_pose)
+                reason, n_steps, recording = policy_rollout(
+                    env, agent, policy_observation, recorder, hole_pose, seated_steps_to_stop=args.seated_steps
+                )
                 print(f"[rollout] stopped: {reason} after {n_steps} steps")
                 log.update({"stopped": reason, "steps": n_steps})
                 if reason != "skipped":
                     label = label_rollout()
                     log["label"] = label
+                    log["comment"] = ask_comment() if label != "x" else ""
                     if label != "x":
                         results.append(label)
                     if recording:
@@ -361,8 +440,18 @@ def main():  # noqa: C901
                             recorder.delete_episode()
                         else:
                             recorder.set_episode_success(label == "y")
+                            recorder.set_episode_reward(OUTCOME_REWARD[label])
                             recorder.save_episode()
                             log["episode"] = recorder.n_recorded_episodes - 1
+                            append_rollout_label(
+                                args.dataset,
+                                log["episode"],
+                                label,
+                                log["comment"],
+                                reason,
+                                args.checkpoint,
+                                seated_steps=args.seated_steps,
+                            )
             finally:
                 with open(log_dir / f"{stamp}.json", "w") as f:
                     json.dump(log, f, indent=2)
@@ -382,7 +471,7 @@ def main():  # noqa: C901
         if scene_publisher is not None:
             scene_publisher.stop()
         gripper.shutdown()
-        print(f"done: {sum(r == 'y' for r in results)} / {len(results)} successes ({args.checkpoint})")
+        print(f"done: {results_summary(results)} ({args.checkpoint})")
 
 
 if __name__ == "__main__":

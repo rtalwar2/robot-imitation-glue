@@ -73,8 +73,8 @@ from robot_imitation_glue.ur5station.plugs import pick_lube_hover, register_hole
 from robot_imitation_glue.ur5station.ur5_robot_env import UR5eStation
 
 PLUG_TYPE = "big_round_black"
-LUBRICATE = False  # the plugs are dipped in the soapy solution beforehand; --lubricate adds the dip after the pick
-DATASET_DIR = f"datasets/plugs_{PLUG_TYPE}_{date.today().isoformat()}_sensors"  # with the SensorCommDDS streams
+LUBRICATE = True  # the plugs are dipped in the soapy solution beforehand; --lubricate adds the dip after the pick
+DATASET_DIR = f"datasets/plugs_{PLUG_TYPE}_{date.today().isoformat()}_sensors_light"  # with the SensorCommDDS streams
 LOG_DIR = "outputs/plugs/demos"
 FREQUENCY = 10  # Hz, control and recording
 WRIST_IMAGE_SIZE = (320, 180)  # (width, height): the 1280x720 wrist frame, aspect kept
@@ -109,6 +109,16 @@ PHONE_PRECISION_SCALE = 0.25  # "precision" toggle on: motion scaled by this too
 # left-controller buttons in VrTeleopDevice's raw state
 X_INDEX, Y_INDEX, ENABLED_INDEX = 22, 23, 26
 GRIPPER_COMMAND_TOL_M = 0.0005
+# the Schunk EGK sometimes stops short when a close is re-targeted while the fingers move (a policy re-targets every
+# step): eval 2026-11-10 stopped at 11.8 / 5.2 mm for 1.0 / 0.8 mm commanded, with nothing between the fingers, and
+# since the target did not change it was never sent again (in teleop: "open slightly, then close"). An EMPTY close
+# that stalls short is re-sent, alternating with a small opening nudge; never while the plug can be in the gripper.
+STALL_EMPTY_TARGET_M = 0.015  # only targets below this (the plug grip is ~24 mm)
+STALL_EMPTY_WIDTH_M = 0.020  # and only while the fingers are already narrower than this: nothing is held
+STALL_TOL_M = 0.001  # "short of the target" / "not moving"
+STALL_RETRY_S = 0.5  # stalled this long before each retry
+STALL_NUDGE_M = 0.003  # the opening nudge
+STALL_MAX_RETRIES = 6
 # SensorCommDDS (run_sensors.sh): record the microphone spectrogram and the plug puck's ToF sensors
 RECORD_SPECTROGRAM = True
 RECORD_TOF = False  # the plug puck's ToF topic is not used in these demos
@@ -248,9 +258,34 @@ class PlugStation(UR5eStation):
         every cycle would end the force-limited grip on the compliant plug (it then just holds position)."""
         last = getattr(self, "_last_gripper_command", None)
         if last is not None and abs(width - last) < GRIPPER_COMMAND_TOL_M:
+            self._retry_stalled_close(last)
             return
         self._last_gripper_command = width
+        self._stall_retries, self._stall_width, self._stall_since = 0, None, None
         super().servo_gripper(width)
+
+    def _retry_stalled_close(self, target, now=None):
+        """Re-send an empty close that stalled short of `target` (see STALL_*), alternating with an opening nudge."""
+        if target > STALL_EMPTY_TARGET_M or getattr(self, "_stall_retries", 0) >= STALL_MAX_RETRIES:
+            return
+        now = time.monotonic() if now is None else now
+        width = float(np.asarray(self.gripper.get_current_width()).ravel()[0])
+        if width - target <= STALL_TOL_M or width > STALL_EMPTY_WIDTH_M:
+            self._stall_width = None  # arrived, or something may be between the fingers
+            return
+        if self._stall_width is None or abs(width - self._stall_width) > STALL_TOL_M:
+            self._stall_width, self._stall_since = width, now  # still moving: (re)start the stall clock
+            return
+        if now - self._stall_since < STALL_RETRY_S:
+            return
+        self._stall_retries += 1
+        nudge = self._stall_retries % 2 == 0  # 1st retry: re-send the close; 2nd: open a little; 3rd: close; ...
+        command = min(width + STALL_NUDGE_M, STALL_EMPTY_WIDTH_M) if nudge else target
+        print(f"[gripper] stalled at {width * 1000:.1f} mm for a {target * 1000:.1f} mm close: "
+              f"{'opening to' if nudge else 're-sending'} {command * 1000:.1f} mm "
+              f"(retry {self._stall_retries}/{STALL_MAX_RETRIES})")  # fmt: skip
+        self._stall_width, self._stall_since = None, now
+        super().servo_gripper(command)
 
     def close(self):
         pass  # the robot, gripper and camera belong to the caller
@@ -591,7 +626,7 @@ def main():  # noqa: C901
         tof=args.tof,
     )  # fmt: skip
     ur_left = URrtde(ip_address=args.robot_ip)
-    camera = register_holes.WristCamera(depth=True)
+    camera, close_camera = register_holes.open_wrist_camera(args.record_wrist_video)
     scene_publisher = scene_camera = None
     if args.scene_camera:
         scene_publisher, scene_camera = start_scene_camera(args.scene_depth)
@@ -665,6 +700,7 @@ def main():  # noqa: C901
     finally:
         recorder.finish_recording()
         agent.close()
+        close_camera()
         if scene_publisher is not None:
             scene_publisher.stop()
         gripper.shutdown()

@@ -48,7 +48,8 @@ LUBRICATE = True  # dip the plug after the pick; --no-lubricate skips it (plug l
 TARGET_HOLE = 0  # hole for it (see hover_hole --list); needed when the type fits two holes; --hole overrides
 
 # ur_left's home from the bottle experiment (robot-imitation-glue/bottle_experiment/open_bottle_agent.py)
-LEFT_HOME_JOINTS = np.array([0.06980903, -0.46889468, -1.61281288, -1.67641511, 1.54615736, 0.0])
+# LEFT_HOME_JOINTS = np.array([0.06980903, -0.46889468, -1.61281288, -1.67641511, 1.54615736, 0.0]) backup old
+LEFT_HOME_JOINTS = np.array([0.06985383, -0.46897407, -1.61300802, -1.91576018, 1.54616928, 0.00080268])
 TRANSIT_JOINT_SPEED = 0.2  # rad/s: plate -> lubricant -> home -> viewpoints -> hover, all with the plug in hand
 
 # --- to tune ---
@@ -150,6 +151,12 @@ def add_arguments(parser, plug_type=PLUG_TYPE, target_hole=TARGET_HOLE, lubricat
     parser.add_argument("--plate-view", default=grasp_plug.PLATE_VIEW_DIR)
     parser.add_argument("--camera-pose", default=str(register_holes.CAMERA_POSE_PATH))
     parser.add_argument("--robot-ip", default=LEFT_ROBOT_IP)
+    parser.add_argument(
+        "--record-wrist-video",
+        default=None,
+        metavar="PATH",
+        help="also write the whole wrist camera stream to this video (.mkv; register_holes.RecordedCamera)",
+    )
     parser.add_argument(
         "--lubricate", action=argparse.BooleanOptionalAction, default=lubricate,
         help="dip the plug in the lubricant after the pick (--no-lubricate: the plug is already lubricated)",
@@ -271,7 +278,7 @@ def main():
     from robot_imitation_glue.ur5station.plugs import gripper as gripper_module
 
     ur_left = URrtde(ip_address=args.robot_ip)
-    camera = register_holes.WristCamera(depth=True)
+    camera, close_camera = register_holes.open_wrist_camera(args.record_wrist_video)
     gripper = gripper_module.make_gripper()
     stamp = time.strftime("%Y%m%d_%H%M%S")
     log_dir = Path(LOG_DIR)
@@ -281,6 +288,7 @@ def main():
         if run_to_hover(ur_left, camera, gripper, setup, args, log):
             print("done")
     finally:
+        close_camera()
         gripper.shutdown()
         with open(log_dir / f"{stamp}.json", "w") as f:
             json.dump(log, f, indent=2)

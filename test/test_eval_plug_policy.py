@@ -70,3 +70,40 @@ def test_scene_image_only_for_policies_that_use_it():
     with_scene = ev.PolicyObservation(include_scene=True).step(_observation(0.2), HOLE)
     without = ev.PolicyObservation(include_scene=False).step(_observation(0.2), HOLE)
     assert ev.SCENE_KEY in with_scene and ev.SCENE_KEY not in without
+
+
+def test_recorded_action_is_float32():
+    # the gripper deadband re-sends the last command, a Python float: np.append made the action float64, which the
+    # LeRobot dataset rejects (dtype float32) on the first recorded step
+    action = np.arange(10, dtype=np.float32)
+    for gripper in (0.024069876098632814, np.float64(0.02), np.float32(0.02)):
+        recorded = ev.recorded_action(action, gripper)
+        assert recorded.dtype == np.float32 and recorded.shape == (10,)
+        np.testing.assert_allclose(recorded[:9], action[:9])
+        assert recorded[9] == pytest.approx(gripper)
+
+
+def test_outcome_labels_and_rollout_label_file(tmp_path):
+    assert ev.OUTCOME_REWARD == {"y": 1.0, "p": 0.5, "n": 0.0}
+    assert ev.results_summary(["y", "p", "n", "n"]) == "1 seated, 1 partial, 2 not in / 4"
+    ev.append_rollout_label(tmp_path, 0, "p", "partial snap, retracted", "operator", "ckpt")
+    ev.append_rollout_label(tmp_path, 1, "y", "", "policy: seated", "ckpt", seated_steps=10)
+    import json
+
+    lines = [json.loads(line) for line in (tmp_path / "rollout_labels.jsonl").read_text().splitlines()]
+    assert [(e["episode"], e["label"], e["outcome"], e["comment"]) for e in lines] == [
+        (0, "p", 0.5, "partial snap, retracted"),
+        (1, "y", 1.0, ""),
+    ]
+    assert "seated_steps" not in lines[0] and lines[1]["seated_steps"] == 10
+
+
+def test_saved_labels_continue_the_count(tmp_path, capsys):
+    assert ev.saved_labels(tmp_path, "ckpt") == []
+    ev.append_rollout_label(tmp_path, 0, "n", "", "time limit", "ckpt")
+    ev.append_rollout_label(tmp_path, 1, "p", "", "time limit", "ckpt")
+    assert ev.saved_labels(tmp_path, "ckpt") == ["n", "p"]
+    assert "WARNING" not in capsys.readouterr().out
+    ev.append_rollout_label(tmp_path, 2, "y", "", "operator", "other_ckpt")
+    assert ev.results_summary(ev.saved_labels(tmp_path, "ckpt")) == "1 seated, 1 partial, 1 not in / 3"
+    assert "other_ckpt" in capsys.readouterr().out

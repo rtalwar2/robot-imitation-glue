@@ -276,12 +276,12 @@ def test_relative_dit_with_a_rot6d_reference_key(tmp_path, monkeypatch):
     np.testing.assert_allclose(agent._predict_chunk(observation), absolute, atol=1e-5)
 
 
-def _token_policy(camera_keys=("wrist", "audio")):
+def _token_policy(camera_keys=("wrist", "audio"), **kwargs):
     from robot_imitation_glue.baseline.dit_policy import make_dit_policy
 
     return make_dit_policy(
         architecture="tokens", camera_keys=list(camera_keys), proprio_dim=PROPRIO_DIM, action_dim=ACTION_DIM,
-        prediction_horizon=HORIZON, hidden_dim=32, n_layers=2, n_heads=2, ff_dim=64, dropout=0.0,
+        prediction_horizon=HORIZON, hidden_dim=32, n_layers=2, n_heads=2, ff_dim=64, dropout=0.0, **kwargs,
     )  # fmt: skip
 
 
@@ -444,3 +444,104 @@ def test_new_encoders_refuse_random_weights_and_bad_widths():
 
         make_dit_policy(architecture="tokens", camera_keys=["wrist"], proprio_dim=3, action_dim=3, hidden_dim=32,
                         n_layers=1, n_heads=2, ff_dim=40)  # fmt: skip
+
+
+def test_image_transforms_augment_the_cameras_not_the_spectrogram():
+    pytest.importorskip("lerobot")
+    from robot_imitation_glue.baseline.train_dit import DiTDataset, make_image_transforms
+
+    camera, spectrogram = torch.rand(3, 16, 16), torch.rand(3, 16, 16)
+
+    class FakeLeRobotDataset:
+        features = {"cam": None, "audio": None, "observation.state": None, "action": None}
+
+        def __getitem__(self, idx):
+            return {
+                "cam": camera.clone(),
+                "audio": spectrogram.clone(),
+                "observation.state": torch.zeros(4),
+                "action": torch.zeros(HORIZON, 3),
+                "action_is_pad": torch.zeros(HORIZON, dtype=torch.bool),
+            }
+
+    def images(transforms):
+        dataset = DiTDataset(FakeLeRobotDataset(), ["cam", "audio"], "observation.state", "action", 0, HORIZON,
+                             image_transforms=transforms, transform_keys=("cam",))  # fmt: skip
+        return dataset[0][0]
+
+    torch.manual_seed(0)
+    plain = images(None)
+    augmented = [images(make_image_transforms()) for _ in range(5)]
+    torch.testing.assert_close(plain["cam"], camera)
+    assert all(a["cam"].shape == camera.shape for a in augmented)
+    assert all(0.0 <= a["cam"].min() and a["cam"].max() <= 1.0 for a in augmented)
+    assert any(not torch.allclose(a["cam"], camera) for a in augmented)  # colours change
+    assert all(torch.equal(a["audio"], spectrogram) for a in augmented)  # the spectrogram never
+
+
+@pytest.mark.parametrize("pool_layers", ["all", "last"])
+def test_attention_pooling_trains_and_samples(pool_layers):
+    policy = _token_policy(pooling="attention", pool_queries=4, pool_layers=pool_layers)
+    assert len(policy.pools) == (2 if pool_layers == "all" else 1)
+    images, proprio, actions = _token_batch()
+    encoded = policy.encode_observation(images, proprio)
+    assert len(encoded) == 2 and all(e.shape == (2, 32) for e in encoded)
+    assert policy(actions, torch.rand(2), images, proprio).shape == actions.shape
+    loss = policy.compute_loss(images, proprio, actions)
+    loss.backward()
+    assert torch.isfinite(loss)
+    assert policy.sample(images, proprio, n_steps=2).shape == (2, HORIZON, ACTION_DIM)
+    # "last": the first layer keeps the plain token mean
+    if pool_layers == "last":
+        assert policy.pooled_layers == [1]
+
+
+def test_mean_pooling_stays_the_default_for_old_configs():
+    policy = _token_policy()
+    config = {k: v for k, v in policy.config.items() if k not in ("pooling", "pool_queries", "pool_layers")}
+    from robot_imitation_glue.baseline.dit_policy import make_dit_policy
+
+    rebuilt = make_dit_policy(**config)
+    assert rebuilt.pooled_layers == [] and len(rebuilt.pools) == 0
+    rebuilt.load_state_dict(policy.state_dict(), strict=True)
+    images, proprio, _ = _token_batch()
+    policy.eval(), rebuilt.eval()
+    for a, b in zip(policy.encode_observation(images, proprio), rebuilt.encode_observation(images, proprio)):
+        torch.testing.assert_close(a, b)
+
+
+def test_attention_pooling_checkpoint_round_trip(tmp_path):
+    from robot_imitation_glue.baseline.dit_policy import make_dit_policy
+
+    policy = _token_policy(pooling="attention", pool_queries=4).eval()
+    save_checkpoint(
+        tmp_path / "apool.ckpt", policy, Normalizer(torch.zeros(PROPRIO_DIM), torch.ones(PROPRIO_DIM)),
+        Normalizer(torch.zeros(ACTION_DIM), torch.ones(ACTION_DIM)), 0, 0.9,
+    )  # fmt: skip
+    loaded = load_checkpoint(tmp_path / "apool.ckpt", policy_class=make_dit_policy)[0]
+    assert loaded.config["pooling"] == "attention" and len(loaded.pools) == 2
+    images, proprio, _ = _token_batch()
+    torch.manual_seed(0)
+    a = policy.sample(images, proprio, n_steps=2)
+    torch.manual_seed(0)
+    torch.testing.assert_close(a, loaded.sample(images, proprio, n_steps=2))
+
+
+def test_attention_pooling_starts_near_uniform_and_reports_its_maps():
+    policy = _token_policy(pooling="attention", pool_queries=4).eval()
+    images, proprio, _ = _token_batch()
+    maps, layout = policy.attention_maps(images, proprio)
+    # wrist 3x5 resnet tokens, audio ceil(149/32) x ceil(64/32) = 5x2, then the proprio token
+    assert layout == [("wrist", 0, 15), ("audio", 15, 25), ("proprio", 25, 26)]
+    assert len(maps) == 2 and maps[0].shape == (2, 2, 4, 26)  # (B, heads, queries, tokens)
+    torch.testing.assert_close(maps[0].sum(-1), torch.ones(2, 2, 4))
+    assert (maps[0] * 26 - 1).abs().max() < 0.2  # ~uniform at init: every weight within 20 % of 1/N
+
+
+def test_attention_pooling_needs_the_token_dit():
+    from robot_imitation_glue.baseline.dit_policy import make_dit_policy
+
+    with pytest.raises(ValueError, match="pooling"):
+        _token_policy(pooling="max")
+    with pytest.raises(TypeError):
+        make_dit_policy(architecture="pooled", camera_keys=["wrist"], proprio_dim=3, action_dim=3, pooling="attention")

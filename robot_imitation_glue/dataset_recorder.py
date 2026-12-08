@@ -173,6 +173,14 @@ class LeRobotDatasetRecorder(BaseDatasetRecorder):
         # every buffer entry then has the same type whether it was set live or patched in hindsight.
         episode_buffer["next.success"] = [np.array([bool(success)])] * episode_buffer["size"]
 
+    def set_episode_reward(self, reward):
+        """Episode-level graded outcome: sets next.reward of *all* frames in the current episode buffer (the
+        per-step default is 0), e.g. 1 = done, 0.5 = partly done. Like set_episode_success: call it last."""
+        episode_buffer = self.lerobot_dataset.writer.episode_buffer
+        if not self.lerobot_dataset.has_pending_frames():
+            return
+        episode_buffer["next.reward"] = [np.array([reward], dtype=np.float32)] * episode_buffer["size"]
+
     def delete_episode(self):
         """Discard the current episode buffer (and its temporary images); saved episodes are untouched."""
         # clear_episode_buffer() waits for the async image writer before it removes this episode's image dirs
