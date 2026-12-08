@@ -14,25 +14,13 @@ TYPE_NAMES = {0: "white", 1: "small_oval_black", 2: "big_round_black", 3: "big_o
 OVAL_TYPES = {"small_oval_black", "big_oval_black"}
 ROUND_CANDIDATE_STEP_DEG = 15
 
-# Black plug types from their measured size (plug_geometry, metres), not from plug_segmentation's relative
-# k-means ranking, whose names shift once fewer than three black types are left on the plate. Measured on the
-# plate view of 2026-10-28 with the 2026-11-05 calibration (major / minor extent, mm): small oval 26.2-27.7 /
-# 20.6-24.5, big round 30.0-31.2 / 29.5-31.1 (ratio 1.00-1.01), big oval 34.3-36.8 / 30.9-31.1 (ratio 1.11-1.18).
-SMALL_OVAL_MAX_MAJOR_M = 0.0288
-BIG_OVAL_MIN_MAJOR_M = 0.033
-BIG_OVAL_MIN_RATIO = 1.07
+# Black plug types from the measured outline (major / minor extent, metres). Calipers 2026-12-08 (mm): big oval
+# 36 x 31, small oval 27 x 23 (both ratio ~1.17), big round ~31 (ratio 1.0); white 23.5; black 12, white 9 high.
+# Masks measure 1-4 mm large on the tray (lit rims, grain), so: round vs oval by ratio, small vs big oval by length.
+ROUND_MAX_RATIO = 1.07
+OVAL_SPLIT_MAJOR_M = 0.0315
 PLAUSIBLE_MAJOR_M = (0.020, 0.042)  # outside: merged or fragmented blob, not one plug
 PLAUSIBLE_MAX_RATIO = 1.5
-# With the light added on 2026-11-06 the absolute sizes above no longer separate the types: the lit rubber rim is
-# partly lost from the masks, and the big round plug measured 28.7-33.0 / 26.8-30.4 mm (ratio up to 1.11), so it was
-# typed big or small oval. The plate always holds one plug of each black type, and their areas rank reliably in every
-# capture (major x minor, mm^2: small oval ~600, big round 800-930, big oval 1050-1180). So when exactly three
-# plausible black plugs are seen, they are typed by area rank; otherwise (a plug missing, an extra one) by the
-# absolute sizes. RANK_MIN_AREA_RATIO: the neighbouring areas must differ at least this much, or the ranking is not
-# trusted either (smallest margin seen: 1.12).
-RANK_TYPES = ("small_oval_black", "big_round_black", "big_oval_black")
-RANK_MIN_AREA_RATIO = 1.06
-# calipers, 2026-12-08 (mm): big oval 36 x 31, small oval 27 x 23, big round ~31 (camera), white 23.5; black 12, white 9 high
 BLACK_PLUG_HEIGHT_M = 0.012
 WHITE_PLUG_HEIGHT_M = 0.009
 
@@ -77,27 +65,13 @@ def classify_black_plug(geometry):
     ratio = major / max(minor, 1e-6)
     if not PLAUSIBLE_MAJOR_M[0] <= major <= PLAUSIBLE_MAJOR_M[1] or ratio > PLAUSIBLE_MAX_RATIO:
         return None
-    if major < SMALL_OVAL_MAX_MAJOR_M:
-        return "small_oval_black"
-    if major >= BIG_OVAL_MIN_MAJOR_M or ratio >= BIG_OVAL_MIN_RATIO:
-        return "big_oval_black"
-    return "big_round_black"
+    if ratio < ROUND_MAX_RATIO:
+        return "big_round_black"
+    return "big_oval_black" if major >= OVAL_SPLIT_MAJOR_M else "small_oval_black"
 
 
 def classify_black_plugs(geometries):
-    """Type names for all black plugs seen on the plate (None = does not look like one plug): by area rank when
-    exactly three plausible plugs are seen and their areas are clearly apart, else by classify_black_plug."""
-    types = [classify_black_plug(g) for g in geometries]
-    plausible = [i for i, t in enumerate(types) if t is not None]
-    if len(plausible) != len(RANK_TYPES):
-        return types
-    areas = {i: geometries[i]["major_extent"] * geometries[i]["minor_extent"] for i in plausible}
-    ranked = sorted(plausible, key=areas.get)
-    if any(areas[b] < RANK_MIN_AREA_RATIO * areas[a] for a, b in zip(ranked, ranked[1:])):
-        return types
-    for i, name in zip(ranked, RANK_TYPES):
-        types[i] = name
-    return types
+    return [classify_black_plug(g) for g in geometries]
 
 
 def plug_geometry(points):

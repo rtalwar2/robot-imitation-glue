@@ -45,6 +45,7 @@ DATA = Path(__file__).parent / "data" / "plug_tray"
         ("warm_3plugs.jpg", [(469, 331), (734, 417)], 1),
         ("warm_4plugs.jpg", [(469, 236), (559, 358), (682, 379)], 1),
         ("cool_fingers_closed.jpg", [(552, 374), (712, 440)], 0),  # third plug hidden by a closed finger
+        ("cool_3black_white.jpg", [(552, 310), (562, 495), (720, 445)], 1),  # small plug among dark wood grain
     ],
 )
 def test_real_tray_frames(name, black_px, n_white):

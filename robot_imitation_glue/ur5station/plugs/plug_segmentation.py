@@ -4,7 +4,7 @@ Segment the plugs on the wooden tray in a wrist-camera frame and group them into
     python -m robot_imitation_glue.ur5station.plugs.plug_segmentation --image outputs/plugs/plate_view/image.png
 
 Lighting-relative: the tray is the largest wood-hued region (hue is stable, brightness and saturation are not). Inside
-it, black plugs are clearly darker than the tray's median, white plugs clearly brighter and less saturated. Only
+it, black plugs are clearly darker than the tray's median (seeded darker still, so wood grain does not attach), white plugs clearly brighter and less saturated. Only
 round, solid, plug-sized blobs count. Type ids: 0 = white, then black types by increasing size.
 
 Writes <image stem>_segmented.png and <image stem>_plugs.json.
@@ -22,7 +22,9 @@ WOOD_MIN_S = 60
 TRAY_CLOSE_PX = 15  # larger bridges the rail to the wooden board next to the tray
 TRAY_ERODE_PX = 15
 BORDER_PX = 20  # plugs cut by the image border are not used
-BLACK_V_FRACTION = 0.65  # black: V below this fraction of the tray median
+BLACK_SEED_V_FRACTION = 0.45  # black: seeded below this fraction of the tray median V (dark wood grain: ~0.55)
+BLACK_V_FRACTION = 0.65  # ... and grown below this one, at most BLACK_GROW_PX from a seed (the plug's lit rim)
+BLACK_GROW_PX = 5
 WHITE_V_FRACTION = 1.3  # white: V above this fraction of the tray median ...
 WHITE_S_FRACTION = 0.75  # ... and S below this fraction of it
 MIN_PLUG_AREA_PX = 800
@@ -111,7 +113,8 @@ def segment_plugs(image_bgr):
         return []
     tray_v, tray_s = np.median(hsv[..., 2][surface]), np.median(hsv[..., 1][surface])
     v, s = hsv[..., 2].astype(np.float32), hsv[..., 1].astype(np.float32)
-    dark = ((v < BLACK_V_FRACTION * tray_v) * 255).astype(np.uint8) & tray
+    seed = ((v < BLACK_SEED_V_FRACTION * tray_v) * 255).astype(np.uint8)
+    dark = ((v < BLACK_V_FRACTION * tray_v) * 255).astype(np.uint8) & cv2.dilate(seed, ellipse(BLACK_GROW_PX)) & tray
     bright = (((v > WHITE_V_FRACTION * tray_v) & (s < WHITE_S_FRACTION * tray_s)) * 255).astype(np.uint8) & tray
     black, white = blobs(dark, "black"), blobs(bright, "white")
     for plug in white:
