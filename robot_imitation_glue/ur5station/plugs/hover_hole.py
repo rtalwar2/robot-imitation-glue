@@ -27,7 +27,7 @@ import argparse
 import cv2
 import numpy as np
 
-from robot_imitation_glue.ur5station.plugs import register_holes, sheet_holes
+from robot_imitation_glue.ur5station.plugs import register_holes, sheet_holes, tcp
 
 LEFT_ROBOT_IP = "10.42.0.163"  # arm with the gripper and the wrist camera
 REGISTRY_PATH = "outputs/plugs/sheet_holes.json"
@@ -129,9 +129,9 @@ class HoverUnreachable(SystemExit):
 
 
 def plan_hover(ur_left, hole, hole_pose, height, speed):
-    """The hover pose above `hole_pose` from the current TCP pose; prints the move, raises SystemExit if unsafe
-    (HoverUnreachable if the robot cannot get there)."""
-    current = ur_left.get_tcp_pose()
+    """The flange pose with the fingertips (the plug) `height` above `hole_pose`; prints the move, raises SystemExit
+    if unsafe (HoverUnreachable if the robot cannot get there)."""
+    current = tcp.fingertips(ur_left.get_tcp_pose())
     target = sheet_holes.hover_pose(hole_pose, current, height)
     start_height = sheet_holes.height_above_hole(hole_pose, current[:3, 3])
     distance = np.linalg.norm(target[:3, 3] - current[:3, 3])
@@ -140,12 +140,13 @@ def plan_hover(ur_left, hole, hole_pose, height, speed):
     print(f"target: {height * 100:.0f} cm above it, at {np.round(target[:3, 3], 3)} m (base)")
     print(
         f"move: {distance * 100:.1f} cm, {rotation:.1f} deg rotation, joint move at {speed:.2f} rad/s; "
-        f"the TCP is now {start_height * 100:.1f} cm above the hole's plane"
+        f"the fingertips are now {start_height * 100:.1f} cm above the hole's plane"
     )
     if start_height < MIN_START_HEIGHT_M:
         raise SystemExit(
-            f"the TCP is less than {MIN_START_HEIGHT_M * 100:.0f} cm above the sheet; raise the arm first"
+            f"the fingertips are less than {MIN_START_HEIGHT_M * 100:.0f} cm above the sheet; raise the arm first"
         )
+    target = tcp.flange(target)
     if not ur_left.is_tcp_pose_reachable(target):
         raise HoverUnreachable("target is outside the robot's safety limits; not moving")
     if not ur_left.rtde_control.getInverseKinematicsHasSolution(

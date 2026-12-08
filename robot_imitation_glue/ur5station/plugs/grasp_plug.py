@@ -28,6 +28,7 @@ import cv2
 import numpy as np
 
 from robot_imitation_glue.ur5station.plugs import grasp_planning, plug_segmentation, register_holes
+from robot_imitation_glue.ur5station.plugs.tcp import FLANGE_TO_FINGERTIPS_M
 
 LEFT_ROBOT_IP = "10.42.0.163"
 PLATE_VIEW_DIR = "outputs/plugs/plate_view"
@@ -58,8 +59,6 @@ HELD_PLUG_PX = (640, 590)
 HELD_CHECK_RADIUS_PX = 60  # a held plug fills ~90 px, one left on the tray below only ~48 px
 AUTO_PLAN_SHOW_S = 1.5  # pick(auto=True): how long the plan is shown (q aborts) before the grasp starts
 
-# flange -> fingertips with the tool down; an over-estimate only starts the contact descent higher. TODO: measure.
-FLANGE_TO_FINGERTIPS_M = 0.21
 MAX_OPEN_WIDTH_M = 0.085
 
 
@@ -203,7 +202,7 @@ def plug_in_gripper(image_bgr, color):
     """True if a plug of `color` fills the disc between the fingertips in the wrist image."""
     hsv = cv2.cvtColor(image_bgr, cv2.COLOR_BGR2HSV)
     disc = np.zeros(hsv.shape[:2], np.uint8)
-    cv2.circle(disc, HELD_PLUG_PX, HELD_CHECK_RADIUS_PX, 255, -1)
+    cv2.circle(disc, HELD_PLUG_PX, HELD_CHECK_RADIUS_PX, (255,), -1)
     v, s = hsv[..., 2][disc > 0], hsv[..., 1][disc > 0]
     scene_v, scene_s = np.median(hsv[..., 2]), np.median(hsv[..., 1])
     if color == "white":

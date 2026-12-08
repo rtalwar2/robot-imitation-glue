@@ -43,8 +43,8 @@ from robot_imitation_glue.ur5station.plugs.contact import descend_until_contact
 LEFT_ROBOT_IP = "10.42.0.163"
 REGISTRY_PATH = "outputs/plugs/sheet_holes.json"
 LOG_DIR = "outputs/plugs/runs"
-PLUG_TYPE = "small_oval_black"  # plug to pick; --type overrides (--number picks a specific segmented plug)
-LUBRICATE = True  # dip the plug after the pick; --no-lubricate skips it (plug lubricated beforehand)
+PLUG_TYPE = "big_round_black"  # plug to pick; --type overrides (--number picks a specific segmented plug)
+LUBRICATE = False  # dip the plug after the pick (--lubricate); off: the plugs are pre-dipped
 TARGET_HOLE = 0  # hole for it (see hover_hole --list); needed when the type fits two holes; --hole overrides
 
 # ur_left's home from the bottle experiment (robot-imitation-glue/bottle_experiment/open_bottle_agent.py)
@@ -212,7 +212,8 @@ def run_to_hover(ur_left, camera, gripper, setup, args, log, at_home=None, confi
     if held is None:
         print("aborted, not moving")
         return False
-    if not held and not grasp_plug.confirm("the hold is not confirmed by the gripper width; is the plug held?"):
+    if not held:
+        print("the plug is not held (wrist image); stopping")
         return False
 
     # 2. lubricate (skipped when the plug was lubricated beforehand)
@@ -257,7 +258,7 @@ def run_to_hover(ur_left, camera, gripper, setup, args, log, at_home=None, confi
         print("not moving")
         return False
     ur_left.move_to_tcp_pose(target, joint_speed=TRANSIT_JOINT_SPEED).wait()
-    reached = ur_left.get_tcp_pose()
+    reached = ur_left.get_tcp_pose()  # flange
     log["hole_pose_in_base"] = hole_pose.tolist()
     log["hover_tcp_pose"] = reached.tolist()
     print(f"hovering above hole {hole_index}, {np.linalg.norm(reached[:3, 3] - target[:3, 3]) * 1000:.1f} mm from "
@@ -289,7 +290,6 @@ def main():
             print("done")
     finally:
         close_camera()
-        gripper.shutdown()
         with open(log_dir / f"{stamp}.json", "w") as f:
             json.dump(log, f, indent=2)
 

@@ -81,3 +81,15 @@ dev = ["pytest"]
 # moved here from setup.cfg; setup.cfg is kept for flake8, which cannot read pyproject.toml
 [tool.pytest.ini_options]
 python_files = ["test_*.py"]
+
+[tool.ty.environment]
+python = ".venv"
+# the airo submodules are editable installs ty cannot follow
+extra-paths = [
+    "airo-ipc",
+    "airo-mono/airo-typing",
+    "airo-mono/airo-dataset-tools",
+    "airo-mono/airo-spatial-algebra",
+    "airo-mono/airo-camera-toolkit",
+    "airo-mono/airo-robots",
+]
