@@ -1,5 +1,5 @@
 """
-Pick one plug off the plastic plate with ur_left.
+Pick one plug off the tray with ur_left (Robotiq 2F-85, pendant TCP = flange).
 
 Only an operator at the station runs this (it moves the robot and the gripper):
 
@@ -45,18 +45,18 @@ from robot_imitation_glue.ur5station.plugs import grasp_planning, plug_segmentat
 LEFT_ROBOT_IP = "10.42.0.163"
 PLATE_VIEW_DIR = "outputs/plugs/plate_view"
 LOG_DIR = "outputs/plugs/grasps"
-PLUG_TYPE = "small_oval_black"  # one of grasp_planning.TYPE_NAMES' values; --type / --number override
+PLUG_TYPE = "big_round_black"  # one of grasp_planning.TYPE_NAMES' values; --type / --number override
 
 # --- to tune ---
-LIFT_BLACK_M = 0.0045  # fingertips above the plate when closing, black plugs
-LIFT_WHITE_M = 0.006  # same, white plugs
+LIFT_BLACK_M = 0.008  # fingertips above the tray when closing, black plugs (the 2F-85 tips sink ~2 mm closing)
+LIFT_WHITE_M = 0.008  # same, white plugs
 FINGER_AXIS = "x"  # ur_left TCP axis the fingers close along -- VERIFY
-FINGER_WIDTH_M = 0.015  # finger footprint across the closing direction, for the clearance check
+FINGER_WIDTH_M = 0.022  # finger footprint across the closing direction, for the clearance check
 FINGER_MARGIN_M = 0.008  # free space between each open finger and the plug
 MIN_CLEARANCE_M = 0.003  # open fingers must stay this far from every other plug
 GRASP_SQUEEZE_BLACK_M = 0.005  # close to the plug's measured width minus this (rubber, compliant)
 GRASP_SQUEEZE_WHITE_M = 0.002  # same, white plugs
-GRASP_FORCE_N = 55.0  # force limit while closing; the EGK 40's minimum (55-150 N)
+GRASP_FORCE_N = 40.0  # force limit while closing (2F-85: 25-220 N)
 CONFIRM_STOP_SHORT_M = 0.002  # fingers stopping this far before the target width = the plug pushed back
 PREGRASP_ABOVE_TOP_M = 0.02  # fingertips above the plug top before the descent
 TOUCH_SPEED = 0.005  # m/s, the contact descent
@@ -68,10 +68,9 @@ N_DEPTH_FRAMES = 10
 PLATE_VIEW_JOINT_TOL_RAD = 0.01
 AUTO_PLAN_SHOW_S = 1.5  # pick(auto=True): how long the plan is shown (q aborts) before the grasp starts
 
-# ur_left's TCP lies this far past its fingertips (bottle rig, calibrate_cap_transform 2026-10-08): with the tool
-# pointing down, the fingertips are this much higher than the TCP.
-FINGERTIPS_SHORT_OF_TCP_M = 0.0211
-MAX_OPEN_WIDTH_M = 0.0829  # SCHUNK_DEFAULT_SPECS max width
+# flange -> fingertips with the tool down; an over-estimate only starts the contact descent higher. TODO: measure.
+FLANGE_TO_FINGERTIPS_M = 0.21
+MAX_OPEN_WIDTH_M = 0.085
 
 
 def confirm(question):
@@ -219,12 +218,12 @@ def shifted(pose, dz):
 def execute(ur_left, gripper, plug, grasp, lift, log):
     """Open, pre-grasp, touch, lift, close, retreat. Returns True if the plug is held.
 
-    `gripper`: an open SchunkGripperProcess (gripper.make_gripper()), shared with the caller."""
+    `gripper`: gripper.make_gripper(), shared with the caller."""
     from robot_imitation_glue.ur5station.plugs.contact import descend_until_contact
     from robot_imitation_glue.ur5station.plugs.gripper import move_gripper_to
 
     center = plug["geometry"]["center"]
-    pregrasp_tcp_z = center[2] + PREGRASP_ABOVE_TOP_M - FINGERTIPS_SHORT_OF_TCP_M
+    pregrasp_tcp_z = center[2] + PREGRASP_ABOVE_TOP_M + FLANGE_TO_FINGERTIPS_M
     pregrasp = grasp_planning.tcp_pose(grasp["rotation"], center[:2], pregrasp_tcp_z)
     if not ur_left.is_tcp_pose_reachable(pregrasp):
         raise SystemExit("pre-grasp pose outside the safety limits; not moving")
@@ -250,7 +249,7 @@ def execute(ur_left, gripper, plug, grasp, lift, log):
     force = list(receive.getActualTCPForce())
     descent = pregrasp[2, 3] - contact[2, 3]
     # logged only (not checked): ~ the plug's height above the plate, from the camera's plug top and the touch
-    below_top = center[2] - (contact[2, 3] + FINGERTIPS_SHORT_OF_TCP_M)
+    below_top = center[2] - (contact[2, 3] - FLANGE_TO_FINGERTIPS_M)
     log.update({"contact_tcp_pose": contact.tolist(), "contact_force": force, "contact_descent_m": descent,
                 "fingertips_below_top_m": below_top})  # fmt: skip
     print(
@@ -268,35 +267,24 @@ def execute(ur_left, gripper, plug, grasp, lift, log):
     squeeze = GRASP_SQUEEZE_WHITE_M if plug["type"] == "white" else GRASP_SQUEEZE_BLACK_M
     target = max(plug_width - squeeze, 0.0)
     width = move_gripper_to(gripper, target, force=GRASP_FORCE_N)
-    current = gripper_current(gripper)
-    confirmed = width > target + CONFIRM_STOP_SHORT_M
+    object_detected = gripper.is_an_object_grasped()
+    confirmed = object_detected or width > target + CONFIRM_STOP_SHORT_M
     log.update(
         {
             "plug_width_m": plug_width,
             "close_target_m": target,
             "closed_width_m": width,
-            "gripper_current": current,
+            "object_detected": object_detected,
             "held_confirmed": confirmed,
         }
     )
     print(
         f"[grasp] plug {plug_width * 1000:.1f} mm wide, closed to {width * 1000:.1f} mm (target "
-        f"{target * 1000:.1f} mm), motor current {current}: "
+        f"{target * 1000:.1f} mm), object detected {object_detected}: "
         + ("plug CONFIRMED (fingers stopped short)" if confirmed else "hold NOT confirmed by width -- check visually")
     )
     ur_left.move_linear_to_tcp_pose(shifted(ur_left.get_tcp_pose(), RETREAT_M), linear_speed=LINEAR_SPEED * 2).wait()
     return confirmed
-
-
-def gripper_current(gripper):
-    """The gripper motor current (Schunk units), or None if it cannot be read."""
-    from airo_robots.grippers.hardware.schunk_process import GripperCommand
-
-    try:
-        return gripper._send_command_and_wait_for_result(GripperCommand(cmd_type="get_cur"))
-    except Exception as error:  # noqa: BLE001 -- diagnostics only
-        print(f"[grasp] could not read the gripper current: {error}")
-        return None
 
 
 def main():  # noqa: C901
@@ -332,8 +320,7 @@ def main():  # noqa: C901
             args.lift_white, plan_only=args.plan_only,
         )  # fmt: skip
     finally:
-        if gripper is not None:
-            gripper.shutdown()
+        camera.close()
     if held is not None:
         print("done: plug held (confirmed)" if held else "done: hold not confirmed, check the gripper")
 

@@ -1,17 +1,13 @@
 """
-Segment the plugs on the plastic plate in a wrist-camera frame and group them into types (classical CV, no learning).
+Segment the plugs on the wooden tray in a wrist-camera frame and group them into types (classical CV, no learning).
 
     python -m robot_imitation_glue.ur5station.plugs.plug_segmentation --image outputs/plugs/plate_view/image.png
 
-- Black plugs: dark pixels (HSV value < DARK_V_MAX) inside the plate ROI, cleaned up morphologically, one contour each.
-- White plugs: they barely differ in colour from the aluminium behind the transparent plate, but are round, bright and
-  uniform, so: Hough circles whose inside is bright (WHITE_L_RANGE) and uniform (std < WHITE_L_STD_MAX), each refined
-  to a mask with GrabCut.
-- Types: white is one type; the black plugs are clustered by (log area, ellipse axis ratio) into N_BLACK_TYPES
-  (k-means; small oval / big round / big slotted on the 2026-10-28 plate). Type ids: 0 = white, then black types
-  by increasing size. Sizes are in pixels, so this assumes the camera views the plate from the saved plate pose.
+Tray: the largest orange-brown region (TRAY_HSV), filled and shrunk by TRAY_ERODE_PX. Black plugs: HSV value below
+BLACK_V_MAX inside it (the wood is V 68-81). White plugs: bright and yellowish (WHITE_HSV), the wood is redder.
+Type ids: 0 = white, then black types by increasing size (pixels, so from the saved plate view only).
 
-Writes <image stem>_segmented.png (overlay: mask outline, type id, plug number) and <image stem>_plugs.json.
+Writes <image stem>_segmented.png and <image stem>_plugs.json.
 """
 
 import argparse
@@ -21,24 +17,30 @@ from pathlib import Path
 import cv2
 import numpy as np
 
-# plate region in the 1280x720 frame from the saved plate pose (outputs/plugs/plate_view): x0, y0, x1, y1
-PLATE_ROI = (300, 40, 960, 585)  # 2026-11-05 plate view (was (360, 0, 1030, 540) for the 2026-10-28 one)
-DARK_V_MAX = 80
-PLUG_V_MARGIN = 15  # trim_shadow: a plug's pixels are at most this much lighter than its interior's 90th percentile
-MIN_PLUG_AREA_PX = 1500
-SHADOW_OPEN_PX = 31  # opening that cuts off thin shadow tails and rail grooves (~20-25 px; plugs are >= ~65 px wide)
-WHITE_RADIUS_PX = (28, 45)
-WHITE_L_RANGE = (150, 215)
-WHITE_L_STD_MAX = 10
+TRAY_HSV = ((5, 120, 50), (25, 255, 255))
+TRAY_ERODE_PX = 15
+BLACK_V_MAX = 45
+WHITE_HSV = ((24, 0, 150), (45, 140, 250))
+MIN_PLUG_AREA_PX = 800
+MAX_PLUG_AREA_PX = 12000
+MAX_AXIS_RATIO = 1.6
+MIN_SOLIDITY = 0.85
 N_BLACK_TYPES = 3
 TYPE_COLORS = [(255, 255, 0), (0, 200, 0), (0, 0, 255), (255, 0, 255), (0, 165, 255), (255, 128, 0)]
 
 
-def roi_mask(shape, roi=PLATE_ROI):
-    mask = np.zeros(shape[:2], np.uint8)
-    x0, y0, x1, y1 = roi
-    mask[y0:y1, x0:x1] = 255
-    return mask
+def ellipse(size):
+    return cv2.getStructuringElement(cv2.MORPH_ELLIPSE, (size, size))
+
+
+def tray_mask(hsv):
+    wood = cv2.inRange(hsv, np.array(TRAY_HSV[0]), np.array(TRAY_HSV[1]))
+    wood = cv2.morphologyEx(wood, cv2.MORPH_CLOSE, ellipse(41))
+    contours, _ = cv2.findContours(wood, cv2.RETR_EXTERNAL, cv2.CHAIN_APPROX_SIMPLE)
+    mask = np.zeros(hsv.shape[:2], np.uint8)
+    if contours:
+        cv2.drawContours(mask, [max(contours, key=cv2.contourArea)], -1, 255, -1)
+    return cv2.erode(mask, ellipse(TRAY_ERODE_PX))
 
 
 def describe(mask):
@@ -56,108 +58,24 @@ def describe(mask):
     }
 
 
-def trim_shadow(mask, value):
-    """Drop the lighter dark pixels around a black plug (its shadow on the plate): keep pixels no lighter than the
-    plug's own interior (90th percentile of HSV value) + PLUG_V_MARGIN, then the largest piece with its hole filled.
-    None if nothing plug-sized is left."""
-    inner = cv2.erode(mask, np.ones((15, 15), np.uint8)) > 0
-    if inner.sum() < 50:
-        return mask
-    threshold = min(DARK_V_MAX, float(np.percentile(value[inner], 90)) + PLUG_V_MARGIN)
-    trimmed = ((mask > 0) & (value < threshold)).astype(np.uint8) * 255
-    trimmed = cv2.morphologyEx(trimmed, cv2.MORPH_CLOSE, np.ones((5, 5), np.uint8))
-    contours, _ = cv2.findContours(trimmed, cv2.RETR_EXTERNAL, cv2.CHAIN_APPROX_NONE)
-    if not contours:
-        return None
-    largest = max(contours, key=cv2.contourArea)
-    if cv2.contourArea(largest) < MIN_PLUG_AREA_PX:
-        return None
-    trimmed = np.zeros_like(mask)
-    cv2.drawContours(trimmed, [largest], -1, 255, -1)  # filled: the plug's own hole / slot is lighter
-    return trimmed
-
-
-def segment_black(image_bgr, roi=PLATE_ROI):
-    hsv = cv2.cvtColor(image_bgr, cv2.COLOR_BGR2HSV)
-    dark = ((hsv[..., 2] < DARK_V_MAX).astype(np.uint8) * 255) & roi_mask(image_bgr.shape, roi)
-    dark = cv2.morphologyEx(dark, cv2.MORPH_CLOSE, cv2.getStructuringElement(cv2.MORPH_ELLIPSE, (15, 15)))
-    dark = cv2.morphologyEx(dark, cv2.MORPH_OPEN, cv2.getStructuringElement(cv2.MORPH_ELLIPSE, (9, 9)))
-    n, labels, stats, _ = cv2.connectedComponentsWithStats(dark)
+def blobs(mask, color):
+    """One filled, plug-sized blob per connected component of `mask`."""
+    mask = cv2.morphologyEx(mask, cv2.MORPH_OPEN, ellipse(5))
+    mask = cv2.morphologyEx(mask, cv2.MORPH_CLOSE, ellipse(9))
+    contours, _ = cv2.findContours(mask, cv2.RETR_EXTERNAL, cv2.CHAIN_APPROX_NONE)
     plugs = []
-    for k in range(1, n):
-        if stats[k, cv2.CC_STAT_AREA] < MIN_PLUG_AREA_PX:
+    for contour in contours:
+        area = cv2.contourArea(contour)
+        if not MIN_PLUG_AREA_PX <= area <= MAX_PLUG_AREA_PX or len(contour) < 5:
             continue
-        mask = (labels == k).astype(np.uint8) * 255
-        # fill the plug's own hole / slot so the mask is the whole plug
-        contours, _ = cv2.findContours(mask, cv2.RETR_EXTERNAL, cv2.CHAIN_APPROX_NONE)
-        cv2.drawContours(mask, contours, -1, 255, -1)
-        mask = cv2.morphologyEx(
-            mask, cv2.MORPH_OPEN, cv2.getStructuringElement(cv2.MORPH_ELLIPSE, (SHADOW_OPEN_PX,) * 2)
-        )
-        # the opening removes thin dark things entirely (rail grooves, edges) and can split off a tail: keep the
-        # largest remaining piece if it is still plug-sized
-        n_pieces, pieces, piece_stats, _ = cv2.connectedComponentsWithStats(mask)
-        if n_pieces < 2:
+        if area / cv2.contourArea(cv2.convexHull(contour)) < MIN_SOLIDITY:
             continue
-        largest = 1 + int(np.argmax(piece_stats[1:, cv2.CC_STAT_AREA]))
-        if piece_stats[largest, cv2.CC_STAT_AREA] < MIN_PLUG_AREA_PX:
-            continue
-        mask = (pieces == largest).astype(np.uint8) * 255
-        mask = trim_shadow(mask, hsv[..., 2])
-        if mask is None:
-            continue
-        plugs.append({"color": "black", "mask": mask, **describe(mask)})
+        filled = np.zeros(mask.shape, np.uint8)
+        cv2.drawContours(filled, [contour], -1, 255, -1)
+        plug = {"color": color, "mask": filled, **describe(filled)}
+        if plug["axis_ratio"] <= MAX_AXIS_RATIO:
+            plugs.append(plug)
     return plugs
-
-
-def segment_white(image_bgr, roi=PLATE_ROI, exclude=None):
-    gray = cv2.medianBlur(cv2.cvtColor(image_bgr, cv2.COLOR_BGR2GRAY), 7)
-    lightness = cv2.cvtColor(image_bgr, cv2.COLOR_BGR2LAB)[..., 0]
-    circles = cv2.HoughCircles(
-        gray, cv2.HOUGH_GRADIENT, dp=1.2, minDist=60, param1=80, param2=30,
-        minRadius=WHITE_RADIUS_PX[0], maxRadius=WHITE_RADIUS_PX[1],
-    )  # fmt: skip
-    inside_roi = roi_mask(image_bgr.shape, roi)
-    plugs = []
-    for x, y, r in circles[0] if circles is not None else []:
-        x, y, r = int(round(x)), int(round(y)), int(round(r))
-        if not inside_roi[min(y, inside_roi.shape[0] - 1), min(x, inside_roi.shape[1] - 1)]:
-            continue
-        if exclude is not None and exclude[min(y, exclude.shape[0] - 1), min(x, exclude.shape[1] - 1)]:
-            continue  # a black plug
-        core = np.zeros(gray.shape, np.uint8)
-        cv2.circle(core, (x, y), int(r * 0.7), 255, -1)
-        values = lightness[core > 0]
-        if not (WHITE_L_RANGE[0] <= values.mean() <= WHITE_L_RANGE[1] and values.std() < WHITE_L_STD_MAX):
-            continue
-        plugs.append({"color": "white", "mask": grabcut_circle(image_bgr, x, y, r), **{"hough": [x, y, r]}})
-    for plug in plugs:
-        plug.update(describe(plug["mask"]))
-    return plugs
-
-
-def grabcut_circle(image_bgr, x, y, r):
-    """Refine a detected circle to the plug's outline: sure plug inside 0.5 r, sure background outside 1.4 r."""
-    h, w = image_bgr.shape[:2]
-    pad = int(r * 1.6)
-    x0, y0, x1, y1 = max(x - pad, 0), max(y - pad, 0), min(x + pad, w), min(y + pad, h)
-    crop = image_bgr[y0:y1, x0:x1]
-    gc = np.full(crop.shape[:2], cv2.GC_BGD, np.uint8)
-    center = (x - x0, y - y0)
-    cv2.circle(gc, center, int(r * 1.4), cv2.GC_PR_BGD, -1)
-    cv2.circle(gc, center, int(r * 1.05), cv2.GC_PR_FGD, -1)
-    cv2.circle(gc, center, int(r * 0.5), cv2.GC_FGD, -1)
-    bgd, fgd = np.zeros((1, 65), np.float64), np.zeros((1, 65), np.float64)
-    cv2.grabCut(crop, gc, None, bgd, fgd, 5, cv2.GC_INIT_WITH_MASK)
-    plug = np.isin(gc, (cv2.GC_FGD, cv2.GC_PR_FGD)).astype(np.uint8) * 255
-    plug = cv2.morphologyEx(plug, cv2.MORPH_OPEN, cv2.getStructuringElement(cv2.MORPH_ELLIPSE, (SHADOW_OPEN_PX,) * 2))
-    # keep the component under the centre
-    n, labels = cv2.connectedComponents(plug)
-    if n > 1 and labels[center[1], center[0]] > 0:
-        plug = (labels == labels[center[1], center[0]]).astype(np.uint8) * 255
-    mask = np.zeros((h, w), np.uint8)
-    mask[y0:y1, x0:x1] = plug
-    return mask
 
 
 def cluster_black_types(plugs, n_types=N_BLACK_TYPES, seed=0):
@@ -175,13 +93,12 @@ def cluster_black_types(plugs, n_types=N_BLACK_TYPES, seed=0):
     return [rank[int(label)] for label in labels]
 
 
-def segment_plugs(image_bgr, roi=PLATE_ROI):
+def segment_plugs(image_bgr):
     """All plugs with a `type_id` (0 = white, 1.. = black types by size), numbered left to right, top to bottom."""
-    black = segment_black(image_bgr, roi)
-    black_union = np.zeros(image_bgr.shape[:2], np.uint8)
-    for plug in black:
-        black_union |= plug["mask"]
-    white = segment_white(image_bgr, roi, exclude=black_union)
+    hsv = cv2.cvtColor(image_bgr, cv2.COLOR_BGR2HSV)
+    tray = tray_mask(hsv)
+    black = blobs(((hsv[..., 2] < BLACK_V_MAX).astype(np.uint8) * 255) & tray, "black")
+    white = blobs(cv2.inRange(hsv, np.array(WHITE_HSV[0]), np.array(WHITE_HSV[1])) & tray, "white")
     for plug in white:
         plug["type_id"] = 0
     for plug, type_index in zip(black, cluster_black_types(black)):
