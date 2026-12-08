@@ -17,6 +17,7 @@ import time
 from dataclasses import dataclass
 from pathlib import Path
 
+import cv2
 import numpy as np
 from airo_ipc.cyclone_shm.idl_shared_memory.base_idl import BaseIdl
 from airo_ipc.cyclone_shm.patterns.sm_reader import SMReader, WaitingForFirstMessageException
@@ -135,12 +136,26 @@ class FingerReader:
         return FingerFrame.copy(frame)  # ty: ignore[invalid-argument-type]
 
 
+def pressure_grid(matrix, low, high, tile=96):
+    """The bases as 2x2 labelled colour tiles, each scaled to the range seen so far for that base."""
+    tiles = []
+    for base, values, lo, hi in zip(BASES, matrix, low, high):
+        scaled = np.clip((values.astype(np.float32) - lo) / max(hi - lo, 1.0) * 255, 0, 255).astype(np.uint8)
+        image = cv2.applyColorMap(cv2.resize(scaled, (tile, tile), interpolation=cv2.INTER_NEAREST), cv2.COLORMAP_VIRIDIS)
+        cv2.putText(image, base, (4, 16), cv2.FONT_HERSHEY_SIMPLEX, 0.5, (255, 255, 255), 1)
+        tiles.append(image)
+    return np.vstack([np.hstack(tiles[:2]), np.hstack(tiles[2:])])
+
+
 def log_to_rerun(rate_hz=30):
     """Subscriber: the finger streams in the Rerun viewer, on the shared "time" timeline of the volvo_demo app."""
     from robot_imitation_glue.ur5station.plugs import dashboard
 
     rr = dashboard.start()
+    rr.log("finger/pressure/mean", rr.SeriesLines(names=list(BASES)), static=True)
+    rr.log("finger/mic/rms", rr.SeriesLines(names=["left", "right"]), static=True)
     reader = FingerReader()
+    low, high = np.full(len(BASES), np.inf), np.full(len(BASES), -np.inf)
     seen = {"matrix": np.zeros(len(BASES)), "tof": 0.0, "camera": 0.0}
     mic_count = None
     while True:
@@ -148,12 +163,17 @@ def log_to_rerun(rate_hz=30):
         if frame is None:
             time.sleep(0.1)
             continue
-        for i, base in enumerate(BASES):
-            if frame.matrix_time[i] > seen["matrix"][i]:
-                seen["matrix"][i] = frame.matrix_time[i]
-                rr.set_time("time", timestamp=frame.matrix_time[i])
-                rr.log(f"finger/matrix/{base}/heatmap", rr.Tensor(frame.matrix[i]))
-                rr.log(f"finger/matrix/{base}/taxels", rr.Scalars(frame.matrix[i].ravel().astype(np.float64)))
+        if (frame.matrix_time > seen["matrix"]).any():
+            for i, base in enumerate(BASES):
+                if frame.matrix_time[i] > seen["matrix"][i]:
+                    rr.set_time("time", timestamp=frame.matrix_time[i])
+                    rr.log(f"finger/matrix/{base}/taxels", rr.Scalars(frame.matrix[i].ravel().astype(np.float64)))
+            seen["matrix"] = frame.matrix_time.copy()
+            low = np.minimum(low, frame.matrix.reshape(len(BASES), -1).min(1))
+            high = np.maximum(high, frame.matrix.reshape(len(BASES), -1).max(1))
+            rr.set_time("time", timestamp=frame.matrix_time.max())
+            rr.log("finger/pressure/grid", rr.Image(pressure_grid(frame.matrix, low, high), color_model="BGR"))
+            rr.log("finger/pressure/mean", rr.Scalars(frame.matrix.reshape(len(BASES), -1).mean(1).astype(np.float64)))
         if frame.tof_time[0] > seen["tof"]:
             seen["tof"] = frame.tof_time[0]
             rr.set_time("time", timestamp=seen["tof"])

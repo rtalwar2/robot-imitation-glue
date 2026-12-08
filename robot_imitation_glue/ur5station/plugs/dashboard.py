@@ -26,8 +26,51 @@ def start(spawn=True):
     import rerun as rr
 
     rr.init(APP_ID, recording_id=RECORDING_ID, spawn=spawn)
+    rr.send_blueprint(blueprint())
+    rr.log("robot/force", rr.SeriesLines(names=["Fx", "Fy", "Fz", "|F|"]), static=True)
+    rr.log("robot/tcp_xyz", rr.SeriesLines(names=["x", "y", "z"]), static=True)
     _rr = rr
     return rr
+
+
+def blueprint(history_s=30.0):
+    """Robot on the left (wrist camera, grasp images, phases), fingertip and forces on the right."""
+    import rerun.blueprint as rrb
+
+    recent = rrb.VisibleTimeRange(
+        "time", start=rrb.TimeRangeBoundary.cursor_relative(seconds=-history_s), end=rrb.TimeRangeBoundary.cursor_relative()
+    )
+
+    def plot(origin, name):
+        return rrb.TimeSeriesView(origin=origin, name=name, time_ranges=recent)
+
+    robot = rrb.Vertical(
+        rrb.Spatial2DView(origin="robot/wrist", name="Wrist camera"),
+        rrb.Horizontal(
+            rrb.Spatial2DView(origin="robot/plan", name="Grasp plan"),
+            rrb.Spatial2DView(origin="robot/after_grasp", name="Hold check"),
+        ),
+        rrb.TextLogView(origin="robot/phase", name="Robot phases"),
+        row_shares=[4, 3, 2],
+    )
+    finger = rrb.Vertical(
+        rrb.Horizontal(
+            rrb.Spatial2DView(origin="finger/camera", name="Fingertip camera"),
+            rrb.Spatial2DView(origin="finger/tof/depth", name="Fingertip ToF depth"),
+            rrb.Spatial2DView(origin="finger/pressure/grid", name="Pressure (4 bases)"),
+        ),
+        rrb.Tabs(plot("robot/force", "Wrist force (N)"), plot("robot/tcp_xyz", "TCP position (m)")),
+        plot("finger/pressure/mean", "Fingertip pressure (mean ADC per base)"),
+        plot("finger/mic/rms", "Fingertip microphones (RMS)"),
+        plot("finger/tof/distance", "Fingertip ToF distance (mm)"),
+        row_shares=[3, 2, 2, 2, 2],
+    )
+    return rrb.Blueprint(
+        rrb.Horizontal(robot, finger, column_shares=[2, 3]),
+        rrb.BlueprintPanel(state="collapsed"),
+        rrb.SelectionPanel(state="collapsed"),
+        rrb.TimePanel(state="collapsed"),
+    )
 
 
 def _at(t=None):
