@@ -1,5 +1,4 @@
 import numpy as np
-import pytest
 
 from robot_imitation_glue.ur5station.plugs import grasp_planning as gp
 
