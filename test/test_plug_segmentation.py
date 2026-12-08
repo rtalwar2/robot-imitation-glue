@@ -1,5 +1,8 @@
+from pathlib import Path
+
 import cv2
 import numpy as np
+import pytest
 
 from robot_imitation_glue.ur5station.plugs import plug_segmentation
 
@@ -31,3 +34,23 @@ def test_segment_plugs_finds_the_plugs_on_the_tray_only():
     assert [p["type_id"] for p in black] == [1, 2, 3]
     assert [round(p["center_px"][0]) // 10 for p in black] == [68, 56, 47]
     assert plug_segmentation.to_json(plugs)[0]["number"] == 0
+
+
+DATA = Path(__file__).parent / "data" / "plug_tray"
+
+
+@pytest.mark.parametrize(
+    "name, black_px, n_white",
+    [
+        ("warm_3plugs.jpg", [(469, 331), (734, 417)], 1),
+        ("warm_4plugs.jpg", [(469, 236), (559, 358), (682, 379)], 1),
+        ("cool_fingers_closed.jpg", [(552, 374), (712, 440)], 0),  # third plug hidden by a closed finger
+    ],
+)
+def test_real_tray_frames(name, black_px, n_white):
+    plugs = plug_segmentation.segment_plugs(cv2.imread(str(DATA / name)))
+    black = sorted(p["center_px"] for p in plugs if p["color"] == "black")
+    assert len(black) == len(black_px)
+    for (x, y), (ex, ey) in zip(black, sorted(black_px)):
+        assert abs(x - ex) < 10 and abs(y - ey) < 10
+    assert sum(p["color"] == "white" for p in plugs) == n_white

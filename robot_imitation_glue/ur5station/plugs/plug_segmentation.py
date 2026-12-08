@@ -3,9 +3,9 @@ Segment the plugs on the wooden tray in a wrist-camera frame and group them into
 
     python -m robot_imitation_glue.ur5station.plugs.plug_segmentation --image outputs/plugs/plate_view/image.png
 
-Tray: the largest orange-brown region (TRAY_HSV), filled and shrunk by TRAY_ERODE_PX. Black plugs: HSV value below
-BLACK_V_MAX inside it (the wood is V 68-81). White plugs: bright and yellowish (WHITE_HSV), the wood is redder.
-Type ids: 0 = white, then black types by increasing size (pixels, so from the saved plate view only).
+Lighting-relative: the tray is the largest wood-hued region (hue is stable, brightness and saturation are not). Inside
+it, black plugs are clearly darker than the tray's median, white plugs clearly brighter and less saturated. Only
+round, solid, plug-sized blobs count. Type ids: 0 = white, then black types by increasing size.
 
 Writes <image stem>_segmented.png and <image stem>_plugs.json.
 """
@@ -17,10 +17,14 @@ from pathlib import Path
 import cv2
 import numpy as np
 
-TRAY_HSV = ((5, 120, 50), (25, 255, 255))
+WOOD_HUE = (3, 28)
+WOOD_MIN_S = 60
+TRAY_CLOSE_PX = 15  # larger bridges the rail to the wooden board next to the tray
 TRAY_ERODE_PX = 15
-BLACK_V_MAX = 45
-WHITE_HSV = ((24, 0, 150), (45, 140, 250))
+BORDER_PX = 20  # plugs cut by the image border are not used
+BLACK_V_FRACTION = 0.65  # black: V below this fraction of the tray median
+WHITE_V_FRACTION = 1.3  # white: V above this fraction of the tray median ...
+WHITE_S_FRACTION = 0.75  # ... and S below this fraction of it
 MIN_PLUG_AREA_PX = 800
 MAX_PLUG_AREA_PX = 12000
 MAX_AXIS_RATIO = 1.6
@@ -34,13 +38,18 @@ def ellipse(size):
 
 
 def tray_mask(hsv):
-    wood = cv2.inRange(hsv, np.array(TRAY_HSV[0]), np.array(TRAY_HSV[1]))
-    wood = cv2.morphologyEx(wood, cv2.MORPH_CLOSE, ellipse(41))
+    """The tray, plugs on it included (filled), shrunk away from its rim."""
+    h, s = hsv[..., 0], hsv[..., 1]
+    wood = (((h >= WOOD_HUE[0]) & (h <= WOOD_HUE[1]) & (s >= WOOD_MIN_S)) * 255).astype(np.uint8)
+    wood = cv2.morphologyEx(wood, cv2.MORPH_OPEN, ellipse(5))
+    wood = cv2.morphologyEx(wood, cv2.MORPH_CLOSE, ellipse(TRAY_CLOSE_PX))
     contours, _ = cv2.findContours(wood, cv2.RETR_EXTERNAL, cv2.CHAIN_APPROX_SIMPLE)
     mask = np.zeros(hsv.shape[:2], np.uint8)
     if contours:
         cv2.drawContours(mask, [max(contours, key=cv2.contourArea)], -1, 255, -1)
-    return cv2.erode(mask, ellipse(TRAY_ERODE_PX))
+    mask = cv2.erode(mask, ellipse(TRAY_ERODE_PX))
+    mask[:BORDER_PX], mask[-BORDER_PX:], mask[:, :BORDER_PX], mask[:, -BORDER_PX:] = 0, 0, 0, 0
+    return mask, wood
 
 
 def describe(mask):
@@ -61,7 +70,7 @@ def describe(mask):
 def blobs(mask, color):
     """One filled, plug-sized blob per connected component of `mask`."""
     mask = cv2.morphologyEx(mask, cv2.MORPH_OPEN, ellipse(5))
-    mask = cv2.morphologyEx(mask, cv2.MORPH_CLOSE, ellipse(9))
+    mask = cv2.morphologyEx(mask, cv2.MORPH_CLOSE, ellipse(15))  # a plug's lit top can split it into a ring
     contours, _ = cv2.findContours(mask, cv2.RETR_EXTERNAL, cv2.CHAIN_APPROX_NONE)
     plugs = []
     for contour in contours:
@@ -96,9 +105,15 @@ def cluster_black_types(plugs, n_types=N_BLACK_TYPES, seed=0):
 def segment_plugs(image_bgr):
     """All plugs with a `type_id` (0 = white, 1.. = black types by size), numbered left to right, top to bottom."""
     hsv = cv2.cvtColor(image_bgr, cv2.COLOR_BGR2HSV)
-    tray = tray_mask(hsv)
-    black = blobs(((hsv[..., 2] < BLACK_V_MAX).astype(np.uint8) * 255) & tray, "black")
-    white = blobs(cv2.inRange(hsv, np.array(WHITE_HSV[0]), np.array(WHITE_HSV[1])) & tray, "white")
+    tray, wood = tray_mask(hsv)
+    surface = (tray > 0) & (wood > 0)
+    if surface.sum() < 1000:
+        return []
+    tray_v, tray_s = np.median(hsv[..., 2][surface]), np.median(hsv[..., 1][surface])
+    v, s = hsv[..., 2].astype(np.float32), hsv[..., 1].astype(np.float32)
+    dark = ((v < BLACK_V_FRACTION * tray_v) * 255).astype(np.uint8) & tray
+    bright = (((v > WHITE_V_FRACTION * tray_v) & (s < WHITE_S_FRACTION * tray_s)) * 255).astype(np.uint8) & tray
+    black, white = blobs(dark, "black"), blobs(bright, "white")
     for plug in white:
         plug["type_id"] = 0
     for plug, type_index in zip(black, cluster_black_types(black)):

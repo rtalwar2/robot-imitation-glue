@@ -312,6 +312,10 @@ def pick(  # noqa: C901
             return None
         ur_left.move_to_joint_configuration(plate_view_joints, joint_speed=JOINT_SPEED).wait()
 
+    if gripper is not None:
+        from robot_imitation_glue.ur5station.plugs.gripper import move_gripper_to
+
+        move_gripper_to(gripper, MAX_OPEN_WIDTH_M)  # closed fingers hang into the plate view
     intrinsics = camera.intrinsics_matrix()
     image_bgr, depth, camera_pose = capture(camera, ur_left, tcp_to_camera)
     current_rotation = ur_left.get_tcp_pose()[:3, :3]
