@@ -32,8 +32,9 @@ PLAUSIBLE_MAX_RATIO = 1.5
 # trusted either (smallest margin seen: 1.12).
 RANK_TYPES = ("small_oval_black", "big_round_black", "big_oval_black")
 RANK_MIN_AREA_RATIO = 1.06
-# calipers, 2026-12-08 (mm): big oval 36 x 31, small oval 27 x 23, big round ~31 (camera); all black plugs 12 high
+# calipers, 2026-12-08 (mm): big oval 36 x 31, small oval 27 x 23, big round ~31 (camera), white 23.5; black 12, white 9 high
 BLACK_PLUG_HEIGHT_M = 0.012
+WHITE_PLUG_HEIGHT_M = 0.009
 
 
 def mask_points_in_base(mask, depth, intrinsics, camera_pose_in_base, min_depth=0.1, max_depth=1.0):
