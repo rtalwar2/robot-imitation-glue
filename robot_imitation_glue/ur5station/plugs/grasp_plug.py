@@ -314,13 +314,10 @@ def main():  # noqa: C901
     ur_left = URrtde(ip_address=args.robot_ip)
     camera = register_holes.WristCamera(depth=True)
     gripper = None if args.plan_only else gripper_module.make_gripper()  # --plan-only never touches the gripper
-    try:
-        held = pick(
-            ur_left, camera, gripper, tcp_to_camera, plate_view_joints, args.type, args.number, args.lift_black,
-            args.lift_white, plan_only=args.plan_only,
-        )  # fmt: skip
-    finally:
-        camera.close()
+    held = pick(
+        ur_left, camera, gripper, tcp_to_camera, plate_view_joints, args.type, args.number, args.lift_black,
+        args.lift_white, plan_only=args.plan_only,
+    )  # fmt: skip
     if held is not None:
         print("done: plug held (confirmed)" if held else "done: hold not confirmed, check the gripper")
 
