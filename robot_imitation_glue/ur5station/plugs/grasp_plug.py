@@ -389,7 +389,7 @@ MISS_SHIFT_M = (0.05, 0.06, 0.08)  # tried in order, across the closing axis and
 MISS_FINGER_CLEAR_M = 0.012  # finger pad half-size + margin, kept clear of every plug's outline
 
 
-def miss_target(plugs, plug, grasp):
+def miss_target(plugs, plug, grasp, quiet=False):
     """Offset (3,) from the planned plug to an empty tray spot for a deliberate empty grasp, or None if none is free.
 
     Both fingertips (target -/+ half the opening along the closing axis) and the target itself must stay
@@ -412,7 +412,8 @@ def miss_target(plugs, plug, grasp):
                 on_tray = all(cv2.pointPolygonTest(hull, (float(x), float(y)), False) > 0 for x, y in points)
                 if on_tray and gaps.min() >= MISS_FINGER_CLEAR_M:
                     return np.array([offset[0], offset[1], 0.0])
-    print("[plan] no free tray spot next to this plug for a miss; grasping it normally")
+    if not quiet:
+        print("[plan] no free tray spot next to this plug for a miss")
     return None
 
 
@@ -450,9 +451,16 @@ def pick(  # noqa: C901
     if require_type and plug["type"] != plug_type:
         raise SystemExit(f"plug {plug['number']} is a {plug['type']}, not a {plug_type}; not moving")
     lift = lift_white if plug["type"] == "white" else lift_black
-    miss_offset = miss_target(plugs, plug, grasp) if miss else None
-    if miss_offset is not None:
-        plug = {**plug, "geometry": {**plug["geometry"], "center": plug["geometry"]["center"] + miss_offset}}
+    miss_offset = None
+    if miss:  # next to the planned plug, else next to the nearest plug that has a free spot (same grasp orientation)
+        near = sorted(plugs, key=lambda q: np.linalg.norm(q["geometry"]["center"][:2] - plug["geometry"]["center"][:2]))
+        for other in near:
+            miss_offset = miss_target(plugs, other, grasp, quiet=True)
+            if miss_offset is not None:
+                plug = {**other, "geometry": {**other["geometry"], "center": other["geometry"]["center"] + miss_offset}}
+                break
+        else:
+            print("[plan] no free tray spot for a miss; grasping the planned plug normally")
 
     stamp = time.strftime("%Y%m%d_%H%M%S")
     log_dir = Path(LOG_DIR)
