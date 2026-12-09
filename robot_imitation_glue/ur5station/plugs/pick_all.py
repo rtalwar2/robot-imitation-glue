@@ -24,6 +24,7 @@ from robot_imitation_glue.ur5station.plugs.finger_ipc import BASES, FingerReader
 OUT_DIR = "outputs/plugs/pick_all"
 RECORD_HZ = 100
 REMOVED_FOR_S = 2.0
+LATE_FRAMES_S = 4.0  # an empty grasp is saved this long after the hold check
 MAX_FAILURES = 3
 STOP_MESSAGES = ("no usable plug", "no plug can be grasped")
 
@@ -211,6 +212,8 @@ def main():  # noqa: C901
             else:
                 failures += 1
                 dashboard.phase("pick_all", "plug not held")
+            if not held:  # fingertip camera frames arrive ~2-3 s after capture: keep recording the closed gripper
+                time.sleep(LATE_FRAMES_S)
             entry["recording"] = f"pick_{n:02d}.npz"
             recorder.take(out / entry["recording"])
             picks.append(entry)
