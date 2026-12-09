@@ -31,6 +31,7 @@ import numpy as np
 
 from robot_imitation_glue.ur5station.plugs import dashboard, grasp_planning, plug_segmentation, register_holes
 from robot_imitation_glue.ur5station.plugs.tcp import FLANGE_TO_FINGERTIPS_M
+from robot_imitation_glue.ur5station.plugs.hold_fusion import HoldSensors
 
 LEFT_ROBOT_IP = "10.42.0.163"
 PLATE_VIEW_DIR = "outputs/plugs/plate_view"
@@ -267,10 +268,10 @@ def shifted(pose, dz):
     return out
 
 
-def execute(ur_left, gripper, plug, grasp, lift, log):
+def execute(ur_left, gripper, plug, grasp, lift, log, hold=None):
     """Open, pre-grasp, touch, lift, close, retreat. Returns True if the plug is held.
 
-    `gripper`: gripper.make_gripper(), shared with the caller."""
+    `gripper`: gripper.make_gripper(), shared with the caller. `hold`: hold_fusion.HoldSensors to mark the phases on."""
     from robot_imitation_glue.ur5station.plugs.contact import descend_until_contact
     from robot_imitation_glue.ur5station.plugs.gripper import move_gripper_to
 
@@ -286,6 +287,8 @@ def execute(ur_left, gripper, plug, grasp, lift, log):
         raise SystemExit(f"[grasp] the gripper opened only to {width * 1000:.1f} mm; not descending")
     ur_left.move_to_tcp_pose(pregrasp, joint_speed=JOINT_SPEED).wait()
     print("[grasp] above the plug; descending until contact -- keep a hand on the e-stop")
+    if hold is not None:
+        hold.mark_air()
     dashboard.phase("grasp", "descend until contact")
 
     control, receive = ur_left.rtde_control, ur_left.rtde_receive
@@ -316,6 +319,8 @@ def execute(ur_left, gripper, plug, grasp, lift, log):
         raise SystemExit(f"[grasp] contact implausible: probably hit {what}; aborted and retracted")
 
     dashboard.phase("grasp", f"contact after {descent * 1000:.1f} mm descent")
+    if hold is not None:
+        hold.mark_contact()
     ur_left.move_linear_to_tcp_pose(shifted(contact, lift), linear_speed=LINEAR_SPEED).wait()
     plug_width = grasp["open_width"] - 2 * FINGER_MARGIN_M  # the plug's measured extent along the closing direction
     target = plug_width - GRASP_SQUEEZE_M
@@ -328,6 +333,8 @@ def execute(ur_left, gripper, plug, grasp, lift, log):
         + ("object detected" if confirmed else "no object detected (soft plug: check visually)")
     )
     dashboard.phase("grasp", f"closed to {width * 1000:.1f} mm on a {plug_width * 1000:.1f} mm plug")
+    if hold is not None:
+        hold.mark_closed()
     ur_left.move_linear_to_tcp_pose(shifted(ur_left.get_tcp_pose(), RETREAT_M), linear_speed=LINEAR_SPEED * 2).wait()
     return confirmed
 
@@ -345,6 +352,8 @@ def main():  # noqa: C901
     parser.add_argument("--camera-pose", default=str(register_holes.CAMERA_POSE_PATH))
     parser.add_argument("--robot-ip", default=LEFT_ROBOT_IP)
     parser.add_argument("--rerun", action=argparse.BooleanOptionalAction, default=True, help="log to the Rerun dashboard")
+    parser.add_argument("--finger", action=argparse.BooleanOptionalAction, default=True,
+                        help="hold check = vote of wrist camera + fingertip taxels + mic (needs finger_ipc publish)")
     parser.add_argument("--release", action="store_true", help="after the pick, Enter opens the gripper in place")
     parser.add_argument("--auto", action="store_true", help="no y/N for the plate-view move; the plan goes ahead after AUTO_PLAN_SHOW_S")
     args = parser.parse_args()
@@ -367,10 +376,15 @@ def main():  # noqa: C901
     stop_follow = threading.Event()
     dashboard.follow_robot(ur_left, stop_follow)
     gripper = None if args.plan_only else gripper_module.make_gripper()  # --plan-only never touches the gripper
+    finger = None
+    if args.finger:
+        from robot_imitation_glue.ur5station.plugs.finger_ipc import FingerReader
+
+        finger = FingerReader()
     try:
         held = pick(
             ur_left, camera, gripper, tcp_to_camera, plate_view_joints, args.type, args.number, args.lift_black,
-            args.lift_white, plan_only=args.plan_only, auto=args.auto,
+            args.lift_white, plan_only=args.plan_only, auto=args.auto, finger=finger,
         )  # fmt: skip
         if held is not None:
             print("done: plug held" if held else "done: plug not held")
@@ -434,7 +448,7 @@ def free_spot(plugs, grasp, spots):
 
 def pick(  # noqa: C901
     ur_left, camera, gripper, tcp_to_camera, plate_view_joints, plug_type, number, lift_black, lift_white,
-    plan_only=False, require_type=False, auto=False, miss=False, miss_spots=None,
+    plan_only=False, require_type=False, auto=False, miss=False, miss_spots=None, finger=None,
 ):  # fmt: skip
     """Plate view -> plan -> (Enter) -> grasp. Returns True/False (held confirmed or not), None if aborted/plan only.
 
@@ -442,7 +456,8 @@ def pick(  # noqa: C901
     `auto`: no y/N for the move to the plate view, and the plan window goes ahead after AUTO_PLAN_SHOW_S unless q
     is pressed (the caller confirmed the whole cycle).
     `miss`: close on the empty tray (a labelled empty grasp): on one of `miss_spots` (xy of plugs picked earlier,
-    known to be on the tray and now empty; the used one is removed from the list), else next to a plug (miss_target)."""
+    known to be on the tray and now empty; the used one is removed from the list), else next to a plug (miss_target).
+    `finger`: a finger_ipc.FingerReader; then the hold check is a vote of the wrist camera, taxels and mic (hold_fusion)."""
     off = float(np.max(np.abs(ur_left.get_joint_configuration() - plate_view_joints)))
     if off > PLATE_VIEW_JOINT_TOL_RAD:
         if plan_only:
@@ -528,14 +543,20 @@ def pick(  # noqa: C901
         if not go:
             print("aborted, not moving")
             return None
-        execute(ur_left, gripper, plug, grasp, lift, log)
+        hold = HoldSensors(finger) if finger is not None else None
+        execute(ur_left, gripper, plug, grasp, lift, log, hold)
         after = camera.get_bgr()
-        held = plug_in_gripper(after, plug["color"])
+        held = in_image = plug_in_gripper(after, plug["color"])
         cv2.imwrite(str(log_dir / f"{stamp}_after.png"), after)
-        log["held_in_image"] = held
+        log["held_in_image"] = in_image
         dashboard.image("robot/after_grasp", after)
-        dashboard.phase("hold check", "plug held" if held else "plug NOT held")
-        print("[grasp] plug HELD (seen between the fingertips)" if held else "[grasp] plug NOT held (not in the image)")
+        why = "camera"
+        if hold is not None:
+            held, details = hold.vote(in_image)
+            log["hold_fusion"] = details
+            why = ", ".join(f"{k} {'yes' if v else 'no'}" for k, v in details["votes"].items())
+        dashboard.phase("hold check", ("plug held" if held else "plug NOT held") + f" ({why})")
+        print(f"[grasp] plug {'HELD' if held else 'NOT held'} ({why})")
         return held
     finally:
         with open(log_dir / f"{stamp}.json", "w") as f:

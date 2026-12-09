@@ -184,6 +184,7 @@ def main():  # noqa: C901
                     ur_left, camera, gripper, tcp_to_camera, plate_view_joints, grasp_plug.ANY_TYPE, None,
                     grasp_plug.LIFT_BLACK_M, grasp_plug.LIFT_WHITE_M, auto=True,
                     miss=args.miss_every > 0 and n % args.miss_every == args.miss_every - 1, miss_spots=spots,
+                    finger=recorder.finger,
                 )  # fmt: skip
             except SystemExit as error:
                 message = str(error)
