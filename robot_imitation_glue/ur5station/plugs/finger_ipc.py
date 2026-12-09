@@ -64,7 +64,8 @@ class FingerFrame(BaseIdl):
         t = sample.host_time
         if sample.kind == "matrix" and sample.base in BASES:
             i = BASES.index(sample.base)
-            self.matrix[i], self.matrix_time[i] = sample.values, t
+            taxels = sample.taxels if hasattr(sample, "taxels") else sample.values  # MatrixSample.taxels since PR #4
+            self.matrix[i], self.matrix_time[i] = taxels, t
         elif sample.kind == "mic":
             block = np.stack([sample.left, sample.right])
             start = int(self.mic_count[0])
