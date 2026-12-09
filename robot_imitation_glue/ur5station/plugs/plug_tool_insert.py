@@ -697,13 +697,17 @@ def main():
         setattr(grasp_plug, "pick", already_held)
     if args.rerun:
         dashboard.start()
-    camera, close_camera = register_holes.open_wrist_camera(on_frame=dashboard.wrist_frame if args.rerun else None)
+    stamp = time.strftime("%Y%m%d_%H%M%S")
+    out_dir = Path(LOG_DIR) / stamp
+    # the whole wrist stream goes to the run folder (frame times in wrist.mkv.times.txt, unix time like the sensors)
+    video = args.record_wrist_video or str(out_dir / "wrist.mkv")
+    camera, close_camera = register_holes.open_wrist_camera(
+        video, on_frame=dashboard.wrist_frame if args.rerun else None
+    )
     stop_follow = threading.Event()
     dashboard.follow_robot(ur_left, stop_follow)
     gripper = gripper_module.make_gripper()
     tcp_to_camera = setup["tcp_to_camera"]
-    stamp = time.strftime("%Y%m%d_%H%M%S")
-    out_dir = Path(LOG_DIR) / stamp
     out_dir.mkdir(parents=True, exist_ok=True)
     log = {"stamp": stamp, "seat_force_n": args.seat_force, "resumed_from": args.resume}
     try:
