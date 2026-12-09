@@ -1,0 +1,740 @@
+"""
+Pick a plug, hover it above its hole, drop it on the hole, seat it by pushing with the tool stick, put the tool back.
+
+Only an operator at the station runs this (it moves the robot and the gripper, opens the camera):
+
+    python -m robot_imitation_glue.ur5station.plugs.plug_tool_insert                   # big_round_black, --auto
+    python -m robot_imitation_glue.ur5station.plugs.plug_tool_insert --seat-force 60
+
+1. pick_lube_hover.run_to_hover (no lubrication, no confirmations): pick, home, big tag, hover above the hole.
+2. Check the hole: the wrist camera looks straight down at the hole the tag predicts and finds the 20 mm hole
+   (HoughCircles near the prediction). Off by more than HOLE_MAX_CORRECTION_M or not found: stop. Otherwise the hole
+   pose is shifted to the detection and the arm hovers again.
+3. Drop: straight down along the hole normal until the fingertips are DROP_HEIGHT_M above the sheet (force-guarded),
+   open, back up to the hover pose.
+4. Tool: the camera looks straight down at the holder (TOOL_XY), SAM 3 segments the stick, its box gives the centre
+   and the flange's long axis. Pre-close (fingers along that axis), descend until the fingertips touch
+   the flaps, lift 1 mm, close on the handle, check the taxels, pull the stick out (taxel slip guard).
+   Pre-close TOOL_PRECLOSE_M (23 mm, Raman 2026-12-09: mid-flap; 29 mm slid off the flange's chamfered ends).
+5. Seat: above the hole with the tool tip PUSH_START_M above the sheet, push the plug's centre along the hole normal
+   at PUSH_SPEED until the force reaches --seat-force (80 N; teleop demos peaked at 57-97 N, median 75) or drops by
+   SNAP_DROP_N (the snap). Then the camera looks at the hole again (image saved, logged).
+6. Back: above the holder, down slowly until the pin touches the holder (TOOL_BACK_TOUCH_N), open (the stick drops
+   in), up, home.
+Everything is logged to the Rerun dashboard (phases, wrist camera, TCP, wrist force; fingertip via finger_ipc rerun).
+"""
+
+import argparse
+import json
+import threading
+import time
+from pathlib import Path
+
+import cv2
+import numpy as np
+
+from robot_imitation_glue.ur5station.plugs import (
+    dashboard,
+    grasp_planning,
+    pick_lube_hover,
+    register_holes,
+    sheet_holes,
+    tcp,
+)
+
+LOG_DIR = "outputs/plugs/tool_runs"
+TRANSIT_JOINT_SPEED = 0.3  # rad/s
+LINEAR_SPEED = 0.03  # m/s, straight moves in free space
+# drop
+DROP_HEIGHT_M = 0.006  # fingertips above the sheet when the plug is let go (plug bottom ~2 mm below the fingertips)
+DROP_SPEED = 0.01
+DROP_MAX_N = 10.0
+DROP_OPEN_M = 0.045
+# tool stick v2 (32x16x5 flange, 16x16x15 handle, 50 mm pin) in its holder, 2026-12-09
+TOOL_XY = (
+    -0.3291,
+    -0.0204,
+)  # the holder's hole = the stick's centre: mean of 7 camera detections (+-1.5 mm), 2026-12-09.
+# The grasp uses this fixed centre; the camera gives the angle (a partly seen stick biased its box centre by 4 mm)
+TABLE_Z = -0.0102  # table top under the holder (fingertip tray contacts)
+TOOL_VIEW_HEIGHT_M = 0.32  # camera above the table for the holder view
+TOOL_FLANGE_TOP_Z = 0.049  # box corners are back-projected onto this plane
+TOOL_PROMPT = "white plastic block"  # SAM 3: the stick only (not the holder), 2026-12-09
+TOOL_MAX_OFFSET_M = 0.010  # detected stick centre further than this from TOOL_XY: stop
+TOOL_LONG_RANGE_M, TOOL_SHORT_RANGE_M = (0.022, 0.038), (0.012, 0.023)  # detected box sides (flange 32 x 16; the flaps
+# blend into the white holder when the stick lies along it: 18 x 24 mm seen, 2026-12-09 16:27)
+TOOL_MIN_ASPECT = 1.25
+HOLDER_LONG_RANGE_M = (0.040, 0.066)  # stick + holder merged (60 x 20 base): the stick lies along the holder
+TOOL_FLAP_LONG_M, TOOL_HANDLE_M, TOOL_SQUEEZE_M = 0.032, 0.016, 0.003
+TOOL_PRE_Z = 0.095  # fingertip z above the holder before the flap descent (handle top ~66 mm)
+TOOL_PRECLOSE_M = 0.023  # fingertips ~11.5 mm from the centre, mid-flap (flap top 8-15 mm; 29 mm slid off the chamfer)
+TOOL_FLOOR_Z = 0.040  # flap descent limit
+TOOL_MIN_CONTACT_Z, TOOL_MAX_CONTACT_Z = 0.045, 0.062  # flaps at 47.7-50.0 mm; lower: the tips slid past the flange
+TOOL_CONTACT_N = 3.0
+TOOL_LIFT_M = 0.001
+TOOL_GRIP_N = 25.0
+TOOL_PULL_M = 0.075
+TOOL_MIN_TAXEL_RISE = 40.0  # base-0 mean rise on closing that confirms the grip
+TOOL_SLIP_FRACTION = 0.25  # pull stops if the median of 5 base-0 means falls below open + this * (closed - open)
+TOOL_TIP_BELOW_FINGERTIPS_M = 0.055  # pin tip: 50 mm below the flange + 4 mm flange + 1 mm lift
+TOOL_BACK_TOUCH_N = 3.0  # put back: open as soon as the pin touches the holder (Raman: dropping it is fine)
+TOOL_BACK_SPEED = 0.005
+TOOL_BACK_FREE_ABOVE_M = 0.060  # fast down to this far above the flap height (pin tip ~10 mm above the holder)
+# hole check
+HOLE_VIEW_HEIGHT_M = 0.25  # camera above the hole
+HOLE_RADIUS_M = 0.010
+HOLE_SEARCH_PX = 90
+HOLE_MAX_CORRECTION_M = 0.010  # hole 4 was 2.4-4.1 mm off the tag's prediction, hole 3 6.7 mm
+OVAL_TYPES = ("small_oval_black", "big_oval_black")
+OVAL_AREA_MM2 = (90.0, 300.0)  # small oval hole: 12.6 x 16.1 mm, 164 mm2 (hole3_view)
+OVAL_MIN_ASPECT = 1.1
+# push
+PUSH_START_M = 0.04  # tool tip above the sheet before the push
+PUSH_SPEED = 0.003
+SEAT_FORCE_N = 80.0  # stop pushing at this wrist force; --seat-force (demos: 57-97 N peak, median 75)
+PUSH_MAX_TRAVEL_M = 0.08  # position limit of the push from its start: only a backstop, the fingertips give way
+SNAP_MIN_N, SNAP_DROP_N = 15.0, 4.0  # after reaching SNAP_MIN_N, a drop of SNAP_DROP_N below the peak = snap
+PLATEAU_MIN_N, PLATEAU_WINDOW_M, PLATEAU_RISE_N = 30.0, 0.0015, 1.0  # above 30 N, < 1 N rise over 1.5 mm = seated
+# (run 20261209_153607: ~2 N/mm while compressing, flat at ~52 N for ~1 mm where the plug went in)
+CLICK_RATIO, CLICK_MIN_RMS = 6.0, 300.0  # mic: 20 ms RMS above this many times the pre-contact median = click
+GRACE_M = 0.003  # force stops only count after the TCP has moved this far (start-of-motion spike, 2026-12-09)
+FORCE_SAMPLES = 3  # and only after this many samples in a row
+PUSH_TOUCH_N = 3.0
+CHECK_VIEW_HEIGHT_M = 0.30  # camera above the hole after the push (tool still in hand)
+FINGER_TIMEOUT_S = 5.0
+# joint moves: IK is solved next to a recorded configuration of the same region and refused if it strays from it
+# (moveJ_IK chose a shoulder-down branch near the table on 2026-12-09 15:24: e-stop)
+Q_HOLDER = np.array([-2.419, -1.198, -2.202, -1.438, 1.442, 2.301])  # camera 0.32 m above the holder (tool2_top)
+Q_HOLES = {  # per hole: camera 0.25 m above it
+    4: np.array([-0.259, -2.093, -1.316, -1.303, 1.395, 1.535]),  # hole4_top
+    3: np.array([-0.404, -1.569, -2.198, -0.888, 1.403, 1.219]),  # hole3_view
+}
+MAX_JOINT_DEV_RAD = 1.0  # base..wrist 2 vs the reference; wrist 3 (the gripper's yaw) is free
+
+
+def guarded_linear(ur_left, target, speed, max_n, taxel_floor=None, reader=None, trace=None, seat=None):
+    """moveL to `target`, stopped when |F| > max_n (FORCE_SAMPLES in a row, after GRACE_M of motion), when the taxel
+    median drops below taxel_floor, or when `seat(t, f, depth)` returns a reason. Returns (why, peak)."""
+    control, receive = ur_left.rtde_control, ur_left.rtde_receive
+    control.zeroFtSensor()
+    time.sleep(0.2)
+    start = ur_left.get_tcp_pose()[:3, 3]
+    control.moveL([float(v) for v in ur_left._convert_homegeneous_pose_to_rotvec_pose(target)], speed, 0.1, True)
+    peak, why, hist, over = 0.0, None, [], 0
+    try:
+        while control.getAsyncOperationProgress() >= 0:
+            wrench = list(receive.getActualTCPForce())
+            f = float(np.linalg.norm(wrench[:3]))
+            xyz = ur_left.get_tcp_pose()[:3, 3]
+            depth = float(np.linalg.norm(xyz - start))
+            if trace is not None:
+                trace.append((time.time(), f, *xyz, *wrench))
+            if depth < GRACE_M:
+                time.sleep(0.004)
+                continue
+            peak = max(peak, f)
+            over = over + 1 if f > max_n else 0
+            if over >= FORCE_SAMPLES:
+                why = f"force {f:.1f} N"
+            elif seat is not None:
+                why = seat(time.time(), f, depth)
+            elif taxel_floor is not None:
+                hist = (hist + [taxel_mean(reader)])[-5:]
+                if len(hist) == 5 and np.median(hist) < taxel_floor:
+                    why = "taxel pressure dropped (slip)"
+            if why:
+                control.stopL(0.5)
+                break
+            time.sleep(0.004)
+    except BaseException:
+        control.stopL(0.5)
+        raise
+    return why, peak
+
+
+class FingerRecorder:
+    """Records every new fingertip frame (taxels per base, ToF) and the raw mic audio in a thread; keeps the latest
+    20 ms mic RMS for the click cue."""
+
+    def __init__(self, reader):
+        self.reader, self.stop_event = reader, threading.Event()
+        self.matrix: list[np.ndarray] = []
+        self.matrix_time: list[np.ndarray] = []
+        self.tof: list[np.ndarray] = []
+        self.tof_time: list[float] = []
+        self.audio: list[np.ndarray] = []
+        self.audio_time: list[float] = []
+        self.rms = 0.0
+        self.rms_history: list[float] = []
+        self._thread = threading.Thread(target=self._run, daemon=True)
+
+    def _run(self):
+        from robot_imitation_glue.ur5station.plugs.finger_ipc import mic_since
+
+        last_matrix, last_tof, count = None, 0.0, None
+        while not self.stop_event.is_set():
+            frame = self.reader.latest()
+            if frame is not None:
+                if last_matrix is None or (frame.matrix_time != last_matrix).any():
+                    last_matrix = frame.matrix_time.copy()
+                    self.matrix.append(frame.matrix.copy())
+                    self.matrix_time.append(frame.matrix_time.copy())
+                if frame.tof_time[0] != last_tof:
+                    last_tof = float(frame.tof_time[0])
+                    self.tof.append(frame.tof_mm.copy())
+                    self.tof_time.append(last_tof)
+                if count is None:
+                    count = int(frame.mic_count[0])
+                new, count = mic_since(frame, count)
+                if new.shape[1]:
+                    self.audio.append(new.copy())
+                    self.audio_time.append(float(frame.mic_time[0]))
+                    rate = max(int(frame.mic_rate[0]), 1)
+                    tail = new[:, -max(1, rate // 50) :].astype(np.float64)
+                    self.rms = float(np.sqrt(np.mean(tail**2)))
+                    self.rms_history.append(self.rms)
+            time.sleep(0.005)
+
+    def __enter__(self):
+        self._thread.start()
+        return self
+
+    def __exit__(self, *exc):
+        self.stop_event.set()
+        self._thread.join(timeout=2.0)
+
+    def save(self, path, robot_trace):
+        np.savez_compressed(
+            path, robot=np.array(robot_trace),  # t, |F|, x, y, z, Fx, Fy, Fz, Mx, My, Mz
+            matrix=np.array(self.matrix), matrix_time=np.array(self.matrix_time), tof=np.array(self.tof),
+            tof_time=np.array(self.tof_time),
+            audio=np.concatenate(self.audio, axis=1) if self.audio else np.zeros((2, 0), np.int16),
+            audio_block_time=np.array(self.audio_time), audio_block_len=np.array([a.shape[1] for a in self.audio]),
+        )  # fmt: skip
+
+
+class SeatCues:
+    """The push's stop rule beyond the force limit: snap (force drop), plateau (force stops rising), mic click."""
+
+    def __init__(self, recorder):
+        self.recorder, self.peak, self.baseline = recorder, 0.0, None
+        self.history: list[tuple[float, float]] = []  # (depth, |F|)
+
+    def __call__(self, t, f, depth):
+        rec = self.recorder
+        self.peak = max(self.peak, f)
+        self.history.append((depth, f))
+        if f < PUSH_TOUCH_N and len(rec.rms_history) > 20:
+            self.baseline = float(np.median(rec.rms_history[-200:]))
+        if self.peak >= SNAP_MIN_N and f < self.peak - SNAP_DROP_N:
+            return f"snap: force dropped {self.peak:.1f} -> {f:.1f} N"
+        if f >= PLATEAU_MIN_N:
+            earlier = [g for d, g in self.history if d <= depth - PLATEAU_WINDOW_M]
+            recent = float(np.median([g for _, g in self.history[-5:]]))
+            if earlier and recent - earlier[-1] < PLATEAU_RISE_N:
+                return (
+                    f"plateau: force {earlier[-1]:.1f} -> {recent:.1f} N over the last {PLATEAU_WINDOW_M * 1000:.1f} mm"
+                )
+        if (
+            self.baseline is not None
+            and f >= PUSH_TOUCH_N
+            and rec.rms > max(CLICK_RATIO * self.baseline, CLICK_MIN_RMS)
+        ):
+            return f"click: mic RMS {rec.rms:.0f} (baseline {self.baseline:.0f}) at {f:.1f} N"
+        return None
+
+
+def taxel_mean(reader, timeout_s=FINGER_TIMEOUT_S):
+    """Base-0 taxel mean of the latest fingertip frame; raises if the publisher sends nothing."""
+    end = time.time() + timeout_s
+    while (frame := reader.latest()) is None:
+        if time.time() > end:
+            raise SystemExit("no fingertip data: is `finger_ipc publish` running (board on capybara)?")
+        time.sleep(0.05)
+    return float(frame.matrix[0].astype(float).mean())
+
+
+def taxel_average(reader, n=10):
+    values = []
+    for _ in range(n):
+        values.append(taxel_mean(reader))
+        time.sleep(0.05)
+    return float(np.mean(values))
+
+
+def gripper_to(gripper, width, force=None, tries=3):
+    """move_gripper_to, retried: the URCap socket sometimes answers '?' (2026-12-09 15:24)."""
+    from robot_imitation_glue.ur5station.plugs.gripper import move_gripper_to
+
+    for attempt in range(1, tries):
+        try:
+            return move_gripper_to(gripper, width, force=force)
+        except ValueError as error:
+            print(f"[gripper] {error}; retry {attempt}/{tries - 1}")
+            time.sleep(0.5)
+    return move_gripper_to(gripper, width, force=force)
+
+
+def along_normal(pose, hole_pose, distance):
+    shifted = np.array(pose, float)
+    shifted[:3, 3] += hole_pose[:3, 2] / np.linalg.norm(hole_pose[:3, 2]) * distance
+    return shifted
+
+
+def go_home(ur_left):
+    dashboard.phase("transit", "home")
+    up = ur_left.get_tcp_pose()
+    up[2, 3] = max(up[2, 3], 0.30)
+    ur_left.move_linear_to_tcp_pose(up, linear_speed=LINEAR_SPEED * 2).wait()
+    ur_left.move_to_joint_configuration(pick_lube_hover.LEFT_HOME_JOINTS, joint_speed=TRANSIT_JOINT_SPEED).wait()
+
+
+def move_near(ur_left, target, q_ref):
+    """Joint move to the IK solution of `target` closest to the reference configuration `q_ref`; refused (SystemExit)
+    if base..wrist 2 would be more than MAX_JOINT_DEV_RAD from it."""
+    q = np.asarray(ur_left.inverse_kinematics(target, [float(v) for v in q_ref]), float)
+    # wrist 3 (same pose every 360 deg): the equivalent nearest to where it is now, so the cable does not wind up
+    now = float(ur_left.get_joint_configuration()[5])
+    turns = [float(q[5] + k * 2 * np.pi) for k in (-2, -1, 0, 1, 2)]
+    q[5] = min((w for w in turns if abs(w) <= 2 * np.pi), key=lambda w: abs(w - now))
+    deviation = np.abs(q - q_ref)
+    if q.shape != (6,) or deviation[:5].max() > MAX_JOINT_DEV_RAD:
+        raise SystemExit(f"no IK solution near the reference configuration (joints {np.round(q, 2).tolist()}, "
+                         f"reference {np.round(q_ref, 2).tolist()}): not moving")  # fmt: skip
+    ur_left.move_to_joint_configuration(q, joint_speed=TRANSIT_JOINT_SPEED).wait()
+
+
+class _Done:
+    def wait(self, *args, **kwargs):
+        return True
+
+
+def guard_joint_moves(ur_left):
+    """Replace ur_left.move_to_tcp_pose (moveJ_IK, used by the shared pick/hover code) by IK from the current joints
+    that refuses a branch change (shoulder, elbow or wrist 2 changing sign) and keeps wrist 3 within one turn."""
+
+    def move_to_tcp_pose(tcp_pose, joint_speed=None):
+        now = np.asarray(ur_left.get_joint_configuration(), float)
+        q = np.asarray(ur_left.inverse_kinematics(tcp_pose, [float(v) for v in now]), float)
+        turns = [float(q[5] + k * 2 * np.pi) for k in (-2, -1, 0, 1, 2)]
+        q[5] = min((w for w in turns if abs(w) <= 2 * np.pi), key=lambda w: abs(w - now[5]))
+        if q.shape != (6,) or q[1] > 0 or np.sign(q[2]) != np.sign(now[2]) or np.sign(q[4]) != np.sign(now[4]):
+            raise SystemExit(f"joint move refused: IK {np.round(q, 2).tolist()} from {np.round(now, 2).tolist()} "
+                             "changes the arm's configuration")  # fmt: skip
+        ur_left.move_to_joint_configuration(q, joint_speed=joint_speed or TRANSIT_JOINT_SPEED).wait()
+        return _Done()
+
+    ur_left.move_to_tcp_pose = move_to_tcp_pose
+
+
+def retry_tag_capture(tries=3):
+    """register_holes.capture (used by the tag search) retried: one capture right after arriving at home was noisy
+    (3.9 mm, 2026-12-09 16:20), the next three were 0.13-0.31 mm."""
+    single = register_holes.capture
+
+    def capture(camera, ur_left, reader, tcp_to_camera, role, window_name):
+        args = (camera, ur_left, reader, tcp_to_camera, role, window_name)
+        pose, info = single(*args)
+        for attempt in range(1, tries):
+            if pose is not None:
+                break
+            print(f"[search] {info}; retry {attempt}/{tries - 1}")
+            time.sleep(1.0)
+            pose, info = single(*args)
+        return pose, info
+
+    setattr(register_holes, "capture", capture)  # module function patched for the shared tag search
+
+
+def approach(ur_left, target, q_ref, clearance=0.08):
+    """Joint move (near q_ref) to `target` raised by `clearance` (base z), then straight down to it."""
+    high = np.array(target, float)
+    high[2, 3] += clearance
+    move_near(ur_left, high, q_ref)
+    ur_left.move_linear_to_tcp_pose(target, linear_speed=LINEAR_SPEED).wait()
+
+
+def look_down(ur_left, camera, tcp_to_camera, point, height, name, out_dir, q_ref):
+    """Joint move so the wrist camera looks straight down at `point` from `height` above it (camera heading kept);
+    returns (image, camera pose in base). The image is saved and logged."""
+    cam = ur_left.get_tcp_pose() @ tcp_to_camera
+    heading = cam[:3, 0].copy()
+    heading[2] = 0.0
+    heading /= np.linalg.norm(heading)
+    down = np.array([0.0, 0.0, -1.0])
+    target_cam = np.eye(4)
+    target_cam[:3, :3] = np.column_stack([heading, np.cross(down, heading), down])
+    target_cam[:3, 3] = np.asarray(point, float) + [0.0, 0.0, height]
+    target = target_cam @ np.linalg.inv(tcp_to_camera)
+    move_near(ur_left, target, q_ref)
+    time.sleep(0.5)
+    image = camera.get_bgr()
+    cv2.imwrite(str(out_dir / f"{name}.png"), image)
+    dashboard.image("robot/wrist", image)
+    return image, ur_left.get_tcp_pose() @ tcp_to_camera
+
+
+def back_project(camera_pose, intrinsics, uv, plane_point, plane_normal):
+    ray = camera_pose[:3, :3] @ np.linalg.solve(intrinsics, [uv[0], uv[1], 1.0])
+    origin = camera_pose[:3, 3]
+    return origin + ray * float(plane_normal @ (plane_point - origin)) / float(plane_normal @ ray)
+
+
+def locate_tool(image, camera_pose, intrinsics):
+    """Stick centre (x, y) and flange long-axis angle (deg) from SAM 3's box of the stick, or SystemExit. If only the
+    stick and holder merged into one box are found, the stick lies along the holder: that box's axis is used."""
+    from robot_imitation_glue.ur5station.plugs import plug_sam3
+
+    plane_point, up = np.array([0.0, 0.0, TOOL_FLANGE_TOP_Z]), np.array([0.0, 0.0, 1.0])
+    sticks, merged = [], []
+    for mask, score in plug_sam3.masks(image, TOOL_PROMPT, 0.3):
+        contours, _ = cv2.findContours((mask > 0).astype(np.uint8), cv2.RETR_EXTERNAL, cv2.CHAIN_APPROX_NONE)
+        if not contours:
+            continue
+        box = cv2.boxPoints(cv2.minAreaRect(max(contours, key=cv2.contourArea)))
+        corners = np.array([back_project(camera_pose, intrinsics, c, plane_point, up)[:2] for c in box])
+        sides = [corners[1] - corners[0], corners[2] - corners[1]]
+        long_side, short_side = sorted(sides, key=np.linalg.norm, reverse=True)
+        length, width = float(np.linalg.norm(long_side)), float(np.linalg.norm(short_side))
+        centre = corners.mean(axis=0)
+        if (
+            np.linalg.norm(centre - TOOL_XY) > TOOL_MAX_OFFSET_M
+            or not TOOL_SHORT_RANGE_M[0] < width < TOOL_SHORT_RANGE_M[1]
+        ):
+            continue
+        candidate = (score, centre, float(np.degrees(np.arctan2(long_side[1], long_side[0]))), length, width)
+        if TOOL_LONG_RANGE_M[0] < length < TOOL_LONG_RANGE_M[1] and length / width >= TOOL_MIN_ASPECT:
+            sticks.append(candidate)
+        elif HOLDER_LONG_RANGE_M[0] < length < HOLDER_LONG_RANGE_M[1]:
+            merged.append(candidate)
+    if sticks:
+        score, centre, deg, length, width = max(sticks, key=lambda f: f[0])
+        how = "stick"
+    elif merged:
+        score, centre, deg, length, width = max(merged, key=lambda f: f[0])
+        how = "stick + holder merged: the stick lies along the holder"
+    else:
+        raise SystemExit("tool stick not found in the holder view (SAM 3 box near TOOL_XY with the flange's size)")
+    deg = (deg + 90.0) % 180.0 - 90.0
+    dashboard.phase("tool", f"stick seen at {np.round(centre * 1000, 1).tolist()} mm, long axis {deg:.1f} deg "
+                    f"(box {length * 1000:.0f} x {width * 1000:.0f} mm, {how}, SAM {score:.2f}); grasp at the holder "
+                    "centre")  # fmt: skip
+    return np.array(TOOL_XY), deg
+
+
+def find_oval(gray, predicted, mm_per_px):
+    """(centre px, (minor, major) mm, major-axis angle deg in the image) of the dark oval blob nearest `predicted`."""
+    half = int(HOLE_SEARCH_PX + 40)
+    x0, y0 = max(0, int(predicted[0]) - half), max(0, int(predicted[1]) - half)
+    roi = cv2.GaussianBlur(gray[y0 : int(predicted[1]) + half, x0 : int(predicted[0]) + half], (5, 5), 0)
+    _, dark = cv2.threshold(roi, 0, 255, cv2.THRESH_BINARY_INV + cv2.THRESH_OTSU)
+    contours, _ = cv2.findContours(dark, cv2.RETR_EXTERNAL, cv2.CHAIN_APPROX_NONE)
+    found = []
+    for contour in contours:
+        area = cv2.contourArea(contour) * mm_per_px**2
+        if not OVAL_AREA_MM2[0] < area < OVAL_AREA_MM2[1] or len(contour) < 5:
+            continue
+        (cx, cy), (w, h), angle = cv2.fitEllipse(contour)
+        minor, major = sorted((w * mm_per_px, h * mm_per_px))
+        if major / minor < OVAL_MIN_ASPECT:
+            continue
+        major_angle = angle + 90.0 if h > w else angle  # fitEllipse: `angle` is the direction of the w axis
+        found.append((np.array([cx + x0, cy + y0]), (minor, major), major_angle))
+    found = [f for f in found if np.hypot(*(f[0] - predicted)) < HOLE_SEARCH_PX]
+    return min(found, key=lambda f: float(np.hypot(*(f[0] - predicted)))) if found else None
+
+
+def check_hole(image, camera_pose, intrinsics, hole_pose, oval=False):
+    """The hole's pose moved to the hole found nearest to the predicted one (round: 20 mm circle; oval: dark ellipse);
+    SystemExit if not found or further than HOLE_MAX_CORRECTION_M. Returns (corrected pose, offset in base, vis,
+    major axis in base or None)."""
+    normal, centre = hole_pose[:3, 2] / np.linalg.norm(hole_pose[:3, 2]), hole_pose[:3, 3]
+    in_camera = np.linalg.inv(camera_pose) @ np.r_[centre, 1.0]
+    predicted = (intrinsics @ in_camera[:3])[:2] / in_camera[2]
+    gray = cv2.cvtColor(image, cv2.COLOR_BGR2GRAY)
+    vis = image.copy()
+    cv2.drawMarker(vis, (int(predicted[0]), int(predicted[1])), (0, 255, 0), cv2.MARKER_CROSS, 20, 2)
+    major_axis = None
+    if oval:
+        mm_per_px = in_camera[2] / intrinsics[0, 0] * 1000.0
+        hit = find_oval(gray, predicted, mm_per_px)
+        if hit is None:
+            raise SystemExit("hole check: no oval hole near the predicted hole; stopped")
+        px, (minor, major), angle = hit
+        a = np.radians(angle)
+        tip = px + 30.0 * np.array([np.cos(a), np.sin(a)])
+        p0, p1 = (back_project(camera_pose, intrinsics, q, centre, normal) for q in (px, tip))
+        major_axis = (p1 - p0) / np.linalg.norm(p1 - p0)
+        cv2.ellipse(vis, (int(px[0]), int(px[1])), (int(major / mm_per_px / 2), int(minor / mm_per_px / 2)), angle, 0,
+                    360, (0, 0, 255), 2)  # fmt: skip
+        print(f"[hole check] oval {minor:.1f} x {major:.1f} mm")
+    else:
+        radius = HOLE_RADIUS_M * intrinsics[0, 0] / in_camera[2]
+        blurred = cv2.medianBlur(gray, 5)
+        half = int(HOLE_SEARCH_PX + 1.5 * radius)
+        x0, y0 = max(0, int(predicted[0]) - half), max(0, int(predicted[1]) - half)
+        roi = blurred[y0 : int(predicted[1]) + half, x0 : int(predicted[0]) + half]
+        circles = cv2.HoughCircles(roi, cv2.HOUGH_GRADIENT, dp=1, minDist=radius, param1=80, param2=20,
+                                   minRadius=int(radius * 0.8), maxRadius=int(radius * 1.25))  # fmt: skip
+        if circles is None:
+            raise SystemExit("hole check: no 20 mm circle near the predicted hole; stopped")
+        circles = circles[0] + [x0, y0, 0]
+        best = min(circles, key=lambda c: float(np.hypot(*(c[:2] - predicted))))
+        if np.hypot(*(best[:2] - predicted)) > HOLE_SEARCH_PX:
+            raise SystemExit("hole check: no 20 mm circle near the predicted hole; stopped")
+        px = best[:2]
+        cv2.circle(vis, (int(best[0]), int(best[1])), int(best[2]), (0, 0, 255), 2)
+    found = back_project(camera_pose, intrinsics, px, centre, normal)
+    offset = found - centre
+    dashboard.image("robot/wrist", vis)
+    if np.linalg.norm(offset) > HOLE_MAX_CORRECTION_M:
+        raise SystemExit(f"hole check: the hole is {np.linalg.norm(offset) * 1000:.1f} mm from the tag's prediction; "
+                         "stopped")  # fmt: skip
+    corrected = np.array(hole_pose, float)
+    corrected[:3, 3] = found
+    return corrected, offset, vis, major_axis
+
+
+def align_yaw(pose, axis):
+    """`pose` turned about its own z so its y axis lies along +-`axis` (the smaller turn): an oval plug, grasped across
+    its minor axis, has its major axis along tool y."""
+    z = pose[:3, 2]
+    target_y = axis - (axis @ z) * z
+    target_y /= np.linalg.norm(target_y)
+    y = pose[:3, 1]
+    if y @ target_y < 0:
+        target_y = -target_y
+    turned = np.array(pose, float)
+    turned[:3, 1] = target_y
+    turned[:3, 0] = np.cross(target_y, z)
+    return turned
+
+
+def tool_pose(ur_left, z_tips, xy, long_deg):
+    a = np.radians(long_deg)
+    current = ur_left.get_tcp_pose()[:3, :3]
+    rot = min((grasp_planning.tool_rotation([s * np.cos(a), s * np.sin(a)], "x") for s in (1, -1)),
+              key=lambda r: grasp_planning.rotation_angle(current, r))  # fmt: skip
+    return grasp_planning.tcp_pose(rot, xy, z_tips + tcp.FLANGE_TO_FINGERTIPS_M)
+
+
+def verify_hole(ur_left, camera, tcp_to_camera, hole_pose, height, out_dir, log, q_ref, oval=False):
+    """Look straight down at the hole the tag predicts, move the hole pose onto the detected circle, hover again."""
+    dashboard.phase("hole check", "camera straight above the predicted hole")
+    image, camera_pose = look_down(ur_left, camera, tcp_to_camera, hole_pose[:3, 3], HOLE_VIEW_HEIGHT_M, "hole_check",
+                                   out_dir, q_ref)  # fmt: skip
+    corrected, offset, vis, major_axis = check_hole(image, camera_pose, camera.intrinsics_matrix(), hole_pose, oval)
+    cv2.imwrite(str(out_dir / "hole_check_found.png"), vis)
+    log["hole_check"] = {"offset_m": offset.tolist(), "corrected_hole_pose_in_base": corrected.tolist(),
+                         "major_axis": None if major_axis is None else major_axis.tolist()}  # fmt: skip
+    dashboard.phase("hole check", f"hole found {np.linalg.norm(offset) * 1000:.1f} mm from the tag's prediction "
+                    f"({np.round(offset * 1000, 1).tolist()} mm); hover again")  # fmt: skip
+    hover = sheet_holes.hover_pose(corrected, tcp.fingertips(ur_left.get_tcp_pose()), height)
+    if major_axis is not None:
+        hover = align_yaw(hover, major_axis)
+        dashboard.phase("hole check", "gripper turned so the plug's major axis lies along the hole's")
+    approach(ur_left, tcp.flange(hover), q_ref, clearance=0.05)
+    return corrected
+
+
+def drop_plug(ur_left, gripper, hole_pose, log):
+    dashboard.phase("drop", f"down to {DROP_HEIGHT_M * 1000:.0f} mm above the sheet")
+    hover = ur_left.get_tcp_pose()
+    tips = tcp.fingertips(hover)
+    above = sheet_holes.height_above_hole(hole_pose, tips[:3, 3])
+    target = tcp.flange(along_normal(tips, hole_pose, DROP_HEIGHT_M - above))
+    why, peak = guarded_linear(ur_left, target, DROP_SPEED, DROP_MAX_N)
+    height = sheet_holes.height_above_hole(hole_pose, tcp.fingertips(ur_left.get_tcp_pose())[:3, 3])
+    dashboard.phase("drop", f"{why or 'at drop height'}, fingertips {height * 1000:.1f} mm above the sheet; open")
+    gripper_to(gripper, DROP_OPEN_M)
+    time.sleep(0.5)
+    log["drop"] = {"stop": why, "peak_n": peak, "fingertips_above_sheet_m": height}
+    ur_left.move_linear_to_tcp_pose(hover, linear_speed=LINEAR_SPEED).wait()
+
+
+def grasp_tool(ur_left, gripper, reader, camera, tcp_to_camera, out_dir, log):
+    """Find the stick with the camera, grasp it on the flaps, pull it out. Returns (flap z, xy, long-axis deg)."""
+    dashboard.phase("tool", "camera straight above the holder")
+    image, camera_pose = look_down(ur_left, camera, tcp_to_camera, [*TOOL_XY, TABLE_Z], TOOL_VIEW_HEIGHT_M,
+                                   "tool_view", out_dir, Q_HOLDER)  # fmt: skip
+    xy, deg = locate_tool(image, camera_pose, camera.intrinsics_matrix())
+    log["tool"] = {"xy_m": xy.tolist(), "long_deg": deg}
+    dashboard.phase("tool", f"above the stick, pre-close to {TOOL_PRECLOSE_M * 1000:.0f} mm")
+    gripper_to(gripper, TOOL_PRECLOSE_M)
+    pre = tool_pose(ur_left, TOOL_PRE_Z, xy, deg)
+    approach(ur_left, pre, Q_HOLDER)
+    t_open = taxel_average(reader)
+    dashboard.phase("tool", "descend onto the flaps")
+    why, _ = guarded_linear(ur_left, tool_pose(ur_left, TOOL_FLOOR_Z, xy, deg), 0.005, TOOL_CONTACT_N)
+    z = ur_left.get_tcp_pose()[2, 3] - tcp.FLANGE_TO_FINGERTIPS_M
+    log["tool"].update({"flap_contact": why, "flap_z_m": z, "taxel_open": t_open})
+    if why is None or not TOOL_MIN_CONTACT_Z <= z <= TOOL_MAX_CONTACT_Z:
+        ur_left.move_linear_to_tcp_pose(pre, linear_speed=LINEAR_SPEED).wait()
+        raise SystemExit(
+            f"no flap contact where expected ({why}, fingertips at {z * 1000:.1f} mm, flaps expected "
+            f"{TOOL_MIN_CONTACT_Z * 1000:.0f}-{TOOL_MAX_CONTACT_Z * 1000:.0f} mm); retracted"
+        )
+    dashboard.phase("tool", f"flaps at {z * 1000:.1f} mm; lift {TOOL_LIFT_M * 1000:.0f} mm, close on the handle")
+    here = ur_left.get_tcp_pose()
+    here[2, 3] += TOOL_LIFT_M
+    ur_left.move_linear_to_tcp_pose(here, linear_speed=0.005).wait()
+    gripper.speed = 0.02
+    gripper_to(gripper, TOOL_HANDLE_M - TOOL_SQUEEZE_M, force=TOOL_GRIP_N)
+    time.sleep(0.5)
+    t_closed = taxel_average(reader)
+    log["tool"]["taxel_closed"] = t_closed
+    dashboard.phase("tool", f"taxel base-0 mean {t_open:.0f} -> {t_closed:.0f}")
+    if t_closed - t_open < TOOL_MIN_TAXEL_RISE:
+        raise SystemExit("the taxels do not show a grip on the tool: stopped (gripper stays closed)")
+    dashboard.phase("tool", f"pull out {TOOL_PULL_M * 1000:.0f} mm")
+    out = ur_left.get_tcp_pose()
+    out[2, 3] += TOOL_PULL_M
+    floor = t_open + TOOL_SLIP_FRACTION * (t_closed - t_open)
+    why, peak = guarded_linear(ur_left, out, 0.01, 40.0, taxel_floor=floor, reader=reader)
+    log["tool"].update({"pull_stop": why, "pull_peak_n": peak})
+    if why:
+        raise SystemExit(f"tool pull stopped: {why} (peak {peak:.1f} N)")
+    dashboard.phase("tool", f"out, peak {peak:.1f} N")
+    return z, xy, deg
+
+
+def push_plug(ur_left, hole_pose, seat_force, reader, out_dir, log, q_ref):
+    dashboard.phase("seat", "tool above the hole")
+    tip_offset = TOOL_TIP_BELOW_FINGERTIPS_M
+    start = sheet_holes.hover_pose(hole_pose, tcp.fingertips(ur_left.get_tcp_pose()), PUSH_START_M + tip_offset)
+    approach(ur_left, tcp.flange(start), q_ref)
+    # force-limited; the position limit is only a backstop (the soft fingertips give way under the load)
+    end = tcp.flange(along_normal(start, hole_pose, -PUSH_MAX_TRAVEL_M))
+    trace = []
+    dashboard.phase("seat", f"push the plug's centre at {PUSH_SPEED * 1000:.0f} mm/s until {seat_force:.0f} N, a snap, "
+                    "a force plateau or a click")  # fmt: skip
+    with FingerRecorder(reader) as recorder:
+        time.sleep(1.0)  # mic baseline before the motion
+        why, peak = guarded_linear(ur_left, end, PUSH_SPEED, seat_force, trace=trace, seat=SeatCues(recorder))
+        time.sleep(0.5)  # what happens right after the stop
+    recorder.save(out_dir / "push_sensors.npz", trace)
+    tip = sheet_holes.height_above_hole(hole_pose, tcp.fingertips(ur_left.get_tcp_pose())[:3, 3]) - tip_offset
+    trace = np.array(trace)
+    # tip height at the first touch (tool z along -normal: the flange is FLANGE_TO_FINGERTIPS_M + tip_offset above)
+    touch = trace[trace[:, 1] > PUSH_TOUCH_N] if len(trace) else trace
+    first = (sheet_holes.height_above_hole(hole_pose, touch[0, 2:5]) - tcp.FLANGE_TO_FINGERTIPS_M - tip_offset
+             if len(touch) else None)  # fmt: skip
+    log["push"] = {"stop": why, "peak_n": peak, "tip_above_sheet_m": tip, "first_touch_tip_above_sheet_m": first,
+                   "trace_t_f_xyz": trace.tolist()}  # fmt: skip
+    touched = f"touched at {first * 1000:.1f} mm, " if first is not None else "no touch, "
+    dashboard.phase("seat", f"{why or 'travel limit'}: {touched}tip at {tip * 1000:.1f} mm (commanded), "
+                    f"peak {peak:.1f} N")  # fmt: skip
+    # straight back up along the hole normal (direct moveL: airo's reachability check refused this on 2026-12-09)
+    back = tcp.flange(start)
+    ur_left.rtde_control.moveL([float(v) for v in ur_left._convert_homegeneous_pose_to_rotvec_pose(back)], LINEAR_SPEED,
+                               0.1)  # fmt: skip
+    if why is None:
+        raise SystemExit("push reached its travel limit without the seat force or a snap: stopped (tool in hand)")
+
+
+def return_tool(ur_left, gripper, flap_z, xy, deg, log):
+    dashboard.phase("tool back", "above the holder")
+    approach(ur_left, tool_pose(ur_left, TOOL_PRE_Z + TOOL_PULL_M, xy, deg), Q_HOLDER)
+    # straight down to TOOL_BACK_FREE_ABOVE_M above the flap height, then slowly until the pin touches the holder (at
+    # the latest just below the height it was gripped at), then let go
+    ur_left.move_linear_to_tcp_pose(tool_pose(ur_left, flap_z + TOOL_BACK_FREE_ABOVE_M, xy, deg),
+                                    linear_speed=LINEAR_SPEED).wait()  # fmt: skip
+    lowest = flap_z + TOOL_LIFT_M - 0.002
+    why, _ = guarded_linear(ur_left, tool_pose(ur_left, lowest, xy, deg), TOOL_BACK_SPEED, TOOL_BACK_TOUCH_N)
+    z = ur_left.get_tcp_pose()[2, 3] - tcp.FLANGE_TO_FINGERTIPS_M
+    dashboard.phase("tool back", f"{why or 'at the grasp height'} with the fingertips at {z * 1000:.1f} mm; open")
+    gripper_to(gripper, TOOL_FLAP_LONG_M - TOOL_SQUEEZE_M)
+    time.sleep(0.5)
+    log["tool_back"] = {"stop": why, "release_z_m": z}
+    up = ur_left.get_tcp_pose()
+    up[2, 3] += 0.06
+    ur_left.move_linear_to_tcp_pose(up, linear_speed=LINEAR_SPEED).wait()
+
+
+def main():
+    parser = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
+    pick_lube_hover.add_arguments(parser, lubricate=False)
+    parser.add_argument("--seat-force", type=float, default=SEAT_FORCE_N, help="push until this wrist force (N)")
+    parser.add_argument("--rerun", action=argparse.BooleanOptionalAction, default=True)
+    parser.add_argument("--holding", action="store_true", help="the plug is already in the gripper: skip the pick")
+    parser.add_argument("--resume", default=None, metavar="LOG",
+                        help="log.json of a run whose plug lies on the checked hole: start at the tool")  # fmt: skip
+    args = parser.parse_args()
+    setup = pick_lube_hover.load_setup(args)
+    if setup["hole"]["index"] not in Q_HOLES:
+        raise SystemExit(f"hole {setup['hole']['index']}: no recorded reference configuration (Q_HOLES); not running")
+    q_hole = Q_HOLES[setup["hole"]["index"]]
+    print(f"plan: pick a {args.type} plug -> hover above hole {setup['hole']['index']} -> check the hole -> drop -> "
+          f"tool -> push (<= {args.seat_force:.0f} N) -> tool back")  # fmt: skip
+
+    from airo_robots.manipulators.hardware.ur_rtde import URrtde
+
+    from robot_imitation_glue.ur5station.plugs import grasp_plug, hover_hole
+    from robot_imitation_glue.ur5station.plugs import gripper as gripper_module
+    from robot_imitation_glue.ur5station.plugs.finger_ipc import FingerReader
+
+    reader = FingerReader()
+    taxel_mean(reader)  # fail early without the fingertip stream
+    grasp_plug.load_detector()
+    ur_left = URrtde(ip_address=args.robot_ip)
+    guard_joint_moves(ur_left)
+    retry_tag_capture()
+
+    def no_window(ur_left, registry, target_index, tcp_to_camera, camera=None, initial_big_pose=None):
+        if initial_big_pose is not None:
+            return initial_big_pose
+        raise SystemExit(
+            "big tag not found from home (3 tries): stopped (capybara has no screen for the manual window)"
+        )
+
+    setattr(hover_hole, "localize_sheet", no_window)
+    if args.holding:
+
+        def already_held(ur_left, camera, gripper, tcp_to_camera, plate_view_joints, plug_type, number, lift_black,
+                         lift_white, plan_only=False, require_type=False, auto=False):  # fmt: skip
+            return True  # run_to_hover: the plug is already in the gripper
+
+        setattr(grasp_plug, "pick", already_held)
+    if args.rerun:
+        dashboard.start()
+    camera, close_camera = register_holes.open_wrist_camera(on_frame=dashboard.wrist_frame if args.rerun else None)
+    stop_follow = threading.Event()
+    dashboard.follow_robot(ur_left, stop_follow)
+    gripper = gripper_module.make_gripper()
+    tcp_to_camera = setup["tcp_to_camera"]
+    stamp = time.strftime("%Y%m%d_%H%M%S")
+    out_dir = Path(LOG_DIR) / stamp
+    out_dir.mkdir(parents=True, exist_ok=True)
+    log = {"stamp": stamp, "seat_force_n": args.seat_force, "resumed_from": args.resume}
+    try:
+        if args.resume:
+            with open(args.resume) as f:
+                hole_pose = np.array(json.load(f)["hole_check"]["corrected_hole_pose_in_base"])
+            dashboard.phase("resume", f"plug on the checked hole from {args.resume}")
+        else:
+            if not pick_lube_hover.run_to_hover(ur_left, camera, gripper, setup, args, log, confirm_phases=False):
+                return
+            hole_pose = verify_hole(ur_left, camera, tcp_to_camera, np.array(log["hole_pose_in_base"]), args.height,
+                                    out_dir, log, q_hole, oval=args.type in OVAL_TYPES)  # fmt: skip
+            drop_plug(ur_left, gripper, hole_pose, log)
+        log["hole_pose_used"] = hole_pose.tolist()
+        go_home(ur_left)
+        flap_z, xy, deg = grasp_tool(ur_left, gripper, reader, camera, tcp_to_camera, out_dir, log)
+        go_home(ur_left)
+        push_plug(ur_left, hole_pose, args.seat_force, reader, out_dir, log, q_hole)
+        dashboard.phase("seat", "camera straight above the hole")
+        look_down(ur_left, camera, tcp_to_camera, hole_pose[:3, 3], CHECK_VIEW_HEIGHT_M, "after_push", out_dir, q_hole)
+        go_home(ur_left)
+        return_tool(ur_left, gripper, flap_z, xy, deg, log)
+        go_home(ur_left)
+        dashboard.phase("done", "plug pushed, tool back in its holder")
+    finally:
+        stop_follow.set()
+        close_camera()
+        with open(out_dir / "log.json", "w") as f:
+            json.dump(log, f, indent=2)
+        print(f"log: {out_dir}/log.json")
+
+
+if __name__ == "__main__":
+    main()
