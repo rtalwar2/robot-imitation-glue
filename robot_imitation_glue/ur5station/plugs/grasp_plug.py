@@ -22,6 +22,7 @@ Only an operator at the station runs this (it moves the robot and the gripper):
 import argparse
 import functools
 import json
+import threading
 import time
 from pathlib import Path
 
@@ -318,6 +319,8 @@ def main():  # noqa: C901
     parser.add_argument("--plate-view", default=PLATE_VIEW_DIR)
     parser.add_argument("--camera-pose", default=str(register_holes.CAMERA_POSE_PATH))
     parser.add_argument("--robot-ip", default=LEFT_ROBOT_IP)
+    parser.add_argument("--rerun", action=argparse.BooleanOptionalAction, default=True, help="log to the Rerun dashboard")
+    parser.add_argument("--release", action="store_true", help="after the pick, Enter opens the gripper in place")
     args = parser.parse_args()
 
     from airo_dataset_tools.data_parsers.pose import Pose
@@ -332,14 +335,28 @@ def main():  # noqa: C901
 
     load_detector()
     ur_left = URrtde(ip_address=args.robot_ip)
-    camera = register_holes.WristCamera(depth=True)
+    if args.rerun:
+        dashboard.start()
+    camera, close_camera = register_holes.open_wrist_camera(on_frame=dashboard.wrist_frame if args.rerun else None)
+    stop_follow = threading.Event()
+    dashboard.follow_robot(ur_left, stop_follow)
     gripper = None if args.plan_only else gripper_module.make_gripper()  # --plan-only never touches the gripper
-    held = pick(
-        ur_left, camera, gripper, tcp_to_camera, plate_view_joints, args.type, args.number, args.lift_black,
-        args.lift_white, plan_only=args.plan_only,
-    )  # fmt: skip
-    if held is not None:
-        print("done: plug held" if held else "done: plug not held")
+    try:
+        held = pick(
+            ur_left, camera, gripper, tcp_to_camera, plate_view_joints, args.type, args.number, args.lift_black,
+            args.lift_white, plan_only=args.plan_only,
+        )  # fmt: skip
+        if held is not None:
+            print("done: plug held" if held else "done: plug not held")
+        if held is not None and args.release and gripper is not None:
+            from robot_imitation_glue.ur5station.plugs.gripper import move_gripper_to
+
+            input("Enter opens the gripper (the plug drops) ")
+            move_gripper_to(gripper, MAX_OPEN_WIDTH_M)
+            dashboard.phase("release", "gripper opened")
+    finally:
+        stop_follow.set()
+        close_camera()
 
 
 def pick(  # noqa: C901

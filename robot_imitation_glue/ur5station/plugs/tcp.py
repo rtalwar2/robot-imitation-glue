@@ -2,8 +2,8 @@
 
 import numpy as np
 
-# from two contact descents on the tray, 2026-12-08 (plug top by depth, plugs 12 mm high); TODO: measure
-FLANGE_TO_FINGERTIPS_M = 0.20
+# 0.200 from contact descents with the 70 mm fingertip (2026-12-08); new fingertip 63 mm (2026-12-09); TODO: measure
+FLANGE_TO_FINGERTIPS_M = 0.193
 
 
 def _offset():
