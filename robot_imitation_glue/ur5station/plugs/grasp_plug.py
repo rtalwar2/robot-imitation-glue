@@ -393,13 +393,15 @@ def miss_target(plugs, plug, grasp):
     """Offset (3,) from the planned plug to an empty tray spot for a deliberate empty grasp, or None if none is free.
 
     Both fingertips (target -/+ half the opening along the closing axis) and the target itself must stay
-    MISS_FINGER_CLEAR_M outside every plug, each plug taken as a disc of its major extent."""
+    MISS_FINGER_CLEAR_M outside every plug, each plug taken as a disc of its major extent, and inside the convex
+    hull of the plug centres (the tray; a spot at its edge put the fingers on the rim)."""
     closing = np.asarray(grasp["closing_xy"], float)
     closing = closing / np.linalg.norm(closing)
     across = np.array([-closing[1], closing[0]])
     centers = np.array([q["geometry"]["center"][:2] for q in plugs])
     radii = np.array([q["geometry"]["major_extent"] / 2 for q in plugs])
     half_open = grasp["open_width"] / 2
+    hull = cv2.convexHull(centers.astype(np.float32))
     for shift in MISS_SHIFT_M:
         for direction in (across, closing):
             for sign in (1, -1):
@@ -407,7 +409,8 @@ def miss_target(plugs, plug, grasp):
                 target = plug["geometry"]["center"][:2] + offset
                 points = target + np.array([-half_open, 0.0, half_open])[:, None] * closing
                 gaps = np.linalg.norm(points[:, None] - centers[None], axis=2) - radii[None]
-                if gaps.min() >= MISS_FINGER_CLEAR_M:
+                on_tray = all(cv2.pointPolygonTest(hull, (float(x), float(y)), False) > 0 for x, y in points)
+                if on_tray and gaps.min() >= MISS_FINGER_CLEAR_M:
                     return np.array([offset[0], offset[1], 0.0])
     print("[plan] no free tray spot next to this plug for a miss; grasping it normally")
     return None
