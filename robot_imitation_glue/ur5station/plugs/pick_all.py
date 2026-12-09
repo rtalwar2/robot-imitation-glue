@@ -133,6 +133,7 @@ def newest_grasp_log():
 def main():  # noqa: C901
     parser = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     parser.add_argument("--max-picks", type=int, default=20)
+    parser.add_argument("--miss-every", type=int, default=0, help="every Nth round closes on the empty tray (0 = never)")
     parser.add_argument("--finger", action=argparse.BooleanOptionalAction, default=True, help="record the fingertip")
     parser.add_argument("--rerun", action=argparse.BooleanOptionalAction, default=True, help="log to the Rerun dashboard")
     parser.add_argument("--robot-ip", default=grasp_plug.LEFT_ROBOT_IP)
@@ -171,6 +172,7 @@ def main():  # noqa: C901
                 held = grasp_plug.pick(
                     ur_left, camera, gripper, tcp_to_camera, plate_view_joints, grasp_plug.ANY_TYPE, None,
                     grasp_plug.LIFT_BLACK_M, grasp_plug.LIFT_WHITE_M, auto=True,
+                    miss=args.miss_every > 0 and n % args.miss_every == args.miss_every - 1,
                 )  # fmt: skip
             except SystemExit as error:
                 message = str(error)
@@ -186,8 +188,13 @@ def main():  # noqa: C901
                 dashboard.phase("pick_all", "aborted")
                 break
             log = newest_grasp_log()
-            entry = {"round": n, "grasp": log.get("stamp"), "type": log.get("plug_type"), "held": bool(held)}
-            if held:
+            miss = log.get("miss_offset_m") is not None
+            entry = {"round": n, "grasp": log.get("stamp"), "type": log.get("plug_type"), "held": bool(held), "miss": miss}
+            if miss:  # a deliberate empty grasp is not a failure; a plug grabbed anyway is removed like any other
+                dashboard.phase("pick_all", "miss on purpose: " + ("plug held anyway" if held else "empty, as planned"))
+                if held:
+                    wait_until_removed(camera, "white" if log.get("plug_type") == "white" else "black")
+            elif held:
                 failures = 0
                 wait_until_removed(camera, "white" if log.get("plug_type") == "white" else "black")
             else:
@@ -203,8 +210,8 @@ def main():  # noqa: C901
         stop_follow.set()
         close_camera()
         (out / "session.json").write_text(json.dumps(summary, indent=2))
-        held = [p for p in picks if p["held"]]
-        print(f"pick_all {session}: {len(held)}/{len(picks)} picks held "
+        held = [p for p in picks if p["held"] and not p["miss"]]
+        print(f"pick_all {session}: {len(held)}/{sum(not p['miss'] for p in picks)} picks held, {sum(p['miss'] for p in picks)} misses "
               f"({', '.join(p['type'] or '?' for p in held)}); recordings in {out}")  # fmt: skip
 
 

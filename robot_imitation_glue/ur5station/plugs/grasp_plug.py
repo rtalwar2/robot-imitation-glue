@@ -385,15 +385,36 @@ def main():  # noqa: C901
         close_camera()
 
 
+MISS_SHIFT_M = (0.045, 0.06)  # sideways (across the closing axis), then along it
+MISS_CLEAR_M = 0.04  # empty-grasp spot: at least this far from every plug centre
+
+
+def miss_target(plugs, plug, grasp):
+    """Offset (3,) from the planned plug to an empty tray spot for a deliberate empty grasp, or None if none is free."""
+    closing = np.asarray(grasp["closing_xy"], float)
+    closing = closing / np.linalg.norm(closing)
+    across = np.array([-closing[1], closing[0]])
+    centers = np.array([q["geometry"]["center"][:2] for q in plugs])
+    for direction, shift in ((across, MISS_SHIFT_M[0]), (closing, MISS_SHIFT_M[1])):
+        for sign in (1, -1):
+            offset = sign * shift * direction
+            target = plug["geometry"]["center"][:2] + offset
+            if np.min(np.linalg.norm(centers - target, axis=1)) >= MISS_CLEAR_M:
+                return np.array([offset[0], offset[1], 0.0])
+    print("[plan] no free tray spot next to this plug for a miss; grasping it normally")
+    return None
+
+
 def pick(  # noqa: C901
     ur_left, camera, gripper, tcp_to_camera, plate_view_joints, plug_type, number, lift_black, lift_white,
-    plan_only=False, require_type=False, auto=False,
+    plan_only=False, require_type=False, auto=False, miss=False,
 ):  # fmt: skip
     """Plate view -> plan -> (Enter) -> grasp. Returns True/False (held confirmed or not), None if aborted/plan only.
 
     `require_type`: refuse a --number plug that is not of `plug_type` (its target hole was chosen for that type).
     `auto`: no y/N for the move to the plate view, and the plan window goes ahead after AUTO_PLAN_SHOW_S unless q
-    is pressed (the caller confirmed the whole cycle)."""
+    is pressed (the caller confirmed the whole cycle).
+    `miss`: close on the empty tray next to the planned plug (a labelled empty grasp), see miss_target."""
     off = float(np.max(np.abs(ur_left.get_joint_configuration() - plate_view_joints)))
     if off > PLATE_VIEW_JOINT_TOL_RAD:
         if plan_only:
@@ -418,13 +439,17 @@ def pick(  # noqa: C901
     if require_type and plug["type"] != plug_type:
         raise SystemExit(f"plug {plug['number']} is a {plug['type']}, not a {plug_type}; not moving")
     lift = lift_white if plug["type"] == "white" else lift_black
+    miss_offset = miss_target(plugs, plug, grasp) if miss else None
+    if miss_offset is not None:
+        plug = {**plug, "geometry": {**plug["geometry"], "center": plug["geometry"]["center"] + miss_offset}}
 
     stamp = time.strftime("%Y%m%d_%H%M%S")
     log_dir = Path(LOG_DIR)
     log_dir.mkdir(parents=True, exist_ok=True)
     center = plug["geometry"]["center"]
     lines = [
-        f"plug {plug['number']} {plug['type']} at {np.round(center * 100, 1).tolist()} cm (base)",
+        f"plug {plug['number']} {plug['type']} at {np.round(center * 100, 1).tolist()} cm (base)"
+        + (" -- MISS on purpose (empty tray next to it)" if miss_offset is not None else ""),
         f"open {grasp['open_width'] * 1000:.0f} mm, clearance {grasp['clearance'] * 1000:.0f} mm, lift "
         f"{lift * 1000:.1f} mm, finger axis tool {FINGER_AXIS}",
         "Enter = execute, q = abort" if not plan_only else "plan only: any key closes",
@@ -447,6 +472,7 @@ def pick(  # noqa: C901
         "lift_m": lift,
         "finger_axis": FINGER_AXIS,
         "camera_pose_in_base": camera_pose.tolist(),
+        "miss_offset_m": None if miss_offset is None else miss_offset.tolist(),
     }
     print(f"[plan] {lines[0]}; {lines[1]}; saved {log_dir / (stamp + '_plan.png')}")
 
