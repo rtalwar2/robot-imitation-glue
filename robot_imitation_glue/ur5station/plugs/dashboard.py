@@ -15,6 +15,8 @@ RECORDING_ID = os.environ.get("VOLVO_RERUN_RECORDING", time.strftime("volvo-demo
 WRIST_LOG_HZ = 5
 IMAGE_LOG_WIDTH = 640
 ROBOT_LOG_HZ = 20
+VIEWER_MEMORY_LIMIT = "2GB"  # the viewer drops the oldest data beyond this (Rerun default: 75% of RAM)
+SERVER_MEMORY_LIMIT = "500MiB"  # its gRPC server: what a newly connected viewer has to download first
 
 _rr = None
 _last_wrist = 0.0
@@ -25,7 +27,9 @@ def start(spawn=True):
     global _rr
     import rerun as rr
 
-    rr.init(APP_ID, recording_id=RECORDING_ID, spawn=spawn)
+    rr.init(APP_ID, recording_id=RECORDING_ID)
+    if spawn:  # connects to a viewer/server already on the port, else starts one with these limits
+        rr.spawn(memory_limit=VIEWER_MEMORY_LIMIT, server_memory_limit=SERVER_MEMORY_LIMIT)
     rr.send_blueprint(blueprint())
     rr.log("robot/force", rr.SeriesLines(names=["Fx", "Fy", "Fz", "|F|"]), static=True)
     rr.log("robot/tcp_xyz", rr.SeriesLines(names=["x", "y", "z"]), static=True)
