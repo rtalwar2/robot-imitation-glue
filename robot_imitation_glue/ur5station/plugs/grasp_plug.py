@@ -141,7 +141,8 @@ def plan(image_bgr, depth, intrinsics, camera_pose, current_rotation, plug_type,
         raise SystemExit(f"no usable plug {'number ' + str(number) if number is not None else 'of type ' + plug_type}")
     best = None
     for plug in candidates:
-        obstacles = np.vstack([p["points"][:, :2] for p in usable if p is not plug])
+        others = [p["points"][:, :2] for p in usable if p is not plug]
+        obstacles = np.vstack(others) if others else np.zeros((0, 2))  # the last plug on the tray
         try:
             grasp = grasp_planning.plan_grasp(
                 plug["type"], plug["geometry"], obstacles, current_rotation, FINGER_AXIS, FINGER_WIDTH_M,
