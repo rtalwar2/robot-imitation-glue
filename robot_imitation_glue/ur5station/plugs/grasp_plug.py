@@ -385,22 +385,30 @@ def main():  # noqa: C901
         close_camera()
 
 
-MISS_SHIFT_M = (0.045, 0.06)  # sideways (across the closing axis), then along it
-MISS_CLEAR_M = 0.04  # empty-grasp spot: at least this far from every plug centre
+MISS_SHIFT_M = (0.05, 0.06, 0.08)  # tried in order, across the closing axis and along it
+MISS_FINGER_CLEAR_M = 0.012  # finger pad half-size + margin, kept clear of every plug's outline
 
 
 def miss_target(plugs, plug, grasp):
-    """Offset (3,) from the planned plug to an empty tray spot for a deliberate empty grasp, or None if none is free."""
+    """Offset (3,) from the planned plug to an empty tray spot for a deliberate empty grasp, or None if none is free.
+
+    Both fingertips (target -/+ half the opening along the closing axis) and the target itself must stay
+    MISS_FINGER_CLEAR_M outside every plug, each plug taken as a disc of its major extent."""
     closing = np.asarray(grasp["closing_xy"], float)
     closing = closing / np.linalg.norm(closing)
     across = np.array([-closing[1], closing[0]])
     centers = np.array([q["geometry"]["center"][:2] for q in plugs])
-    for direction, shift in ((across, MISS_SHIFT_M[0]), (closing, MISS_SHIFT_M[1])):
-        for sign in (1, -1):
-            offset = sign * shift * direction
-            target = plug["geometry"]["center"][:2] + offset
-            if np.min(np.linalg.norm(centers - target, axis=1)) >= MISS_CLEAR_M:
-                return np.array([offset[0], offset[1], 0.0])
+    radii = np.array([q["geometry"]["major_extent"] / 2 for q in plugs])
+    half_open = grasp["open_width"] / 2
+    for shift in MISS_SHIFT_M:
+        for direction in (across, closing):
+            for sign in (1, -1):
+                offset = sign * shift * direction
+                target = plug["geometry"]["center"][:2] + offset
+                points = target + np.array([-half_open, 0.0, half_open])[:, None] * closing
+                gaps = np.linalg.norm(points[:, None] - centers[None], axis=2) - radii[None]
+                if gaps.min() >= MISS_FINGER_CLEAR_M:
+                    return np.array([offset[0], offset[1], 0.0])
     print("[plan] no free tray spot next to this plug for a miss; grasping it normally")
     return None
 
