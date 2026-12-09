@@ -95,6 +95,16 @@ def iter_samples(source, **kwargs):
     return finger_samples(source, **kwargs)
 
 
+def debayer():
+    """finger_source.debayer (raw (320, 320) uint8 -> (H, W, 3) RGB), or None with older finger tools."""
+    sys.path.insert(0, str(FINGER_TOOLS))
+    try:
+        from finger_source import debayer as finger_debayer  # ty: ignore[import-not-found]
+    except ImportError:
+        return None
+    return finger_debayer
+
+
 def publish(source="/dev/ttyACM0", rate_hz=PUBLISH_HZ, stop=None, **kwargs):
     """Read the finger in a thread and publish the latest FingerFrame at `rate_hz` until `stop` is set."""
     stop = stop or threading.Event()
@@ -155,6 +165,7 @@ def log_to_rerun(rate_hz=30):
     rr.log("finger/pressure/mean", rr.SeriesLines(names=list(BASES)), static=True)
     rr.log("finger/mic/rms", rr.SeriesLines(names=["left", "right"]), static=True)
     reader = FingerReader()
+    to_rgb = debayer()
     low, high = np.full(len(BASES), np.inf), np.full(len(BASES), -np.inf)
     seen = {"matrix": np.zeros(len(BASES)), "tof": 0.0, "camera": 0.0}
     mic_count = None
@@ -183,7 +194,8 @@ def log_to_rerun(rate_hz=30):
         if frame.camera_time[0] > seen["camera"]:
             seen["camera"] = frame.camera_time[0]
             rr.set_time("time", timestamp=seen["camera"])
-            rr.log("finger/camera/image", rr.Image(frame.camera))
+            image = to_rgb(frame.camera) if to_rgb is not None else frame.camera
+            rr.log("finger/camera/image", rr.Image(image))
         if mic_count is None:
             mic_count = int(frame.mic_count[0])
         audio, mic_count = mic_since(frame, mic_count)
