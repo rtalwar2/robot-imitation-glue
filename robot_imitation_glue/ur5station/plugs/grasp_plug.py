@@ -60,6 +60,7 @@ PLATE_VIEW_JOINT_TOL_RAD = 0.01
 # a held plug sits here in the wrist image (rigid in the fingers; 63 mm fingertip, 2026-12-09)
 HELD_PLUG_PX = (625, 600)
 HELD_CHECK_RADIUS_PX = 60  # colour fallback: a held plug fills ~90 px, one left on the tray below only ~48 px
+HELD_ROI = (225, 240, 1025, 720)  # x0, y0, x1, y1: around the fingertips; tighter crops lose context and miss plugs
 HELD_SAM3_THRESHOLD = 0.2  # held white plugs score 0.26-0.9 as "grommet"
 HELD_MAX_OFFSET_PX = 50
 HELD_MIN_AREA_PX = 11000  # held plugs 15.5-30k px; one on the tray below the fingers ~7k
@@ -238,9 +239,10 @@ def plug_in_gripper(image_bgr, color):
     detector = load_detector()
     if detector is None:
         return plug_in_gripper_by_colour(image_bgr, color)
-    for mask, _ in detector.masks(image_bgr, threshold=HELD_SAM3_THRESHOLD):
+    x0, y0, x1, y1 = HELD_ROI
+    for mask, _ in detector.masks(image_bgr[y0:y1, x0:x1], threshold=HELD_SAM3_THRESHOLD):
         ys, xs = np.nonzero(np.asarray(mask))
-        offset = np.hypot(xs.mean() - HELD_PLUG_PX[0], ys.mean() - HELD_PLUG_PX[1]) if len(xs) else np.inf
+        offset = np.hypot(xs.mean() + x0 - HELD_PLUG_PX[0], ys.mean() + y0 - HELD_PLUG_PX[1]) if len(xs) else np.inf
         if len(xs) >= HELD_MIN_AREA_PX and offset <= HELD_MAX_OFFSET_PX:
             return True
     return False

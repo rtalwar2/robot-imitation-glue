@@ -23,3 +23,7 @@ def test_held_white_plug_over_a_dark_tray_is_seen():
 
 def test_held_plug_with_the_63mm_fingertip_is_seen():
     assert grasp_plug.plug_in_gripper(cv2.imread(str(DATA / "held_big_round_63mm.png")), "black")
+
+
+def test_empty_gripper_above_plugs_holds_nothing():
+    assert not grasp_plug.plug_in_gripper(cv2.imread(str(DATA / "empty_gripper_plugs_below.png")), "black")
