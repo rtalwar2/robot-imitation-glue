@@ -60,8 +60,12 @@ def blueprint(history_s=30.0):
             rrb.Spatial2DView(origin="robot/plan", name="Grasp plan"),
             rrb.Spatial2DView(origin="robot/after_grasp", name="Hold check"),
         ),
-        rrb.TextLogView(origin="robot/phase", name="Robot phases"),
-        row_shares=[4, 3, 2],
+        rrb.Tabs(
+            rrb.Spatial2DView(origin="robot/hold_vote", name="Hold vote"),
+            rrb.TextLogView(origin="robot/phase", name="Robot phases"),
+            active_tab="Hold vote",
+        ),
+        row_shares=[4, 3, 4],
     )
     finger = rrb.Vertical(
         rrb.Horizontal(
@@ -113,6 +117,21 @@ def image(entity, bgr, t=None):
     small = cv2.resize(bgr, (IMAGE_LOG_WIDTH, round(bgr.shape[0] * IMAGE_LOG_WIDTH / bgr.shape[1])))
     _at(t)
     _rr.log(entity, _rr.Image(small, color_model="BGR").compress(jpeg_quality=80))
+
+
+def hold_vote(held, votes, taxel_change=None, mic_rms=None, camera_bgr=None, roi=None):
+    """The hold-vote card (vote_card.card); held=None shows "checking". roi: (x0, y0, x1, y1) crop of camera_bgr."""
+    if _rr is None:
+        return
+    from robot_imitation_glue.ur5station.plugs import hold_fusion, vote_card
+
+    crop = None
+    if camera_bgr is not None:
+        x0, y0, x1, y1 = roi if roi is not None else (0, 0, camera_bgr.shape[1], camera_bgr.shape[0])
+        crop = camera_bgr[y0:y1, x0:x1]
+    card = vote_card.card(held, votes, taxel_change, mic_rms, crop, hold_fusion.TAXEL_HELD, hold_fusion.MIC_HELD)
+    _at()
+    _rr.log("robot/hold_vote", _rr.Image(cv2.cvtColor(card, cv2.COLOR_BGR2RGB)))
 
 
 def wrist_frame(bgr, t):

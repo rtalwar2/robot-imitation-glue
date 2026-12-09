@@ -544,6 +544,7 @@ def pick(  # noqa: C901
             print("aborted, not moving")
             return None
         hold = HoldSensors(finger) if finger is not None else None
+        dashboard.hold_vote(None, {})
         execute(ur_left, gripper, plug, grasp, lift, log, hold)
         after = camera.get_bgr()
         held = in_image = plug_in_gripper(after, plug["color"])
@@ -551,10 +552,12 @@ def pick(  # noqa: C901
         log["held_in_image"] = in_image
         dashboard.image("robot/after_grasp", after)
         why = "camera"
+        details = {"votes": {"camera": bool(in_image)}, "taxel_change": None, "mic_rms": None}
         if hold is not None:
             held, details = hold.vote(in_image)
             log["hold_fusion"] = details
             why = ", ".join(f"{k} {'yes' if v else 'no'}" for k, v in details["votes"].items())
+        dashboard.hold_vote(held, details["votes"], details["taxel_change"], details["mic_rms"], after, HELD_ROI)
         dashboard.phase("hold check", ("plug held" if held else "plug NOT held") + f" ({why})")
         print(f"[grasp] plug {'HELD' if held else 'NOT held'} ({why})")
         return held
