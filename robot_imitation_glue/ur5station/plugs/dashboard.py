@@ -78,8 +78,13 @@ def _at(t=None):
     _rr.set_time("time", timestamp=time.time() if t is None else t)
 
 
+phase_listeners = []  # f(t, name, detail), called on every phase (also without Rerun)
+
+
 def phase(name, detail=""):
     print(f"[phase] {name}{': ' + detail if detail else ''}")
+    for listener in phase_listeners:
+        listener(time.time(), name, detail)
     if _rr is None:
         return
     _at()

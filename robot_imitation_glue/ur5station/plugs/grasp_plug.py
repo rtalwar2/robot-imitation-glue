@@ -36,6 +36,7 @@ LEFT_ROBOT_IP = "10.42.0.163"
 PLATE_VIEW_DIR = "outputs/plugs/plate_view"
 LOG_DIR = "outputs/plugs/grasps"
 PLUG_TYPE = "big_round_black"  # one of grasp_planning.TYPE_NAMES' values; --type / --number override
+ANY_TYPE = "any"  # plan(): the known plug of any type with the most finger clearance
 
 # --- to tune ---
 # fingertips above the tray when closing: the 2F-85 tips sink ~2 mm while closing, so they end up grazing the tray
@@ -126,7 +127,12 @@ def plan(image_bgr, depth, intrinsics, camera_pose, current_rotation, plug_type,
             print(f"[plan] plug {plug['number']}: {g['major_extent'] * 1000:.1f} x {g['minor_extent'] * 1000:.1f} mm "
                   f"-> {name}")  # fmt: skip
     usable = [p for p in plugs if "geometry" in p]
-    candidates = [p for p in usable if (p["number"] == number if number is not None else p["type"] == plug_type)]
+    if number is not None:
+        candidates = [p for p in usable if p["number"] == number]
+    elif plug_type == ANY_TYPE:
+        candidates = [p for p in usable if p["type"] in grasp_planning.TYPE_NAMES.values()]
+    else:
+        candidates = [p for p in usable if p["type"] == plug_type]
     if not candidates:
         raise SystemExit(f"no usable plug {'number ' + str(number) if number is not None else 'of type ' + plug_type}")
     best = None
