@@ -321,6 +321,7 @@ def main():  # noqa: C901
     parser.add_argument("--robot-ip", default=LEFT_ROBOT_IP)
     parser.add_argument("--rerun", action=argparse.BooleanOptionalAction, default=True, help="log to the Rerun dashboard")
     parser.add_argument("--release", action="store_true", help="after the pick, Enter opens the gripper in place")
+    parser.add_argument("--auto", action="store_true", help="no y/N for the plate-view move; the plan goes ahead after AUTO_PLAN_SHOW_S")
     args = parser.parse_args()
 
     from airo_dataset_tools.data_parsers.pose import Pose
@@ -344,7 +345,7 @@ def main():  # noqa: C901
     try:
         held = pick(
             ur_left, camera, gripper, tcp_to_camera, plate_view_joints, args.type, args.number, args.lift_black,
-            args.lift_white, plan_only=args.plan_only,
+            args.lift_white, plan_only=args.plan_only, auto=args.auto,
         )  # fmt: skip
         if held is not None:
             print("done: plug held" if held else "done: plug not held")
