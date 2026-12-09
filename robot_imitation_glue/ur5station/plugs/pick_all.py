@@ -199,6 +199,7 @@ def main():  # noqa: C901
             (out / "session.json").write_text(json.dumps(summary, indent=2))
     finally:
         recorder.close()
+        recorder.take(out / f"last_{rounds:02d}.npz")  # the unfinished round, if stopped mid-way
         stop_follow.set()
         close_camera()
         (out / "session.json").write_text(json.dumps(summary, indent=2))

@@ -15,3 +15,11 @@ def test_open_gripper_over_the_tray_holds_nothing():
     image = cv2.imread(str(DATA / "warm_4plugs.jpg"))
     assert not grasp_plug.plug_in_gripper(image, "black")
     assert not grasp_plug.plug_in_gripper(image, "white")
+
+
+def test_held_white_plug_over_a_dark_tray_is_seen():
+    assert grasp_plug.plug_in_gripper(cv2.imread(str(DATA / "held_white_dark_tray.png")), "white")
+
+
+def test_held_plug_with_the_63mm_fingertip_is_seen():
+    assert grasp_plug.plug_in_gripper(cv2.imread(str(DATA / "held_big_round_63mm.png")), "black")

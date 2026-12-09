@@ -57,9 +57,12 @@ JOINT_SPEED = 0.3  # rad/s, moves to the plate view and the pre-grasp pose
 LINEAR_SPEED = 0.02  # m/s, the short vertical moves next to the plate (straight, so the fingers do not swing)
 N_DEPTH_FRAMES = 10
 PLATE_VIEW_JOINT_TOL_RAD = 0.01
-# a held plug sits here in the wrist image (rigid in the fingers; measured 2026-12-08, big round plug)
-HELD_PLUG_PX = (640, 590)
-HELD_CHECK_RADIUS_PX = 60  # a held plug fills ~90 px, one left on the tray below only ~48 px
+# a held plug sits here in the wrist image (rigid in the fingers; 63 mm fingertip, 2026-12-09)
+HELD_PLUG_PX = (625, 600)
+HELD_CHECK_RADIUS_PX = 60  # colour fallback: a held plug fills ~90 px, one left on the tray below only ~48 px
+HELD_SAM3_THRESHOLD = 0.2  # held white plugs score 0.26-0.9 as "grommet"
+HELD_MAX_OFFSET_PX = 50
+HELD_MIN_AREA_PX = 11000  # held plugs 15.5-30k px; one on the tray below the fingers ~7k
 AUTO_PLAN_SHOW_S = 1.5  # pick(auto=True): how long the plan is shown (q aborts) before the grasp starts
 
 MAX_OPEN_WIDTH_M = 0.085
@@ -231,7 +234,20 @@ def show_plan_briefly(vis, window_name, seconds):
 
 
 def plug_in_gripper(image_bgr, color):
-    """True if a plug of `color` fills the disc between the fingertips in the wrist image."""
+    """True if a plug fills the space between the fingertips in the wrist image (SAM 3, else by colour)."""
+    detector = load_detector()
+    if detector is None:
+        return plug_in_gripper_by_colour(image_bgr, color)
+    for mask, _ in detector.masks(image_bgr, threshold=HELD_SAM3_THRESHOLD):
+        ys, xs = np.nonzero(np.asarray(mask))
+        offset = np.hypot(xs.mean() - HELD_PLUG_PX[0], ys.mean() - HELD_PLUG_PX[1]) if len(xs) else np.inf
+        if len(xs) >= HELD_MIN_AREA_PX and offset <= HELD_MAX_OFFSET_PX:
+            return True
+    return False
+
+
+def plug_in_gripper_by_colour(image_bgr, color):
+    """True if a plug of `color` fills the disc between the fingertips (fails for white plugs over a dark tray)."""
     hsv = cv2.cvtColor(image_bgr, cv2.COLOR_BGR2HSV)
     disc = np.zeros(hsv.shape[:2], np.uint8)
     cv2.circle(disc, HELD_PLUG_PX, HELD_CHECK_RADIUS_PX, (255,), -1)
