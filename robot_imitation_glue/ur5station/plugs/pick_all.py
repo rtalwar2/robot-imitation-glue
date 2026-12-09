@@ -125,6 +125,13 @@ def wait_until_removed(camera, color):
     dashboard.phase("handover", "plug removed")
 
 
+def picked_centers(session_dir):
+    """Base positions of the plugs a pick_all session picked (now empty tray spots)."""
+    session = json.loads((session_dir / "session.json").read_text())
+    logs = [Path(grasp_plug.LOG_DIR) / f"{p['grasp']}.json" for p in session["picks"] if p["held"] and not p.get("miss")]
+    return [json.loads(log.read_text())["plug_center_base"] for log in logs if log.exists()]
+
+
 def newest_grasp_log():
     logs = sorted(p for p in Path(grasp_plug.LOG_DIR).glob("*.json") if len(p.stem) == 15)  # YYYYmmdd_HHMMSS.json
     return json.loads(logs[-1].read_text()) if logs else {}
@@ -134,6 +141,8 @@ def main():  # noqa: C901
     parser = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     parser.add_argument("--max-picks", type=int, default=20)
     parser.add_argument("--miss-every", type=int, default=0, help="every Nth round closes on the empty tray (0 = never)")
+    parser.add_argument("--spots-from", nargs="*", default=[], help="pick_all session dirs whose picked plug positions "
+                        "are known-empty tray spots for misses (this run's own picks are added as it goes)")  # fmt: skip
     parser.add_argument("--finger", action=argparse.BooleanOptionalAction, default=True, help="record the fingertip")
     parser.add_argument("--rerun", action=argparse.BooleanOptionalAction, default=True, help="log to the Rerun dashboard")
     parser.add_argument("--robot-ip", default=grasp_plug.LEFT_ROBOT_IP)
@@ -163,6 +172,7 @@ def main():  # noqa: C901
     recorder = Recorder(ur_left, FingerReader() if args.finger else None)
     dashboard.phase_listeners.append(recorder.phase)
     picks, failures, rounds = [], 0, 0
+    spots = [center for d in args.spots_from for center in picked_centers(Path(d))]
     summary = {"session": session, "picks": picks}
     try:
         while len(picks) < args.max_picks and failures < MAX_FAILURES:
@@ -172,7 +182,7 @@ def main():  # noqa: C901
                 held = grasp_plug.pick(
                     ur_left, camera, gripper, tcp_to_camera, plate_view_joints, grasp_plug.ANY_TYPE, None,
                     grasp_plug.LIFT_BLACK_M, grasp_plug.LIFT_WHITE_M, auto=True,
-                    miss=args.miss_every > 0 and n % args.miss_every == args.miss_every - 1,
+                    miss=args.miss_every > 0 and n % args.miss_every == args.miss_every - 1, miss_spots=spots,
                 )  # fmt: skip
             except SystemExit as error:
                 message = str(error)
@@ -195,6 +205,7 @@ def main():  # noqa: C901
                 if held:
                     wait_until_removed(camera, "white" if log.get("plug_type") == "white" else "black")
             elif held:
+                spots.append(log["plug_center_base"])
                 failures = 0
                 wait_until_removed(camera, "white" if log.get("plug_type") == "white" else "black")
             else:

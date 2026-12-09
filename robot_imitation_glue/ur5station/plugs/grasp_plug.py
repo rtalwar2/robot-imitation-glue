@@ -417,16 +417,32 @@ def miss_target(plugs, plug, grasp, quiet=False):
     return None
 
 
+def free_spot(plugs, grasp, spots):
+    """Index of the first known-empty tray spot (xy of a plug picked earlier) whose fingertips stay clear of every
+    plug left, with the planned grasp's closing axis; None if none."""
+    closing = np.asarray(grasp["closing_xy"], float)
+    closing = closing / np.linalg.norm(closing)
+    centers = np.array([q["geometry"]["center"][:2] for q in plugs])
+    radii = np.array([q["geometry"]["major_extent"] / 2 for q in plugs])
+    half_open = grasp["open_width"] / 2
+    for i, spot in enumerate(spots):
+        points = np.asarray(spot[:2], float) + np.array([-half_open, 0.0, half_open])[:, None] * closing
+        if (np.linalg.norm(points[:, None] - centers[None], axis=2) - radii[None]).min() >= MISS_FINGER_CLEAR_M:
+            return i
+    return None
+
+
 def pick(  # noqa: C901
     ur_left, camera, gripper, tcp_to_camera, plate_view_joints, plug_type, number, lift_black, lift_white,
-    plan_only=False, require_type=False, auto=False, miss=False,
+    plan_only=False, require_type=False, auto=False, miss=False, miss_spots=None,
 ):  # fmt: skip
     """Plate view -> plan -> (Enter) -> grasp. Returns True/False (held confirmed or not), None if aborted/plan only.
 
     `require_type`: refuse a --number plug that is not of `plug_type` (its target hole was chosen for that type).
     `auto`: no y/N for the move to the plate view, and the plan window goes ahead after AUTO_PLAN_SHOW_S unless q
     is pressed (the caller confirmed the whole cycle).
-    `miss`: close on the empty tray next to the planned plug (a labelled empty grasp), see miss_target."""
+    `miss`: close on the empty tray (a labelled empty grasp): on one of `miss_spots` (xy of plugs picked earlier,
+    known to be on the tray and now empty; the used one is removed from the list), else next to a plug (miss_target)."""
     off = float(np.max(np.abs(ur_left.get_joint_configuration() - plate_view_joints)))
     if off > PLATE_VIEW_JOINT_TOL_RAD:
         if plan_only:
@@ -452,7 +468,12 @@ def pick(  # noqa: C901
         raise SystemExit(f"plug {plug['number']} is a {plug['type']}, not a {plug_type}; not moving")
     lift = lift_white if plug["type"] == "white" else lift_black
     miss_offset = None
-    if miss:  # next to the planned plug, else next to the nearest plug that has a free spot (same grasp orientation)
+    spot = free_spot(plugs, grasp, miss_spots) if miss and miss_spots else None
+    if spot is not None and miss_spots is not None:
+        xy = np.asarray(miss_spots.pop(spot)[:2], float) - plug["geometry"]["center"][:2]
+        miss_offset = np.array([xy[0], xy[1], 0.0])
+        plug = {**plug, "geometry": {**plug["geometry"], "center": plug["geometry"]["center"] + miss_offset}}
+    elif miss:  # next to the planned plug, else next to the nearest plug that has a free spot (same grasp orientation)
         near = sorted(plugs, key=lambda q: np.linalg.norm(q["geometry"]["center"][:2] - plug["geometry"]["center"][:2]))
         for other in near:
             miss_offset = miss_target(plugs, other, grasp, quiet=True)
