@@ -4,6 +4,7 @@ Rerun dashboard of the demo: robot phases, wrist camera, TCP and wrist force on 
 """
 
 import os
+from pathlib import Path
 import threading
 import time
 
@@ -17,6 +18,8 @@ IMAGE_LOG_WIDTH = 640
 ROBOT_LOG_HZ = 20
 VIEWER_MEMORY_LIMIT = "2GB"  # the viewer drops the oldest data beyond this (Rerun default: 75% of RAM)
 SERVER_MEMORY_LIMIT = "500MiB"  # its gRPC server: what a newly connected viewer has to download first
+ASSETS = Path(__file__).parent / "assets"
+TITLE = "## Robotic plug insertion\nGhent University – AIRO · imec"
 
 _rr = None
 _last_wrist = 0.0
@@ -31,6 +34,9 @@ def start(spawn=True):
     if spawn:  # connects to a viewer/server already on the port, else starts one with these limits
         rr.spawn(memory_limit=VIEWER_MEMORY_LIMIT, server_memory_limit=SERVER_MEMORY_LIMIT)
     rr.send_blueprint(blueprint())
+    for name in ("ugent", "imec"):  # white logos for the dark viewer theme
+        rr.log(f"branding/{name}", rr.EncodedImage(path=ASSETS / f"{name}_white.png"), static=True)
+    rr.log("branding/title", rr.TextDocument(TITLE, media_type=rr.MediaType.MARKDOWN), static=True)
     rr.log("robot/force", rr.SeriesLines(names=["Fx", "Fy", "Fz", "|F|"]), static=True)
     rr.log("robot/tcp_xyz", rr.SeriesLines(names=["x", "y", "z"]), static=True)
     _rr = rr
@@ -69,8 +75,14 @@ def blueprint(history_s=30.0):
         plot("finger/tof/distance", "Fingertip ToF distance (mm)"),
         row_shares=[3, 2, 2, 2, 2],
     )
+    header = rrb.Horizontal(
+        rrb.Spatial2DView(origin="branding/ugent", name="UGent"),
+        rrb.TextDocumentView(origin="branding/title", name="Demo"),
+        rrb.Spatial2DView(origin="branding/imec", name="imec"),
+        column_shares=[1, 4, 2],
+    )
     return rrb.Blueprint(
-        rrb.Horizontal(robot, finger, column_shares=[2, 3]),
+        rrb.Vertical(header, rrb.Horizontal(robot, finger, column_shares=[2, 3]), row_shares=[1, 9]),
         rrb.BlueprintPanel(state="collapsed"),
         rrb.SelectionPanel(state="collapsed"),
         rrb.TimePanel(state="collapsed"),
