@@ -112,6 +112,9 @@ OVAL_MIN_ASPECT, OVAL_MAX_ASPECT = 1.1, 1.6
 # push
 PUSH_START_M = 0.04  # tool tip above the sheet before the push
 PUSH_SPEED = 0.003
+# --align-push (white hole 2, 2026-12-10: tilted plug seated by following its axis)
+ALIGN_PUSH_SPEED, ALIGN_PUSH_TRAVEL_M, ALIGN_TOUCH_N, ALIGN_BACK_OFF_M = 0.002, 0.020, 5.0, 0.004
+ALIGN_GRIP_DROP, ALIGN_GRIP_MAX_N = 80.0, 50.0  # sensitive taxel pair below its pre-touch mean: the stick turning
 SEAT_FORCE_N = 80.0  # stop pushing at this wrist force; --seat-force (demos: 57-97 N peak, median 75)
 # per plug type (Raman 2026-12-10: may differ per type); the UR protective-stopped at 69 N (round) and 76 N (oval)
 SEAT_FORCE_BY_TYPE = {"white": 65.0, "small_oval_black": 65.0, "big_round_black": 65.0, "big_oval_black": 75.0}  # oval: Raman "press harder" (68 N: not in)
@@ -858,8 +861,61 @@ def push_sides(ur_left, hole_pose, start, rib_axis, log, seat_force, wiggle):
     move_direct(ur_left, tcp.flange(start))
 
 
+def align_push(ur_left, hole_pose, start, seat_force, reader, out_dir, log):
+    """The push distilled from the manual hole 2 run (2026-12-10): touch along the hole normal, then the align servo
+    push (manual_push._align): the tool turns about its tip onto the reaction force (the plug's own axis) and back
+    toward the hole normal as it goes in, until `seat_force`. A stick turning in the grip (the sensitive taxel pair
+    ALIGN_GRIP_DROP below its pre-touch level under ALIGN_GRIP_MAX_N) backs off, levels and retries once. Ends backed
+    off and level at `start`."""
+    from robot_imitation_glue.ur5station.plugs import manual_push
+
+    lever = np.array([*TOOL_TIP_OFFSET_XY_M, TOOL_TIP_BELOW_FINGERTIPS_M])
+    n = hole_pose[:3, 2] / np.linalg.norm(hole_pose[:3, 2])
+    trace, tries = [], []
+    dashboard.phase("seat", f"align push: touch, then follow the plug's axis at {ALIGN_PUSH_SPEED * 1000:.0f} mm/s "
+                    f"until {seat_force:.0f} N")  # fmt: skip
+    with FingerRecorder(reader) as recorder:
+        time.sleep(1.0)
+        ref = float(np.mean([m[:2].mean() for m in recorder.matrix[-10:]])) if recorder.matrix else None
+
+        def grip_turning(f):
+            if ref is None or not recorder.matrix or f > ALIGN_GRIP_MAX_N or f < PUSH_TOUCH_N:
+                return None
+            now = float(np.mean([m[:2].mean() for m in recorder.matrix[-3:]]))
+            return "stick turning in the grip (taxels)" if now < ref - ALIGN_GRIP_DROP else None
+
+        for attempt in range(2):
+            touch = tcp.flange(along_normal(tcp.fingertips(ur_left.get_tcp_pose()), hole_pose, -PUSH_MAX_TRAVEL_M))
+            why, _ = guarded_linear(ur_left, touch, PUSH_SPEED, ALIGN_TOUCH_N, trace=trace)
+            tips = tcp.fingertips(ur_left.get_tcp_pose())
+            first = sheet_holes.height_above_hole(hole_pose, tips[:3, 3] + tips[:3, :3] @ lever)
+            if why is None:
+                raise SystemExit("align push: no touch within the travel limit; stopped (tool in hand)")
+            why, peak, note = manual_push._align(ur_left, tips, lever, n, ALIGN_PUSH_TRAVEL_M, seat_force, 1.0, trace,
+                                                 speed=ALIGN_PUSH_SPEED, stop=grip_turning)  # fmt: skip
+            tips = tcp.fingertips(ur_left.get_tcp_pose())
+            end = sheet_holes.height_above_hole(hole_pose, tips[:3, 3] + tips[:3, :3] @ lever)
+            tries.append({"stop": why, "peak_n": peak, "note": note, "touch_tip_mm": first * 1000, "end_tip_mm": end * 1000})
+            dashboard.phase("seat", f"align push: {why or 'travel limit'}: touched at {first * 1000:.1f} mm, tip at "
+                            f"{end * 1000:.1f} mm, {note}, peak {peak:.1f} N")  # fmt: skip
+            back = np.array(tips)
+            back[:3, 3] -= tips[:3, 2] * ALIGN_BACK_OFF_M  # off the plug along the tool (never force-stopped)
+            move_direct(ur_left, tcp.flange(back), PUSH_SPEED * 3)
+            level = np.array(start)
+            level[:3, 3] = back[:3, 3] + (back[:3, :3] - start[:3, :3]) @ lever  # same tip, tool along the normal
+            move_direct(ur_left, tcp.flange(level), LINEAR_SPEED)
+            if why is None or not why.startswith("stick turning"):
+                break
+        time.sleep(0.5)
+    recorder.save(out_dir / "push_sensors.npz", trace)
+    log["push"] = {"mode": "align", "tries": tries, "trace_t_f_xyz": trace}
+    move_direct(ur_left, tcp.flange(start), LINEAR_SPEED)
+    if not (tries[-1]["stop"] or "").startswith("force"):
+        raise SystemExit(f"align push ended without the seat force ({tries[-1]['stop']}): stopped (tool in hand)")
+
+
 def push_plug(ur_left, hole_pose, seat_force, reader, out_dir, log, q_ref, rib_axis=None, cues=True, wiggle=None,
-              edges=False, sides=False, manual=False, camera=None):
+              edges=False, sides=False, manual=False, camera=None, align=False):
     dashboard.phase("seat", "tool above the hole")
     tip_offset = TOOL_TIP_BELOW_FINGERTIPS_M
     start = sheet_holes.hover_pose(hole_pose, tcp.fingertips(ur_left.get_tcp_pose()), PUSH_START_M + tip_offset)
@@ -868,6 +924,9 @@ def push_plug(ur_left, hole_pose, seat_force, reader, out_dir, log, q_ref, rib_a
         dashboard.phase("seat", "gripper turned so the tip's slot lies along the plug's rubber bar")
     start[:3, 3] -= start[:3, :2] @ np.asarray(TOOL_TIP_OFFSET_XY_M)  # the tip, not the gripper axis, on the hole
     approach(ur_left, tcp.flange(start), q_ref)
+    if align:
+        align_push(ur_left, hole_pose, start, seat_force, reader, out_dir, log)
+        return
     if manual:  # agent in the loop: one guarded step per command (manual_push)
         from robot_imitation_glue.ur5station.plugs import manual_push
 
@@ -958,6 +1017,7 @@ def main():
     parser.add_argument("--side-push", action="store_true",
                         help="after the centre push, the same wiggle push at both ends of the rubber bar (big oval)")
     parser.add_argument("--rerun", action=argparse.BooleanOptionalAction, default=True)
+    parser.add_argument("--align-push", action="store_true", help="push following the plug's axis (align_push)")
     parser.add_argument("--manual-push", action="store_true", help="agent in the loop: push step by step (manual_push)")
     parser.add_argument("--holding", action="store_true", help="the plug is already in the gripper: skip the pick")
     parser.add_argument("--resume", default=None, metavar="LOG",
@@ -1043,7 +1103,7 @@ def main():
             rib = np.cross(hole_pose[:3, 2], np.array(log["hole_check"]["major_axis"]))  # the minor axis
         push_plug(ur_left, hole_pose, args.seat_force, reader, out_dir, log, q_hole, rib_axis=rib, cues=args.seat_cues,
                   wiggle=args.wiggle, edges=args.edge_push,
-                  sides=args.side_push, manual=args.manual_push, camera=camera)
+                  sides=args.side_push, manual=args.manual_push, camera=camera, align=args.align_push)
         dashboard.phase("seat", "camera straight above the hole")
         look_down(ur_left, camera, tcp_to_camera, hole_pose[:3, 3], CHECK_VIEW_HEIGHT_M, "after_push", out_dir, q_hole)
         go_home(ur_left)

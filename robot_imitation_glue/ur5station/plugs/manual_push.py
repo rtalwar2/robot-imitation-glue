@@ -58,8 +58,8 @@ def _guarded(ur_left, flange_target, max_n, trace, away=False):
     return why, peak
 
 
-def _align(ur_left, tips, lever, n, travel, max_n, home, trace):
-    """The `align` servo push; returns (why, peak, note)."""
+def _align(ur_left, tips, lever, n, travel, max_n, home, trace, speed=ALIGN_SPEED, stop=None):
+    """The `align` servo push; `stop(f)` may return a reason to stop. Returns (why, peak, note)."""
     control, receive = ur_left.rtde_control, ur_left.rtde_receive
     rot, tip = Rotation.from_matrix(tips[:3, :3]).as_matrix(), tips[:3, 3] + tips[:3, :3] @ lever
     down = -n
@@ -75,6 +75,8 @@ def _align(ur_left, tips, lever, n, travel, max_n, home, trace):
             if over >= 3:
                 why = f"force {f:.1f} N"
                 break
+            if stop is not None and (why := stop(f)):
+                break
             a = rot[:, 2]
             omega = np.zeros(3)
             if np.linalg.norm(filt) > ALIGN_CONTACT_N:
@@ -87,8 +89,8 @@ def _align(ur_left, tips, lever, n, travel, max_n, home, trace):
             turned = Rotation.from_matrix(Rotation.from_rotvec(omega * ALIGN_DT).as_matrix() @ rot).as_matrix()
             if np.arccos(np.clip(turned[:, 2] @ down, -1, 1)) <= ALIGN_MAX_TILT:
                 rot = turned
-            tip = tip + rot[:, 2] * ALIGN_SPEED * ALIGN_DT
-            done_m += ALIGN_SPEED * ALIGN_DT
+            tip = tip + rot[:, 2] * speed * ALIGN_DT
+            done_m += speed * ALIGN_DT
             pose = np.eye(4)
             pose[:3, :3], pose[:3, 3] = rot, tip - rot @ lever
             ok = control.servoL([float(v) for v in ur_left._convert_homegeneous_pose_to_rotvec_pose(tcp.flange(pose))],
