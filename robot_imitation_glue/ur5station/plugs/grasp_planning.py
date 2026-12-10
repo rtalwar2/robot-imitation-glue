@@ -17,7 +17,8 @@ ROUND_CANDIDATE_STEP_DEG = 15
 # Black plug types from the measured outline (major / minor extent, metres). Calipers 2026-12-08 (mm): big oval
 # 36 x 31, small oval 27 x 23 (both ratio ~1.17), big round ~31 (ratio 1.0); white 23.5; black 12, white 9 high.
 # Masks measure 1-4 mm large on the tray (lit rims, grain), so: round vs oval by ratio, small vs big oval by length.
-ROUND_MAX_RATIO = 1.10  # big rounds 1.02-1.08 (glare), big ovals 1.13-1.15 (2026-12-10)
+ROUND_MAX_RATIO = 1.10  # big rounds 1.02-1.08 (glare), big ovals 1.10-1.15 (2026-12-10)
+ROUND_MAX_MAJOR_M = 0.0335  # and shorter than this: big rounds 30.5-32.7 mm, big ovals 34.2-35.3 mm
 OVAL_SPLIT_MAJOR_M = 0.0315
 PLAUSIBLE_MAJOR_M = (0.020, 0.042)  # outside: merged or fragmented blob, not one plug
 PLAUSIBLE_MAX_RATIO = 1.5
@@ -65,7 +66,7 @@ def classify_black_plug(geometry):
     ratio = major / max(minor, 1e-6)
     if not PLAUSIBLE_MAJOR_M[0] <= major <= PLAUSIBLE_MAJOR_M[1] or ratio > PLAUSIBLE_MAX_RATIO:
         return None
-    if ratio < ROUND_MAX_RATIO:
+    if ratio < ROUND_MAX_RATIO and major < ROUND_MAX_MAJOR_M:
         return "big_round_black"
     return "big_oval_black" if major >= OVAL_SPLIT_MAJOR_M else "small_oval_black"
 
