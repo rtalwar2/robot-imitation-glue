@@ -162,7 +162,7 @@ def clearance(flange, hole_pose):
 
 def plan_views(ur_left, tcp_to_camera, target, normal, heading, q_ref, hole_pose):
     """Two view joint configurations: every azimuth step whose IK is within VIEW_MAX_JOINT_DEV_RAD of `q_ref` on base..wrist
-    2, with the elbow no more folded than VIEW_MIN_ELBOW_RAD; the pair furthest apart (>= VIEW_MIN_SEPARATION_DEG)
+    2, with the elbow no more folded than VIEW_MIN_ELBOW_RAD; the pair nearest 90 deg apart (>= VIEW_MIN_SEPARATION_DEG)
     and then closest to `q_ref`. Returns [(azimuth, q), (azimuth, q)] or None."""
     ok = []
     n = normal / np.linalg.norm(normal)
@@ -191,7 +191,8 @@ def plan_views(ur_left, tcp_to_camera, target, normal, heading, q_ref, hole_pose
              if min(abs(a[0] - b[0]), 360 - abs(a[0] - b[0])) >= VIEW_MIN_SEPARATION_DEG]  # fmt: skip
     if not pairs:
         return None
-    return list(max(pairs, key=lambda p: (min(abs(p[0][0] - p[1][0]), 360 - abs(p[0][0] - p[1][0])),
+    # separation nearest 90 deg (opposite views see the same tilt component twice), in 15 deg bins; then joint change
+    return list(max(pairs, key=lambda p: (-round(abs(min(abs(p[0][0] - p[1][0]), 360 - abs(p[0][0] - p[1][0])) - 90) / 15),
                                           -np.abs(p[0][1] - q_ref)[:5].max() - np.abs(p[1][1] - q_ref)[:5].max())))  # fmt: skip
 
 
