@@ -85,7 +85,7 @@ HOLE_VIEW_HEIGHT_M = 0.25  # camera above the hole
 HOLE_RADIUS_M = 0.010
 HOLE_RADIUS_BY_TYPE = {"white": 0.0062}  # round holes: hole 5 is 11.9 x 12.6 mm (SAM 3, 2026-12-10)
 HOLE_SEARCH_PX = 90
-HOLE_MAX_CORRECTION_M = 0.015  # hole 4 was 2.4-4.1 mm off the tag's prediction, hole 3 6.7 mm, hole 2 11.3 mm
+HOLE_MAX_CORRECTION_M = 0.025  # ~ the search window (90 px); hole 4 2.4-4.1 mm, hole 3 6.7 mm, hole 2 11.3 and 18.6 mm
 OVAL_TYPES = ("small_oval_black", "big_oval_black")
 RIB_TYPES = ("big_oval_black",)  # rubber bar across the opening along the minor axis: the tip's slot goes along it
 HOLE_PROMPT, HOLE_MIN_SCORE = "hole", 0.5  # SAM 3; screw holes and the raised rings scored <= 0.43 (2026-12-10)
