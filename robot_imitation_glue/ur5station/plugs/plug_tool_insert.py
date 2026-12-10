@@ -996,8 +996,33 @@ def align_push(ur_left, hole_pose, start, seat_force, reader, out_dir, log, aim=
         raise SystemExit(f"align push ended without the seat force ({tries[-1]['stop']}): stopped (tool in hand)")
 
 
+FINISH_SIDE_MM, FINISH_PRESS_N, FINISH_FINAL_N, FINISH_CONE_DEG = 4.0, 60.0, 68.0, 10.0
+
+
+def finish_script(hole_pose, rib_axis):
+    """The finish Raman approved on the big oval (2026-12-10, manual): at FINISH_SIDE_MM along the short axis (the
+    rubber bar, `rib_axis`; else hole x) on both sides: press to FINISH_PRESS_N, a FINISH_CONE_DEG cone about the tip
+    (12 tilt steps), level, press to FINISH_FINAL_N, lift. manual_push commands (hole frame, mm/deg)."""
+    axis = np.asarray(rib_axis if rib_axis is not None else hole_pose[:3, 0], float)
+    sx, sy = float(axis @ hole_pose[:3, 0]), float(axis @ hole_pose[:3, 1])
+    sx, sy = sx / np.hypot(sx, sy), sy / np.hypot(sx, sy)
+    ring = [np.radians(a) for a in range(0, 361, 30)]
+    pts = [(FINISH_CONE_DEG * np.cos(a), FINISH_CONE_DEG * np.sin(a)) for a in ring]
+    cone = [f"tilt {FINISH_CONE_DEG / 2:.2f} 0", f"tilt {FINISH_CONE_DEG / 2:.2f} 0"]
+    cone += [f"tilt {b[0] - a[0]:.2f} {b[1] - a[1]:.2f}" for a, b in zip(pts, pts[1:])]
+    down = ["down 10 60"] * 5 + ["down 6 60"]
+
+    def side(k):
+        return [f"shift {k * sx * FINISH_SIDE_MM:.2f} {k * sy * FINISH_SIDE_MM:.2f}", *down, *cone, "level",
+                f"down 4 {FINISH_FINAL_N:.0f}", *["up 10"] * 5]  # fmt: skip
+
+    back = [f"shift {-sx * FINISH_SIDE_MM:.2f} {-sy * FINISH_SIDE_MM:.2f}"] * 2  # -4 mm in two (the shift limit)
+    return [*side(1), *back, *[c for c in side(-1) if not c.startswith("shift")],
+            f"shift {sx * FINISH_SIDE_MM:.2f} {sy * FINISH_SIDE_MM:.2f}"]
+
+
 def push_plug(ur_left, hole_pose, seat_force, reader, out_dir, log, q_ref, rib_axis=None, cues=True, wiggle=None,
-              edges=False, sides=False, manual=False, camera=None, align=False, plug=None):
+              edges=False, sides=False, manual=False, camera=None, align=False, plug=None, finish=False):
     dashboard.phase("seat", "tool above the hole")
     tip_offset = TOOL_TIP_BELOW_FINGERTIPS_M
     aim = hole_pose
@@ -1017,17 +1042,18 @@ def push_plug(ur_left, hole_pose, seat_force, reader, out_dir, log, q_ref, rib_a
     approach(ur_left, tcp.flange(start), q_ref)
     if align:
         align_push(ur_left, hole_pose, start, seat_force, reader, out_dir, log, aim=aim, wiggle=wiggle,
-                   then_manual=manual)  # fmt: skip
-        if not manual:
+                   then_manual=manual or finish)  # fmt: skip
+        if not manual and not finish:
             return
-    if manual:  # agent in the loop: one guarded step per command (manual_push)
+    if manual or finish:  # agent in the loop (manual_push), or the scripted finish
         from robot_imitation_glue.ur5station.plugs import manual_push
 
         dashboard.phase("seat", f"manual push: waiting for commands in {manual_push.MANUAL_DIR}")
         trace = []
         with FingerRecorder(reader) as recorder:
             time.sleep(1.0)
-            manual_push.run(ur_left, camera, hole_pose, start, [*TOOL_TIP_OFFSET_XY_M, tip_offset], recorder, trace, log)
+            manual_push.run(ur_left, camera, hole_pose, start, [*TOOL_TIP_OFFSET_XY_M, tip_offset], recorder, trace, log,
+                            script=finish_script(hole_pose, rib_axis) if finish else None)  # fmt: skip
         recorder.save(out_dir / ("push_sensors_manual.npz" if align else "push_sensors.npz"), trace)
         move_direct(ur_left, tcp.flange(start))
         return
@@ -1110,6 +1136,8 @@ def main():
     parser.add_argument("--side-push", action="store_true",
                         help="after the centre push, the same wiggle push at both ends of the rubber bar (big oval)")
     parser.add_argument("--rerun", action=argparse.BooleanOptionalAction, default=True)
+    parser.add_argument("--finish-sides", action="store_true",
+                        help="after the push, press both ends of the short axis with a cone (finish_script)")
     parser.add_argument("--look-plug", action="store_true",
                         help="after the drop, fit the white plug's pose from two oblique views (plug_pose); push along it")
     parser.add_argument("--align-push", action="store_true", help="push following the plug's axis (align_push)")
@@ -1213,7 +1241,8 @@ def main():
             rib = np.cross(hole_pose[:3, 2], np.array(log["hole_check"]["major_axis"]))  # the minor axis
         push_plug(ur_left, hole_pose, args.seat_force, reader, out_dir, log, q_hole, rib_axis=rib, cues=args.seat_cues,
                   wiggle=args.wiggle, edges=args.edge_push,
-                  sides=args.side_push, manual=args.manual_push, camera=camera, align=args.align_push, plug=plug)
+                  sides=args.side_push, manual=args.manual_push, camera=camera, align=args.align_push, plug=plug,
+                  finish=args.finish_sides)  # fmt: skip
         dashboard.phase("seat", "camera straight above the hole")
         look_down(ur_left, camera, tcp_to_camera, hole_pose[:3, 3], CHECK_VIEW_HEIGHT_M, "after_push", out_dir, q_hole)
         go_home(ur_left)

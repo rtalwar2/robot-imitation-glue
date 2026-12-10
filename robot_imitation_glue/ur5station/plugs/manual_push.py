@@ -18,7 +18,7 @@ import cv2
 import numpy as np
 from scipy.spatial.transform import Rotation
 
-from robot_imitation_glue.ur5station.plugs import sheet_holes, tcp
+from robot_imitation_glue.ur5station.plugs import dashboard, sheet_holes, tcp
 
 MANUAL_DIR = Path.home() / "volvo_scratch" / "manual_push"
 STEP_SPEED = 0.002  # m/s
@@ -194,8 +194,19 @@ def _spectrogram(path, audio, rate, trace, t0):
     plt.close(fig)
 
 
-def run(ur_left, camera, hole_pose, start, lever, recorder, trace, log):
-    """`start`: fingertip pose with the tip above the plug; `lever`: fingertips -> tip in the fingertip frame."""
+def _next_command(last):
+    """(id, verb, args) of a new command in MANUAL_DIR/cmd, or (None, None, None) after a short wait."""
+    cmd_file = MANUAL_DIR / "cmd"
+    parts = cmd_file.read_text().split() if cmd_file.exists() else []
+    if len(parts) < 2 or parts[0] == last:
+        time.sleep(0.1)
+        return None, None, None
+    return parts[0], parts[1], [float(a) for a in parts[2:]]
+
+
+def run(ur_left, camera, hole_pose, start, lever, recorder, trace, log, script=None):
+    """`start`: fingertip pose with the tip above the plug; `lever`: fingertips -> tip in the fingertip frame.
+    `script`: a list of commands run in order (then done) instead of waiting for them in MANUAL_DIR."""
     MANUAL_DIR.mkdir(parents=True, exist_ok=True)
     for old in MANUAL_DIR.glob("*"):
         old.unlink()
@@ -239,16 +250,16 @@ def run(ur_left, camera, hole_pose, start, lever, recorder, trace, log):
 
     report("ready", "ready", note="tool above the plug; send commands")
     done, last = False, None
+    queue = None if script is None else [*script, "done"]
     while not done:
-        cmd_file = MANUAL_DIR / "cmd"
-        if not cmd_file.exists():
-            time.sleep(0.1)
-            continue
-        parts = cmd_file.read_text().split()
-        if len(parts) < 2 or parts[0] == last:
-            time.sleep(0.1)
-            continue
-        cid, verb, args = parts[0], parts[1], [float(a) for a in parts[2:]]
+        if queue is not None:
+            parts = [f"s{len(steps)}", *queue.pop(0).split()]
+            cid, verb, args = parts[0], parts[1], [float(a) for a in parts[2:]]
+            dashboard.phase("seat", f"finish: {' '.join(parts[1:])}")
+        else:
+            cid, verb, args = _next_command(last)
+            if cid is None:
+                continue
         last = cid
         a0, k0, t0, r0 = len(recorder.audio), len(trace), time.time(), len(recorder.rms_history)
         time.sleep(0.3)  # a little audio before the motion
