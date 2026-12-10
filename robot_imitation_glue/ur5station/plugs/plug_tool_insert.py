@@ -120,6 +120,7 @@ WIGGLE_FROM_N_RIB = 30.0
 # limit, for at most WIGGLE_HOLD_S; the plateau cue is off while holding (the force is flat by design)
 WIGGLE_HOLD_BELOW_N, WIGGLE_HOLD_S = 7.0, 6.0
 WIGGLE_HOLD_GAIN = 0.1  # advance speed factor per N below the hold force (1 = full speed at 10 N below)
+WIGGLE_HOLD_WINDOW_S = 0.2  # the hold's |F| average (a whole period lags ~15 N at 20 N/s: 68 N cap hit, 2026-12-10)
 WIGGLE_SNAP_DROP_N = 6.0  # fused snap on the raw |F| during the wiggle (ripple 2-4 N; the round seat snap: 12 N)
 WIGGLE_RAMP_PERIODS = 1.0  # the cone angle grows from 0 over this many periods (no jump at the start)
 CHECK_VIEW_HEIGHT_M = 0.30  # camera above the hole after the push (tool still in hand)
@@ -705,7 +706,7 @@ def guarded_wiggle(ur_left, start_tips, normal, tip_offset, travel, speed, max_n
             t = time.time() - t0
             dt, last = (0.0 if last is None else t - last), t
             # the tip's advance: full speed, slowed to a stop (or a slight back-off) near the hold force once wiggling
-            mean_f = float(np.mean([g for _, g in recent])) if recent else 0.0
+            mean_f = float(np.mean([g for u, g in recent if u > t - WIGGLE_HOLD_WINDOW_S] or [0.0]))
             rate = 1.0 if t_touch is None else float(np.clip(WIGGLE_HOLD_GAIN * (hold_n - mean_f), -0.3, 1.0))
             progress += speed * dt * rate
             if rate < 0.2 and t_touch is not None:
