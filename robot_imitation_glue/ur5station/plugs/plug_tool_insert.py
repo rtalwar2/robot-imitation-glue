@@ -121,11 +121,13 @@ WIGGLE_FROM_N_RIB = 30.0
 WIGGLE_HOLD_BELOW_N, WIGGLE_HOLD_S = 5.0, 6.0
 WIGGLE_HOLD_GAIN = 0.1  # advance speed factor per N below the hold force (1 = full speed at 10 N below)
 WIGGLE_HOLD_WINDOW_S = 0.2  # the hold's |F| average (a whole period lags ~15 N at 20 N/s: 68 N cap hit, 2026-12-10)
-# edge pushes after the centre push (Raman 2026-12-10: the big oval was almost in): straight pushes near the plug's
-# border at both ends of its long and short axes (tip centre over the hole's edge: hole 1 is ~24 x 21 mm)
-EDGE_OFFSETS_M = (0.010, 0.009)  # from the centre along the long and the short axis
-EDGE_FORCE_N = 60.0
-EDGE_START_M = 0.015  # tool tip above the sheet before each edge push
+# border pushes after the centre push (Raman 2026-12-10: the big oval was almost in; 4 edges at 60 N seated it): a
+# ring of straight pushes along an oval near the plug's border (tip centre over the hole's edge: hole 1 ~24 x 21 mm),
+# EDGE_STEP_M apart, lighter than the first try
+EDGE_OFFSETS_M = (0.010, 0.009)  # the ring's half axes, along the plug's long and short axis
+EDGE_STEP_M = 0.005
+EDGE_FORCE_N = 40.0
+EDGE_START_M = 0.012  # tool tip above the sheet between the pushes
 WIGGLE_SNAP_DROP_N = 6.0  # fused snap on the raw |F| during the wiggle (ripple 2-4 N; the round seat snap: 12 N)
 WIGGLE_RAMP_PERIODS = 1.0  # the cone angle grows from 0 over this many periods (no jump at the start)
 CHECK_VIEW_HEIGHT_M = 0.30  # camera above the hole after the push (tool still in hand)
@@ -765,29 +767,41 @@ def move_direct(ur_left, flange_pose, speed=None):
                                speed or LINEAR_SPEED, 0.1)  # fmt: skip
 
 
+def ring_points(a, b, step):
+    """Points on the ellipse with half axes a, b, about `step` apart along it, in order around it."""
+    th = np.linspace(0, 2 * np.pi, 2000, endpoint=False)
+    pts = np.stack([a * np.cos(th), b * np.sin(th)], axis=1)
+    arc = np.concatenate([[0.0], np.cumsum(np.linalg.norm(np.diff(pts, axis=0, append=pts[:1]), axis=1))])
+    n = max(4, int(round(arc[-1] / step)))
+    return [pts[int(np.searchsorted(arc, k * arc[-1] / n)) % len(pts)] for k in range(n)]
+
+
 def push_edges(ur_left, hole_pose, start, rib_axis, log):
-    """Straight pushes near the plug's border, at both ends of its long and short axes, each up to EDGE_FORCE_N.
-    `start`: the centre push's start (fingertip pose, the tip PUSH_START_M above the sheet)."""
+    """A ring of straight pushes near the plug's border (ring_points), each up to EDGE_FORCE_N; between them the tip
+    lifts to EDGE_START_M above the sheet. `start`: the centre push's start (fingertips, tip PUSH_START_M up)."""
     normal = hole_pose[:3, 2] / np.linalg.norm(hole_pose[:3, 2])
     short = rib_axis - (rib_axis @ normal) * normal
     short /= np.linalg.norm(short)
     long = np.cross(short, normal)
     log["edges"] = []
-    for name, axis, dist in (("long +", long, EDGE_OFFSETS_M[0]), ("long -", -long, EDGE_OFFSETS_M[0]),
-                             ("short +", short, EDGE_OFFSETS_M[1]), ("short -", -short, EDGE_OFFSETS_M[1])):  # fmt: skip
+    points = ring_points(EDGE_OFFSETS_M[0], EDGE_OFFSETS_M[1], EDGE_STEP_M)
+    for k, (u, v) in enumerate(points):
+        name = f"{k + 1}/{len(points)}"
         above = np.array(start, float)
-        above[:3, 3] += axis * dist
-        move_direct(ur_left, tcp.flange(above))
+        above[:3, 3] += long * u + short * v
         low = along_normal(above, hole_pose, -(PUSH_START_M - EDGE_START_M))
+        if k == 0:
+            move_direct(ur_left, tcp.flange(above))
         move_direct(ur_left, tcp.flange(low))
         end = tcp.flange(along_normal(low, hole_pose, -PUSH_MAX_TRAVEL_M))
         why, peak = guarded_linear(ur_left, end, PUSH_SPEED, EDGE_FORCE_N)
         tip = sheet_holes.height_above_hole(hole_pose, tcp.fingertips(ur_left.get_tcp_pose())[:3, 3]) \
             - TOOL_TIP_BELOW_FINGERTIPS_M  # fmt: skip
         dashboard.phase("seat", f"edge {name}: {why or 'travel limit'}, tip at {tip * 1000:.1f} mm, peak {peak:.1f} N")
-        log["edges"].append({"edge": name, "stop": why, "peak_n": peak, "tip_above_sheet_m": tip})
-        move_direct(ur_left, tcp.flange(above))
-    move_direct(ur_left, tcp.flange(start))
+        log["edges"].append({"edge": name, "xy_m": [float(u), float(v)], "stop": why, "peak_n": peak,
+                             "tip_above_sheet_m": tip})  # fmt: skip
+        move_direct(ur_left, tcp.flange(low))
+    move_direct(ur_left, tcp.flange(along_normal(start, hole_pose, 0.0)))
 
 
 def push_plug(ur_left, hole_pose, seat_force, reader, out_dir, log, q_ref, rib_axis=None, cues=True, wiggle=None,

@@ -38,3 +38,13 @@ def test_no_tilt_before_contact():
     for t in (0.0, 1.0, 5.0):
         pose = wiggle_pose(start, -start[:3, 2], 0.055, t, 0.003, 3.0, 1.5, t_wiggle=-1.0)
         np.testing.assert_allclose(pose[:3, :3], start[:3, :3], atol=1e-12)
+
+
+def test_ring_points_spacing_and_order():
+    from robot_imitation_glue.ur5station.plugs.plug_tool_insert import ring_points
+
+    p = np.array(ring_points(0.010, 0.009, 0.005))
+    assert len(p) == 12
+    d = np.linalg.norm(np.diff(p, axis=0, append=p[:1]), axis=1)
+    assert d.max() < 0.0055 and d.min() > 0.0045  # even steps, closed ring
+    np.testing.assert_allclose((p[:, 0] / 0.010) ** 2 + (p[:, 1] / 0.009) ** 2, 1.0, atol=1e-3)
