@@ -29,7 +29,7 @@ def test_fit_recovers_tilt_and_centre():
         normal = h[:3, :3] @ normal
         centre = h[:3, 3] + h[:3, :3] @ [dx / 1000, dy / 1000, 0.007]
         target = h[:3, 3] + pp.HEAD_ABOVE_HOLE_M * n0
-        cams = [pp.view_pose(target, n0, np.array([1.0, 0, 0]), a) for a in pp.VIEW_AZIMUTHS_DEG]
+        cams = [pp.view_pose(target, n0, np.array([1.0, 0, 0]), a) for a in (-45.0, 45.0)]
         contours = [render(centre, normal, c) for c in cams]
         c, n, rms = pp.fit(contours, cams, K, h, (720, 1280))
         err_deg = np.degrees(np.arccos(np.clip(n @ normal, -1, 1)))
@@ -43,7 +43,7 @@ def test_view_pose_looks_at_the_plug_30_deg_off():
     h = hole()
     n0 = h[:3, 2]
     target = h[:3, 3]
-    for a in pp.VIEW_AZIMUTHS_DEG:
+    for a in (-45.0, 45.0):
         cam = pp.view_pose(target, n0, np.array([1.0, 0, 0]), a)
         uv = pp.project(target[None], cam, K)[0]
         assert np.allclose(uv, [640, 360], atol=1e-6)

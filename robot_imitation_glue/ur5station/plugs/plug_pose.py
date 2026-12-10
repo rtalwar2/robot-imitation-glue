@@ -22,8 +22,11 @@ from scipy.optimize import least_squares
 
 HEAD_RADIUS_M = 0.01175  # white plug head, 23.5 mm
 HEAD_ABOVE_HOLE_M = 0.008  # first guess of the rim above the hole plane (dropped, not pushed)
-VIEW_TILT_DEG, VIEW_DISTANCE_M = 30.0, 0.25  # 25 cm keeps the fingertips >= ~5 cm above the sheet
-VIEW_AZIMUTHS_DEG = (-45.0, 45.0)  # from the camera's current heading
+VIEW_TILT_DEG, VIEW_DISTANCE_M = 25.0, 0.25  # 25 cm keeps the fingertips >= ~5 cm above the sheet
+# views are searched (azimuth steps from the hover heading), kept only if their IK is near the hole's hover joints:
+# 2026-12-10 a fixed -45 deg view at 30 deg tilt folded the elbow to -2.82 rad and the wrist hit the shoulder
+VIEW_AZIMUTH_STEP_DEG, VIEW_MIN_SEPARATION_DEG = 15.0, 60.0
+VIEW_MAX_JOINT_DEV_RAD, VIEW_MIN_ELBOW_RAD, VIEW_JOINT_SPEED = 0.4, -2.6, 0.3  # elbow: more negative = folded
 PROMPT, MIN_SCORE = "grommet", 0.3  # SAM 3 (plug_sam3: finds the white plug too)
 MAX_TILT_DEG, MAX_OFFSET_M, MAX_RESIDUAL_PX = 25.0, 0.012, 3.0  # beyond any of these the fit is not used
 RIM_POINTS = 72
@@ -146,16 +149,47 @@ def usable(result):
     return None
 
 
-def look(ur_left, camera, tcp_to_camera, hole_pose, q_ref, out_dir, move_near):
-    """Both oblique views, the fit and its overlays (plug_pose_<k>.png). Returns the summary dict (see usable())."""
+def plan_views(ur_left, tcp_to_camera, target, normal, heading, q_ref):
+    """Two view joint configurations: every azimuth step whose IK is within VIEW_MAX_JOINT_DEV_RAD of `q_ref` on base..wrist
+    2, with the elbow no more folded than VIEW_MIN_ELBOW_RAD; the pair furthest apart (>= VIEW_MIN_SEPARATION_DEG)
+    and then closest to `q_ref`. Returns [(azimuth, q), (azimuth, q)] or None."""
+    ok = []
+    for azimuth in np.arange(-180.0, 180.0, VIEW_AZIMUTH_STEP_DEG):
+        flange = view_pose(target, normal, heading, azimuth) @ np.linalg.inv(tcp_to_camera)
+        try:
+            q = np.asarray(ur_left.inverse_kinematics(flange, [float(v) for v in q_ref]), float)
+        except Exception:
+            continue
+        if q.shape != (6,):
+            continue
+        # wrist 3 only rolls the camera: the equivalent nearest the reference, and not limited (as in move_near)
+        q[5] = min((q[5] + k * 2 * np.pi for k in (-2, -1, 0, 1, 2)), key=lambda w: abs(w - q_ref[5]))
+        if np.abs(q - q_ref)[:5].max() <= VIEW_MAX_JOINT_DEV_RAD and q[2] >= VIEW_MIN_ELBOW_RAD:
+            ok.append((float(azimuth), q))
+    pairs = [(a, b) for i, a in enumerate(ok) for b in ok[i + 1 :]
+             if min(abs(a[0] - b[0]), 360 - abs(a[0] - b[0])) >= VIEW_MIN_SEPARATION_DEG]  # fmt: skip
+    if not pairs:
+        return None
+    return list(max(pairs, key=lambda p: (min(abs(p[0][0] - p[1][0]), 360 - abs(p[0][0] - p[1][0])),
+                                          -np.abs(p[0][1] - q_ref)[:5].max() - np.abs(p[1][1] - q_ref)[:5].max())))  # fmt: skip
+
+
+def look(ur_left, camera, tcp_to_camera, hole_pose, q_ref, out_dir):
+    """From the hole's hover joints `q_ref`: both oblique views (plan_views), back to `q_ref`; the fit and its overlays
+    (plug_pose_<k>.png). Returns the summary dict (see usable())."""
     intrinsics = camera.intrinsics_matrix()
     n0 = hole_pose[:3, 2] / np.linalg.norm(hole_pose[:3, 2])
     target = hole_pose[:3, 3] + HEAD_ABOVE_HOLE_M * n0
+    q_ref = np.asarray(q_ref, float)
+    if np.abs(np.asarray(ur_left.get_joint_configuration()) - q_ref).max() > 0.05:
+        return {"error": "not at the hole's hover joints: not moving"}
     heading = (ur_left.get_tcp_pose() @ tcp_to_camera)[:3, 0]
+    views = plan_views(ur_left, tcp_to_camera, target, n0, heading, q_ref)
+    if views is None:
+        return {"error": "no two safe views near the hover joints: not moving"}
     images, poses, contours = [], [], []
-    for k, azimuth in enumerate(VIEW_AZIMUTHS_DEG):
-        cam = view_pose(target, n0, heading, azimuth)
-        move_near(ur_left, cam @ np.linalg.inv(tcp_to_camera), q_ref)
+    for k, (azimuth, q) in enumerate(views):
+        ur_left.move_to_joint_configuration(q, joint_speed=VIEW_JOINT_SPEED).wait()
         time.sleep(0.5)
         image = camera.get_bgr()
         pose = ur_left.get_tcp_pose() @ tcp_to_camera
@@ -164,12 +198,15 @@ def look(ur_left, camera, tcp_to_camera, hole_pose, q_ref, out_dir, move_near):
         expected = np.pi * (HEAD_RADIUS_M * intrinsics[0, 0] / VIEW_DISTANCE_M) ** 2 * np.cos(np.radians(VIEW_TILT_DEG))
         found = outline(image, predicted, expected)
         if found is None:
-            return {"error": f"no plug outline in view {k}"}
+            ur_left.move_to_joint_configuration(q_ref, joint_speed=VIEW_JOINT_SPEED).wait()
+            return {"error": f"no plug outline in view {k} (azimuth {azimuth:.0f})"}
         images.append(image)
         poses.append(pose)
         contours.append(found[0])
+    ur_left.move_to_joint_configuration(q_ref, joint_speed=VIEW_JOINT_SPEED).wait()
     centre, normal, rms = fit(contours, poses, intrinsics, hole_pose, images[0].shape[:2])
     result = summary(centre, normal, hole_pose, rms)
+    result["views_azimuth_deg"] = [v[0] for v in views]
     for k, (image, pose, contour) in enumerate(zip(images, poses, contours)):
         vis = image.copy()
         cv2.drawContours(vis, [contour], -1, (0, 255, 0), 1)
@@ -191,6 +228,7 @@ def main():
     parser.add_argument("--log", required=True, help="a plug_tool_insert log.json with a hole check")
     parser.add_argument("--hole", type=int, required=True)
     parser.add_argument("--robot-ip", default="10.42.0.163")
+    parser.add_argument("--plan-only", action="store_true", help="print the planned views, do not move")
     args = parser.parse_args()
     log = json.loads(Path(args.log).read_text())
     hole_pose = np.array(log["hole_check"]["corrected_hole_pose_in_base"])
@@ -198,11 +236,26 @@ def main():
     out_dir = Path("outputs/plugs/plug_pose") / time.strftime("%Y%m%d_%H%M%S")
     out_dir.mkdir(parents=True, exist_ok=True)
     ur_left = URrtde(ip_address=args.robot_ip)
+    if args.plan_only:
+        q_ref = np.asarray(pti.Q_HOLES[args.hole], float)
+        n0 = hole_pose[:3, 2] / np.linalg.norm(hole_pose[:3, 2])
+        from scipy.spatial.transform import Rotation
+
+        fk = ur_left.rtde_control.getForwardKinematics([float(v) for v in q_ref])
+        hover = np.eye(4)
+        hover[:3, :3], hover[:3, 3] = Rotation.from_rotvec(fk[3:]).as_matrix(), fk[:3]
+        heading = (hover @ tcp_to_camera)[:3, 0]
+        views = plan_views(ur_left, tcp_to_camera, hole_pose[:3, 3] + HEAD_ABOVE_HOLE_M * n0, n0, heading, q_ref)
+        for azimuth, q in views or []:
+            print(f"azimuth {azimuth:5.0f}: joints {np.round(q, 2).tolist()}, max dev {np.abs(q - q_ref)[:5].max():.2f} rad")
+        print("no safe pair" if views is None else "")
+        return
     pti.guard_joint_moves(ur_left)
     camera, close_camera = register_holes.open_wrist_camera()
     try:
         pti.go_home(ur_left)
-        result = look(ur_left, camera, tcp_to_camera, hole_pose, pti.Q_HOLES[args.hole], out_dir, pti.move_near)
+        ur_left.move_to_joint_configuration(pti.Q_HOLES[args.hole], joint_speed=pti.TRANSIT_JOINT_SPEED).wait()
+        result = look(ur_left, camera, tcp_to_camera, hole_pose, pti.Q_HOLES[args.hole], out_dir)
         pti.go_home(ur_left)
     finally:
         close_camera()
