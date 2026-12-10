@@ -121,6 +121,11 @@ WIGGLE_FROM_N_RIB = 30.0
 WIGGLE_HOLD_BELOW_N, WIGGLE_HOLD_S = 5.0, 6.0
 WIGGLE_HOLD_GAIN = 0.1  # advance speed factor per N below the hold force (1 = full speed at 10 N below)
 WIGGLE_HOLD_WINDOW_S = 0.2  # the hold's |F| average (a whole period lags ~15 N at 20 N/s: 68 N cap hit, 2026-12-10)
+# edge pushes after the centre push (Raman 2026-12-10: the big oval was almost in): straight pushes near the plug's
+# border at both ends of its long and short axes (tip centre over the hole's edge: hole 1 is ~24 x 21 mm)
+EDGE_OFFSETS_M = (0.010, 0.009)  # from the centre along the long and the short axis
+EDGE_FORCE_N = 60.0
+EDGE_START_M = 0.015  # tool tip above the sheet before each edge push
 WIGGLE_SNAP_DROP_N = 6.0  # fused snap on the raw |F| during the wiggle (ripple 2-4 N; the round seat snap: 12 N)
 WIGGLE_RAMP_PERIODS = 1.0  # the cone angle grows from 0 over this many periods (no jump at the start)
 CHECK_VIEW_HEIGHT_M = 0.30  # camera above the hole after the push (tool still in hand)
@@ -754,7 +759,39 @@ def guarded_wiggle(ur_left, start_tips, normal, tip_offset, travel, speed, max_n
     return why, peak
 
 
-def push_plug(ur_left, hole_pose, seat_force, reader, out_dir, log, q_ref, rib_axis=None, cues=True, wiggle=None):
+def move_direct(ur_left, flange_pose, speed=None):
+    """moveL without airo's reachability check (it refused short moves near the sheet on 2026-12-09)."""
+    ur_left.rtde_control.moveL([float(v) for v in ur_left._convert_homegeneous_pose_to_rotvec_pose(flange_pose)],
+                               speed or LINEAR_SPEED, 0.1)  # fmt: skip
+
+
+def push_edges(ur_left, hole_pose, start, rib_axis, log):
+    """Straight pushes near the plug's border, at both ends of its long and short axes, each up to EDGE_FORCE_N.
+    `start`: the centre push's start (fingertip pose, the tip PUSH_START_M above the sheet)."""
+    normal = hole_pose[:3, 2] / np.linalg.norm(hole_pose[:3, 2])
+    short = rib_axis - (rib_axis @ normal) * normal
+    short /= np.linalg.norm(short)
+    long = np.cross(short, normal)
+    log["edges"] = []
+    for name, axis, dist in (("long +", long, EDGE_OFFSETS_M[0]), ("long -", -long, EDGE_OFFSETS_M[0]),
+                             ("short +", short, EDGE_OFFSETS_M[1]), ("short -", -short, EDGE_OFFSETS_M[1])):  # fmt: skip
+        above = np.array(start, float)
+        above[:3, 3] += axis * dist
+        move_direct(ur_left, tcp.flange(above))
+        low = along_normal(above, hole_pose, -(PUSH_START_M - EDGE_START_M))
+        move_direct(ur_left, tcp.flange(low))
+        end = tcp.flange(along_normal(low, hole_pose, -PUSH_MAX_TRAVEL_M))
+        why, peak = guarded_linear(ur_left, end, PUSH_SPEED, EDGE_FORCE_N)
+        tip = sheet_holes.height_above_hole(hole_pose, tcp.fingertips(ur_left.get_tcp_pose())[:3, 3]) \
+            - TOOL_TIP_BELOW_FINGERTIPS_M  # fmt: skip
+        dashboard.phase("seat", f"edge {name}: {why or 'travel limit'}, tip at {tip * 1000:.1f} mm, peak {peak:.1f} N")
+        log["edges"].append({"edge": name, "stop": why, "peak_n": peak, "tip_above_sheet_m": tip})
+        move_direct(ur_left, tcp.flange(above))
+    move_direct(ur_left, tcp.flange(start))
+
+
+def push_plug(ur_left, hole_pose, seat_force, reader, out_dir, log, q_ref, rib_axis=None, cues=True, wiggle=None,
+              edges=False):
     dashboard.phase("seat", "tool above the hole")
     tip_offset = TOOL_TIP_BELOW_FINGERTIPS_M
     start = sheet_holes.hover_pose(hole_pose, tcp.fingertips(ur_left.get_tcp_pose()), PUSH_START_M + tip_offset)
@@ -797,6 +834,10 @@ def push_plug(ur_left, hole_pose, seat_force, reader, out_dir, log, q_ref, rib_a
                                0.1)  # fmt: skip
     if why is None:
         raise SystemExit("push reached its travel limit without the seat force or a snap: stopped (tool in hand)")
+    if edges:
+        if rib_axis is None:
+            raise SystemExit("edge pushes need the oval's axes (rib_axis): not run")
+        push_edges(ur_left, hole_pose, start, rib_axis, log)
 
 
 def return_tool(ur_left, gripper, flap_z, xy, deg, log):
@@ -827,6 +868,8 @@ def main():
                         help="stop at a snap, plateau or click (--no-seat-cues: only at --seat-force, for labelling)")
     parser.add_argument("--wiggle", type=float, nargs=2, default=None, metavar=("DEG", "PERIOD_S"),
                         help="push with the stick's axis circling a cone of DEG around the hole normal, once per PERIOD_S")
+    parser.add_argument("--edge-push", action="store_true",
+                        help="after the centre push, push near the plug's border at the 4 ends of its axes (oval)")
     parser.add_argument("--rerun", action=argparse.BooleanOptionalAction, default=True)
     parser.add_argument("--holding", action="store_true", help="the plug is already in the gripper: skip the pick")
     parser.add_argument("--resume", default=None, metavar="LOG",
@@ -907,7 +950,7 @@ def main():
                 raise SystemExit("no oval axis from the hole check: cannot turn the slot onto the rubber bar")
             rib = np.cross(hole_pose[:3, 2], np.array(log["hole_check"]["major_axis"]))  # the minor axis
         push_plug(ur_left, hole_pose, args.seat_force, reader, out_dir, log, q_hole, rib_axis=rib, cues=args.seat_cues,
-                  wiggle=args.wiggle)
+                  wiggle=args.wiggle, edges=args.edge_push)
         dashboard.phase("seat", "camera straight above the hole")
         look_down(ur_left, camera, tcp_to_camera, hole_pose[:3, 3], CHECK_VIEW_HEIGHT_M, "after_push", out_dir, q_hole)
         go_home(ur_left)
