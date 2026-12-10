@@ -65,6 +65,9 @@ HELD_ROI = (225, 240, 1025, 720)  # x0, y0, x1, y1: around the fingertips; tight
 HELD_SAM3_THRESHOLD = 0.2  # held white plugs score 0.26-0.9 as "grommet"
 HELD_MAX_OFFSET_PX = 50
 HELD_MIN_AREA_PX = 11000  # held plugs 15.5-30k px; one on the tray below the fingers ~7k
+EXCLUDE_RADIUS_M = 0.015
+CLOSE_LOOK_HEIGHT_M = 0.22  # camera above the plug top for an unsure type (0.15 m: no IK near the plate view)
+CLOSE_LOOK_FRAMES = 3
 AUTO_PLAN_SHOW_S = 1.5  # pick(auto=True): how long the plan is shown (q aborts) before the grasp starts
 
 MAX_OPEN_WIDTH_M = 0.085
@@ -107,8 +110,9 @@ def detect_plugs(image_bgr):
     return plugs
 
 
-def plan(image_bgr, depth, intrinsics, camera_pose, current_rotation, plug_type, number):  # noqa: C901
-    """Segment, back-project and plan; returns (plugs, chosen plug, its plan)."""
+def plan(image_bgr, depth, intrinsics, camera_pose, current_rotation, plug_type, number, exclude=()):  # noqa: C901
+    """Segment, back-project and plan; returns (plugs, chosen plug, its plan). Plugs within EXCLUDE_RADIUS_M of an xy
+    in `exclude` are left out (a closer look showed another type); of a requested type, sure plugs come first."""
     plugs = detect_plugs(image_bgr)
     for plug in plugs:
         plug["type"] = grasp_planning.TYPE_NAMES[plug["type_id"]]
@@ -122,22 +126,26 @@ def plan(image_bgr, depth, intrinsics, camera_pose, current_rotation, plug_type,
     # black plugs: the type from the measured sizes of all of them together (grasp_planning.classify_black_plugs; the
     # segmentation's own names are relative to the plate)
     black = [p for p in plugs if p["type_id"] != 0 and "geometry" in p]
-    for plug, name in zip(black, grasp_planning.classify_black_plugs([p["geometry"] for p in black])):
+    for plug in black:
         g = plug["geometry"]
+        name, plug["type_sure"] = grasp_planning.classify_black_plug_sure(g)
         plug["type"] = name or "unknown_black"
         if name is None:
             print(f"[plan] plug {plug['number']}: {g['major_extent'] * 1000:.0f} x {g['minor_extent'] * 1000:.0f} mm "
                   "is not one plug (merged / partly seen?), not considered")  # fmt: skip
         else:
             print(f"[plan] plug {plug['number']}: {g['major_extent'] * 1000:.1f} x {g['minor_extent'] * 1000:.1f} mm "
-                  f"-> {name}")  # fmt: skip
-    usable = [p for p in plugs if "geometry" in p]
+                  f"-> {name}{'' if plug['type_sure'] else ' (unsure)'}")  # fmt: skip
+    usable = [p for p in plugs if "geometry" in p
+              and not any(np.linalg.norm(p["geometry"]["center"][:2] - np.asarray(x)) < EXCLUDE_RADIUS_M for x in exclude)]
     if number is not None:
         candidates = [p for p in usable if p["number"] == number]
     elif plug_type == ANY_TYPE:
         candidates = [p for p in usable if p["type"] in grasp_planning.TYPE_NAMES.values()]
     else:
         candidates = [p for p in usable if p["type"] == plug_type]
+        if any(p.get("type_sure", True) for p in candidates):
+            candidates = [p for p in candidates if p.get("type_sure", True)]
     if not candidates:
         raise SystemExit(f"no usable plug {'number ' + str(number) if number is not None else 'of type ' + plug_type}")
     best = None
@@ -166,6 +174,37 @@ def plan(image_bgr, depth, intrinsics, camera_pose, current_rotation, plug_type,
             f"clearance (< {MIN_CLEARANCE_M * 1000:.0f} mm): spread the plugs out a bit and rerun"
         )
     return plugs, best[0], best[1]
+
+
+def close_look_type(ur_left, camera, tcp_to_camera, plug, plate_view_joints):
+    """Camera straight above the plug (CLOSE_LOOK_HEIGHT_M), median outline over CLOSE_LOOK_FRAMES SAM 3 masks on the
+    plug-top plane (too close for depth), classified; then back to the plate view. Returns the type or None."""
+    from robot_imitation_glue.ur5station.plugs import plug_tool_insert
+
+    center = plug["geometry"]["center"]
+    _, camera_pose = plug_tool_insert.look_down(ur_left, camera, tcp_to_camera, center, CLOSE_LOOK_HEIGHT_M,
+                                                time.strftime("%Y%m%d_%H%M%S_close"), Path(LOG_DIR), plate_view_joints)  # fmt: skip
+    intrinsics, sizes = camera.intrinsics_matrix(), []
+    for _ in range(CLOSE_LOOK_FRAMES):
+        found = []
+        for p in detect_plugs(camera.get_bgr()):
+            if p["type_id"] == 0:
+                continue
+            points = grasp_planning.mask_points_on_plane(p["mask"] > 0, intrinsics, camera_pose, float(center[2]))
+            geometry = grasp_planning.plug_geometry(points)
+            found.append((float(np.linalg.norm(geometry["center"][:2] - center[:2])), geometry))
+        if found:
+            distance, geometry = min(found, key=lambda f: f[0])
+            if distance < EXCLUDE_RADIUS_M:
+                sizes.append((geometry["major_extent"], geometry["minor_extent"]))
+    ur_left.move_to_joint_configuration(plate_view_joints, joint_speed=JOINT_SPEED).wait()
+    if not sizes:
+        return None
+    major, minor = np.median(np.array(sizes), axis=0)
+    name, sure = grasp_planning.classify_black_plug_sure({"major_extent": major, "minor_extent": minor})
+    print(f"[plan] close look at plug {plug['number']}: {major * 1000:.1f} x {minor * 1000:.1f} mm -> {name}"
+          f"{'' if sure else ' (still unsure)'}")  # fmt: skip
+    return name if sure else None
 
 
 def save_failed_capture(image_bgr, depth):
@@ -479,6 +518,17 @@ def pick(  # noqa: C901
     except SystemExit:
         save_failed_capture(image_bgr, depth)
         raise
+    exclude = []
+    while plug_type != ANY_TYPE and number is None and not plug.get("type_sure", True) and not plan_only:
+        dashboard.phase("plan", f"plug {plug['number']}: type unsure ({plug['type']}?), closer look")
+        seen = close_look_type(ur_left, camera, tcp_to_camera, plug, plate_view_joints)
+        dashboard.phase("plan", f"plug {plug['number']} seen from close by: {seen}")
+        if seen == plug_type:
+            break
+        exclude.append(plug["geometry"]["center"][:2].copy())
+        image_bgr, depth, camera_pose = capture(camera, ur_left, tcp_to_camera)
+        plugs, plug, grasp = plan(image_bgr, depth, intrinsics, camera_pose, current_rotation, plug_type, number,
+                                  exclude)  # fmt: skip
     if require_type and plug["type"] != plug_type:
         raise SystemExit(f"plug {plug['number']} is a {plug['type']}, not a {plug_type}; not moving")
     lift = lift_white if plug["type"] == "white" else lift_black

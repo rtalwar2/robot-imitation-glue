@@ -96,6 +96,10 @@ SNAP_MIN_N, SNAP_DROP_N = 15.0, 4.0  # after reaching SNAP_MIN_N, a drop of SNAP
 PLATEAU_MIN_N, PLATEAU_WINDOW_M, PLATEAU_RISE_N = 30.0, 0.0015, 1.0  # above 30 N, < 1 N rise over 1.5 mm = seated
 # (run 20261209_153607: ~2 N/mm while compressing, flat at ~52 N for ~1 mm where the plug went in)
 CLICK_RATIO, CLICK_MIN_RMS = 6.0, 300.0  # mic: 20 ms RMS above this many times the pre-contact median = click
+# the seat snap (round plug, 2026-12-10: Raman heard it; 49-51 N): the force drops ~3 N while the mic bursts 3.5-5x
+# baseline. Either alone is not enough (mic bursts of 3-3.6x while still pushing; the drop is small)
+FUSED_MIN_N, FUSED_DROP_N, FUSED_PEAK_WINDOW_S = 30.0, 2.0, 0.5  # drop below the peak of the last 0.5 s
+FUSED_MIC_RATIO, FUSED_MIC_WINDOW_S = 3.0, 0.4  # a 20 ms mic RMS this many times baseline within the last 0.4 s
 GRACE_M = 0.003  # force stops only count after the TCP has moved this far (start-of-motion spike, 2026-12-09)
 FORCE_SAMPLES = 3  # and only after this many samples in a row
 PUSH_TOUCH_N = 3.0
@@ -166,6 +170,7 @@ class FingerRecorder:
         self.audio_time: list[float] = []
         self.rms = 0.0
         self.rms_history: list[float] = []
+        self.rms_times: list[float] = []  # host time of each rms_history entry
         self._thread = threading.Thread(target=self._run, daemon=True)
 
     def _run(self):
@@ -190,9 +195,16 @@ class FingerRecorder:
                     self.audio.append(new.copy())
                     self.audio_time.append(float(frame.mic_time[0]))
                     rate = max(int(frame.mic_rate[0]), 1)
-                    tail = new[:, -max(1, rate // 50) :].astype(np.float64)
-                    self.rms = float(np.sqrt(np.mean(tail**2)))
-                    self.rms_history.append(self.rms)
+                    # every 20 ms window of the new audio (a snap is short), the newest window last
+                    w = max(1, rate // 50)
+                    audio = new.astype(np.float64)
+                    n = max(1, audio.shape[1] // w)
+                    end = float(frame.mic_time[0])
+                    for k in range(n):
+                        chunk = audio[:, audio.shape[1] - (n - k) * w : audio.shape[1] - (n - k - 1) * w]
+                        self.rms = float(np.sqrt(np.mean(chunk**2))) if chunk.size else 0.0
+                        self.rms_history.append(self.rms)
+                        self.rms_times.append(end - (n - k - 1) * w / rate)
             time.sleep(0.005)
 
     def __enter__(self):
@@ -219,13 +231,23 @@ class SeatCues:
     def __init__(self, recorder):
         self.recorder, self.peak, self.baseline = recorder, 0.0, None
         self.history: list[tuple[float, float]] = []  # (depth, |F|)
+        self.forces: list[tuple[float, float]] = []  # (t, |F|)
 
     def __call__(self, t, f, depth):
         rec = self.recorder
         self.peak = max(self.peak, f)
         self.history.append((depth, f))
+        self.forces.append((t, f))
         if f < PUSH_TOUCH_N and len(rec.rms_history) > 20:
             self.baseline = float(np.median(rec.rms_history[-200:]))
+        if f >= FUSED_MIN_N and self.baseline is not None:
+            recent_peak = max(g for u, g in self.forces if u >= t - FUSED_PEAK_WINDOW_S)
+            mic, i = 0.0, len(rec.rms_times) - 1
+            while i >= 0 and rec.rms_times[i] >= t - FUSED_MIC_WINDOW_S:
+                mic, i = max(mic, rec.rms_history[i]), i - 1
+            if recent_peak - f >= FUSED_DROP_N and mic >= FUSED_MIC_RATIO * self.baseline:
+                return (f"snap: force {recent_peak:.1f} -> {f:.1f} N with a mic burst {mic:.0f} "
+                        f"({mic / self.baseline:.1f}x baseline)")  # fmt: skip
         if self.peak >= SNAP_MIN_N and f < self.peak - SNAP_DROP_N:
             return f"snap: force dropped {self.peak:.1f} -> {f:.1f} N"
         if f >= PLATEAU_MIN_N:
@@ -602,7 +624,7 @@ def grasp_tool(ur_left, gripper, reader, camera, tcp_to_camera, out_dir, log):
     return z, xy, deg
 
 
-def push_plug(ur_left, hole_pose, seat_force, reader, out_dir, log, q_ref, rib_axis=None):
+def push_plug(ur_left, hole_pose, seat_force, reader, out_dir, log, q_ref, rib_axis=None, cues=True):
     dashboard.phase("seat", "tool above the hole")
     tip_offset = TOOL_TIP_BELOW_FINGERTIPS_M
     start = sheet_holes.hover_pose(hole_pose, tcp.fingertips(ur_left.get_tcp_pose()), PUSH_START_M + tip_offset)
@@ -617,7 +639,7 @@ def push_plug(ur_left, hole_pose, seat_force, reader, out_dir, log, q_ref, rib_a
                     "a force plateau or a click")  # fmt: skip
     with FingerRecorder(reader) as recorder:
         time.sleep(1.0)  # mic baseline before the motion
-        why, peak = guarded_linear(ur_left, end, PUSH_SPEED, seat_force, trace=trace, seat=SeatCues(recorder))
+        why, peak = guarded_linear(ur_left, end, PUSH_SPEED, seat_force, trace=trace, seat=SeatCues(recorder) if cues else None)
         time.sleep(0.5)  # what happens right after the stop
     recorder.save(out_dir / "push_sensors.npz", trace)
     tip = sheet_holes.height_above_hole(hole_pose, tcp.fingertips(ur_left.get_tcp_pose())[:3, 3]) - tip_offset
@@ -662,6 +684,8 @@ def main():
     parser = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     pick_lube_hover.add_arguments(parser, lubricate=False)
     parser.add_argument("--seat-force", type=float, default=SEAT_FORCE_N, help="push until this wrist force (N)")
+    parser.add_argument("--seat-cues", action=argparse.BooleanOptionalAction, default=True,
+                        help="stop at a snap, plateau or click (--no-seat-cues: only at --seat-force, for labelling)")
     parser.add_argument("--rerun", action=argparse.BooleanOptionalAction, default=True)
     parser.add_argument("--holding", action="store_true", help="the plug is already in the gripper: skip the pick")
     parser.add_argument("--resume", default=None, metavar="LOG",
@@ -716,7 +740,7 @@ def main():
     gripper = gripper_module.make_gripper()
     tcp_to_camera = setup["tcp_to_camera"]
     out_dir.mkdir(parents=True, exist_ok=True)
-    log: dict = {"stamp": stamp, "seat_force_n": args.seat_force, "resumed_from": args.resume}
+    log: dict = {"stamp": stamp, "seat_force_n": args.seat_force, "seat_cues": args.seat_cues, "resumed_from": args.resume}
     try:
         if args.resume:
             with open(args.resume) as f:
@@ -739,7 +763,7 @@ def main():
             if log.get("hole_check", {}).get("major_axis") is None:
                 raise SystemExit("no oval axis from the hole check: cannot turn the slot onto the rubber bar")
             rib = np.cross(hole_pose[:3, 2], np.array(log["hole_check"]["major_axis"]))  # the minor axis
-        push_plug(ur_left, hole_pose, args.seat_force, reader, out_dir, log, q_hole, rib_axis=rib)
+        push_plug(ur_left, hole_pose, args.seat_force, reader, out_dir, log, q_hole, rib_axis=rib, cues=args.seat_cues)
         dashboard.phase("seat", "camera straight above the hole")
         look_down(ur_left, camera, tcp_to_camera, hole_pose[:3, 3], CHECK_VIEW_HEIGHT_M, "after_push", out_dir, q_hole)
         go_home(ur_left)
