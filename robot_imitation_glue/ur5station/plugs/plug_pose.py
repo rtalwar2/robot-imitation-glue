@@ -165,20 +165,28 @@ def plan_views(ur_left, tcp_to_camera, target, normal, heading, q_ref, hole_pose
     2, with the elbow no more folded than VIEW_MIN_ELBOW_RAD; the pair furthest apart (>= VIEW_MIN_SEPARATION_DEG)
     and then closest to `q_ref`. Returns [(azimuth, q), (azimuth, q)] or None."""
     ok = []
-    for azimuth in np.arange(-180.0, 180.0, VIEW_AZIMUTH_STEP_DEG):
-        flange = view_pose(target, normal, heading, azimuth) @ np.linalg.inv(tcp_to_camera)
-        if clearance(flange, hole_pose) < VIEW_MIN_CLEARANCE_M:
-            continue
-        try:
-            q = np.asarray(ur_left.inverse_kinematics(flange, [float(v) for v in q_ref]), float)
-        except Exception:
-            continue
-        if q.shape != (6,):
-            continue
-        # wrist 3 only rolls the camera: the equivalent nearest the reference, and not limited (as in move_near)
-        q[5] = min((q[5] + k * 2 * np.pi for k in (-2, -1, 0, 1, 2)), key=lambda w: abs(w - q_ref[5]))
-        if np.abs(q - q_ref)[:5].max() <= VIEW_MAX_JOINT_DEV_RAD and q[2] >= VIEW_MIN_ELBOW_RAD:
-            ok.append((float(azimuth), q))
+    n = normal / np.linalg.norm(normal)
+    h0 = heading - (heading @ n) * n
+    h0 /= np.linalg.norm(h0)
+    # the camera roll matters too (the gripper hangs ~7 cm to one side of the camera): heading (roll) and view direction
+    # are both searched; `direction` is the view side as an angle about the normal from the hover heading
+    for roll in np.arange(0.0, 360.0, VIEW_AZIMUTH_STEP_DEG * 2):
+        r = np.radians(roll)
+        rolled = np.cos(r) * h0 + np.sin(r) * np.cross(n, h0)
+        for azimuth in np.arange(-180.0, 180.0, VIEW_AZIMUTH_STEP_DEG):
+            flange = view_pose(target, normal, rolled, azimuth) @ np.linalg.inv(tcp_to_camera)
+            if clearance(flange, hole_pose) < VIEW_MIN_CLEARANCE_M:
+                continue
+            try:
+                q = np.asarray(ur_left.inverse_kinematics(flange, [float(v) for v in q_ref]), float)
+            except Exception:
+                continue
+            if q.shape != (6,):
+                continue
+            # wrist 3 only rolls the camera: the equivalent nearest the reference, and not limited (as in move_near)
+            q[5] = min((q[5] + k * 2 * np.pi for k in (-2, -1, 0, 1, 2)), key=lambda w: abs(w - q_ref[5]))
+            if np.abs(q - q_ref)[:5].max() <= VIEW_MAX_JOINT_DEV_RAD and q[2] >= VIEW_MIN_ELBOW_RAD:
+                ok.append((float((roll + azimuth + 180.0) % 360.0 - 180.0), q))
     pairs = [(a, b) for i, a in enumerate(ok) for b in ok[i + 1 :]
              if min(abs(a[0] - b[0]), 360 - abs(a[0] - b[0])) >= VIEW_MIN_SEPARATION_DEG]  # fmt: skip
     if not pairs:
