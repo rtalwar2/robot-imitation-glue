@@ -1,6 +1,7 @@
 """Agent-in-the-loop push (plug_tool_insert --manual-push): the tool waits above the plug and runs one small
 force-guarded step per command. Commands come from `cmd` in MANUAL_DIR ("<id> <verb> [args]", hole frame, mm/deg):
   down D [N]  tip D mm along -normal, stop at N (default MAX_N)     up D        tip D mm along +normal
+  axis D [N]  tip D mm along the tool axis (+ = toward the tip), stop at N
   shift X Y   tip sideways (refused above SHIFT_MAX_LOAD_N)           tilt AX AY  turn the tool about its tip (about hole x, y)
   level       tool axis back along -normal, tip kept                 zero        zero the F/T (only out of contact)
   status      report only                                           done        end, back to the start pose
@@ -148,6 +149,11 @@ def run(ur_left, camera, hole_pose, start, lever, recorder, trace, log):
                 d = min(abs(args[0]) / 1000, MAX_STEP_M) * (-1 if verb == "down" else 1)
                 tips = np.array(here)
                 tips[:3, 3] += n * d
+                why, peak = _guarded(ur_left, tcp.flange(tips), min(args[1], MAX_N) if len(args) > 1 else MAX_N, trace)
+            elif verb == "axis":  # along the (tilted) tool: the fingertip frame's z points from the flange to the tip
+                d = float(np.clip(args[0] / 1000, -MAX_STEP_M, MAX_STEP_M))
+                tips = np.array(here)
+                tips[:3, 3] += here[:3, 2] * d
                 why, peak = _guarded(ur_left, tcp.flange(tips), min(args[1], MAX_N) if len(args) > 1 else MAX_N, trace)
             elif verb == "shift":
                 if float(np.array(ur_left.rtde_receive.getActualTCPForce())[:3] @ n) > SHIFT_MAX_LOAD_N:
