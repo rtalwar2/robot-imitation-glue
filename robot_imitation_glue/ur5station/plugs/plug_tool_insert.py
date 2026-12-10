@@ -859,7 +859,7 @@ def push_sides(ur_left, hole_pose, start, rib_axis, log, seat_force, wiggle):
 
 
 def push_plug(ur_left, hole_pose, seat_force, reader, out_dir, log, q_ref, rib_axis=None, cues=True, wiggle=None,
-              edges=False, sides=False):
+              edges=False, sides=False, manual=False, camera=None):
     dashboard.phase("seat", "tool above the hole")
     tip_offset = TOOL_TIP_BELOW_FINGERTIPS_M
     start = sheet_holes.hover_pose(hole_pose, tcp.fingertips(ur_left.get_tcp_pose()), PUSH_START_M + tip_offset)
@@ -868,6 +868,17 @@ def push_plug(ur_left, hole_pose, seat_force, reader, out_dir, log, q_ref, rib_a
         dashboard.phase("seat", "gripper turned so the tip's slot lies along the plug's rubber bar")
     start[:3, 3] -= start[:3, :2] @ np.asarray(TOOL_TIP_OFFSET_XY_M)  # the tip, not the gripper axis, on the hole
     approach(ur_left, tcp.flange(start), q_ref)
+    if manual:  # agent in the loop: one guarded step per command (manual_push)
+        from robot_imitation_glue.ur5station.plugs import manual_push
+
+        dashboard.phase("seat", f"manual push: waiting for commands in {manual_push.MANUAL_DIR}")
+        trace = []
+        with FingerRecorder(reader) as recorder:
+            time.sleep(1.0)
+            manual_push.run(ur_left, camera, hole_pose, start, [*TOOL_TIP_OFFSET_XY_M, tip_offset], recorder, trace, log)
+        recorder.save(out_dir / "push_sensors.npz", trace)
+        move_direct(ur_left, tcp.flange(start))
+        return
     # force-limited; the position limit is only a backstop (the soft fingertips give way under the load)
     end = tcp.flange(along_normal(start, hole_pose, -PUSH_MAX_TRAVEL_M))
     trace = []
@@ -947,6 +958,7 @@ def main():
     parser.add_argument("--side-push", action="store_true",
                         help="after the centre push, the same wiggle push at both ends of the rubber bar (big oval)")
     parser.add_argument("--rerun", action=argparse.BooleanOptionalAction, default=True)
+    parser.add_argument("--manual-push", action="store_true", help="agent in the loop: push step by step (manual_push)")
     parser.add_argument("--holding", action="store_true", help="the plug is already in the gripper: skip the pick")
     parser.add_argument("--resume", default=None, metavar="LOG",
                         help="log.json of a run whose plug lies on the checked hole: start at the tool")  # fmt: skip
@@ -1031,7 +1043,7 @@ def main():
             rib = np.cross(hole_pose[:3, 2], np.array(log["hole_check"]["major_axis"]))  # the minor axis
         push_plug(ur_left, hole_pose, args.seat_force, reader, out_dir, log, q_hole, rib_axis=rib, cues=args.seat_cues,
                   wiggle=args.wiggle, edges=args.edge_push,
-                  sides=args.side_push)
+                  sides=args.side_push, manual=args.manual_push, camera=camera)
         dashboard.phase("seat", "camera straight above the hole")
         look_down(ur_left, camera, tcp_to_camera, hole_pose[:3, 3], CHECK_VIEW_HEIGHT_M, "after_push", out_dir, q_hole)
         go_home(ur_left)
