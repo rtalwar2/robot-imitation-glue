@@ -31,8 +31,9 @@ ALIGN_MAX_RATE, ALIGN_MAX_TILT = np.radians(3.0), np.radians(15.0)
 ALIGN_CONTACT_N, ALIGN_FILTER = 5.0, 0.05  # follow the force only above this; EMA weight per sample (~0.16 s)
 
 
-def _guarded(ur_left, flange_target, max_n, trace):
-    """moveL at STEP_SPEED, stopped when |F| > max_n twice in a row (no grace distance, no re-zero). Returns (why, peak)."""
+def _guarded(ur_left, flange_target, max_n, trace, away=False):
+    """moveL at STEP_SPEED, stopped when |F| > max_n twice in a row (no grace distance, no re-zero); `away` (backing
+    off the plug) never stops on force: it only lowers it (2026-12-10: a 70 N hold blocked every lift). Returns (why, peak)."""
     control, receive = ur_left.rtde_control, ur_left.rtde_receive
     control.moveL([float(v) for v in ur_left._convert_homegeneous_pose_to_rotvec_pose(flange_target)], STEP_SPEED, 0.1,
                   True)  # fmt: skip
@@ -45,7 +46,7 @@ def _guarded(ur_left, flange_target, max_n, trace):
             f = float(np.linalg.norm(wrench[:3]))
             trace.append((time.time(), f, *ur_left.get_tcp_pose()[:3, 3], *wrench))
             peak = max(peak, f)
-            over = over + 1 if f > max_n else 0
+            over = over + 1 if f > max_n and not away else 0
             if over >= 2:
                 why = f"force {f:.1f} N"
                 control.stopL(0.5)
@@ -202,12 +203,14 @@ def run(ur_left, camera, hole_pose, start, lever, recorder, trace, log):
                 d = min(abs(args[0]) / 1000, MAX_STEP_M) * (-1 if verb == "down" else 1)
                 tips = np.array(here)
                 tips[:3, 3] += n * d
-                why, peak = _guarded(ur_left, tcp.flange(tips), min(args[1], MAX_N) if len(args) > 1 else MAX_N, trace)
+                why, peak = _guarded(ur_left, tcp.flange(tips), min(args[1], MAX_N) if len(args) > 1 else MAX_N, trace,
+                                     away=verb == "up")
             elif verb == "axis":  # along the (tilted) tool: the fingertip frame's z points from the flange to the tip
                 d = float(np.clip(args[0] / 1000, -MAX_STEP_M, MAX_STEP_M))
                 tips = np.array(here)
                 tips[:3, 3] += here[:3, 2] * d
-                why, peak = _guarded(ur_left, tcp.flange(tips), min(args[1], MAX_N) if len(args) > 1 else MAX_N, trace)
+                why, peak = _guarded(ur_left, tcp.flange(tips), min(args[1], MAX_N) if len(args) > 1 else MAX_N, trace,
+                                     away=d < 0)
             elif verb == "align":
                 why, peak, note = _align(ur_left, here, lever, n, min(abs(args[0]) / 1000, MAX_STEP_M),
                                          min(args[1], MAX_N) if len(args) > 1 else MAX_N,
