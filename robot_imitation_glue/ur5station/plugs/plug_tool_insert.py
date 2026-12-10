@@ -32,6 +32,7 @@ from pathlib import Path
 
 import cv2
 import numpy as np
+from scipy.spatial.transform import Rotation
 
 from robot_imitation_glue.ur5station.plugs import (
     dashboard,
@@ -105,6 +106,10 @@ FUSED_MIC_RATIO, FUSED_MIC_WINDOW_S = 3.0, 0.4  # a 20 ms mic RMS this many time
 GRACE_M = 0.003  # force stops only count after the TCP has moved this far (start-of-motion spike, 2026-12-09)
 FORCE_SAMPLES = 3  # and only after this many samples in a row
 PUSH_TOUCH_N = 3.0
+# wiggle push (Raman, 2026-12-10, for the big oval): the tool tip still moves straight along the hole normal, but the
+# stick's axis circles a cone around it (tip fixed at the cone's apex), no spin about the stick itself
+WIGGLE_DT = 0.008  # servoL period
+WIGGLE_RAMP_PERIODS = 1.0  # the cone angle grows from 0 over this many periods (no jump at the start)
 CHECK_VIEW_HEIGHT_M = 0.30  # camera above the hole after the push (tool still in hand)
 FINGER_TIMEOUT_S = 5.0
 # joint moves: IK is solved next to a recorded configuration of the same region and refused if it strays from it
@@ -635,7 +640,64 @@ def grasp_tool(ur_left, gripper, reader, camera, tcp_to_camera, out_dir, log):
     return z, xy, deg
 
 
-def push_plug(ur_left, hole_pose, seat_force, reader, out_dir, log, q_ref, rib_axis=None, cues=True):
+def wiggle_pose(start_tips, normal, tip_offset, t, speed, deg, period):
+    """Fingertip pose at time t of the wiggle push: the tip (tip_offset along the fingertips' z) moves along -normal
+    at `speed`; the fingertips' frame is tilted by `deg` about an axis that turns around the stick once per `period`."""
+    tip = start_tips[:3, 3] + start_tips[:3, 2] * tip_offset - normal * speed * t
+    ramp = min(1.0, t / (WIGGLE_RAMP_PERIODS * period))
+    phase = 2 * np.pi * t / period
+    x, y = start_tips[:3, 0], start_tips[:3, 1]
+    axis = np.cos(phase) * x + np.sin(phase) * y
+    rot = Rotation.from_rotvec(axis * np.radians(deg) * ramp).as_matrix() @ start_tips[:3, :3]
+    pose = np.eye(4)
+    pose[:3, :3] = rot
+    pose[:3, 3] = tip - rot[:, 2] * tip_offset
+    return pose
+
+
+def guarded_wiggle(ur_left, start_tips, normal, tip_offset, travel, speed, max_n, deg, period, trace=None, seat=None):
+    """The wiggle push with servoL, stopped like guarded_linear. Depth = the tip's progress along -normal (the flange
+    circles); the cues get |F| averaged over the last wiggle period (the wiggle itself makes |F| ripple)."""
+    control, receive = ur_left.rtde_control, ur_left.rtde_receive
+    control.zeroFtSensor()
+    time.sleep(0.2)
+    normal = normal / np.linalg.norm(normal)
+    tip0 = start_tips[:3, 3] + start_tips[:3, 2] * tip_offset
+    peak, why, over, recent = 0.0, None, 0, []
+    t0 = time.time()
+    try:
+        while True:
+            loop = control.initPeriod()
+            t = time.time() - t0
+            if speed * t > travel:
+                break
+            target = tcp.flange(wiggle_pose(start_tips, normal, tip_offset, t, speed, deg, period))
+            control.servoL([float(v) for v in ur_left._convert_homegeneous_pose_to_rotvec_pose(target)], 0.0, 0.0,
+                           WIGGLE_DT, 0.1, 300)  # fmt: skip
+            wrench = list(receive.getActualTCPForce())
+            f = float(np.linalg.norm(wrench[:3]))
+            pose = ur_left.get_tcp_pose()
+            tips = tcp.fingertips(pose)
+            depth = float((tip0 - (tips[:3, 3] + tips[:3, 2] * tip_offset)) @ normal)
+            if trace is not None:
+                trace.append((time.time(), f, *pose[:3, 3], *wrench))
+            recent = [(u, g) for u, g in recent if u > t - period] + [(t, f)]
+            if depth >= GRACE_M:
+                peak = max(peak, f)
+                over = over + 1 if f > max_n else 0
+                if over >= FORCE_SAMPLES:
+                    why = f"force {f:.1f} N"
+                elif seat is not None and t > WIGGLE_RAMP_PERIODS * period:
+                    why = seat(time.time(), float(np.mean([g for _, g in recent])), depth)
+                if why:
+                    break
+            control.waitPeriod(loop)
+    finally:
+        control.servoStop(0.5)
+    return why, peak
+
+
+def push_plug(ur_left, hole_pose, seat_force, reader, out_dir, log, q_ref, rib_axis=None, cues=True, wiggle=None):
     dashboard.phase("seat", "tool above the hole")
     tip_offset = TOOL_TIP_BELOW_FINGERTIPS_M
     start = sheet_holes.hover_pose(hole_pose, tcp.fingertips(ur_left.get_tcp_pose()), PUSH_START_M + tip_offset)
@@ -650,7 +712,12 @@ def push_plug(ur_left, hole_pose, seat_force, reader, out_dir, log, q_ref, rib_a
                     "a force plateau or a click")  # fmt: skip
     with FingerRecorder(reader) as recorder:
         time.sleep(1.0)  # mic baseline before the motion
-        why, peak = guarded_linear(ur_left, end, PUSH_SPEED, seat_force, trace=trace, seat=SeatCues(recorder) if cues else None)
+        seat = SeatCues(recorder) if cues else None
+        if wiggle:  # (cone half-angle deg, period s)
+            why, peak = guarded_wiggle(ur_left, start, hole_pose[:3, 2], tip_offset, PUSH_MAX_TRAVEL_M, PUSH_SPEED,
+                                       seat_force, wiggle[0], wiggle[1], trace=trace, seat=seat)  # fmt: skip
+        else:
+            why, peak = guarded_linear(ur_left, end, PUSH_SPEED, seat_force, trace=trace, seat=seat)
         time.sleep(0.5)  # what happens right after the stop
     recorder.save(out_dir / "push_sensors.npz", trace)
     tip = sheet_holes.height_above_hole(hole_pose, tcp.fingertips(ur_left.get_tcp_pose())[:3, 3]) - tip_offset
@@ -659,7 +726,7 @@ def push_plug(ur_left, hole_pose, seat_force, reader, out_dir, log, q_ref, rib_a
     touch = trace[trace[:, 1] > PUSH_TOUCH_N] if len(trace) else trace
     first = (sheet_holes.height_above_hole(hole_pose, touch[0, 2:5]) - tcp.FLANGE_TO_FINGERTIPS_M - tip_offset
              if len(touch) else None)  # fmt: skip
-    log["push"] = {"stop": why, "peak_n": peak, "tip_above_sheet_m": tip, "first_touch_tip_above_sheet_m": first,
+    log["push"] = {"stop": why, "peak_n": peak, "wiggle_deg_period": wiggle, "tip_above_sheet_m": tip, "first_touch_tip_above_sheet_m": first,
                    "trace_t_f_xyz": trace.tolist()}  # fmt: skip
     touched = f"touched at {first * 1000:.1f} mm, " if first is not None else "no touch, "
     dashboard.phase("seat", f"{why or 'travel limit'}: {touched}tip at {tip * 1000:.1f} mm (commanded), "
@@ -697,6 +764,8 @@ def main():
     parser.add_argument("--seat-force", type=float, default=SEAT_FORCE_N, help="push until this wrist force (N)")
     parser.add_argument("--seat-cues", action=argparse.BooleanOptionalAction, default=True,
                         help="stop at a snap, plateau or click (--no-seat-cues: only at --seat-force, for labelling)")
+    parser.add_argument("--wiggle", type=float, nargs=2, default=None, metavar=("DEG", "PERIOD_S"),
+                        help="push with the stick's axis circling a cone of DEG around the hole normal, once per PERIOD_S")
     parser.add_argument("--rerun", action=argparse.BooleanOptionalAction, default=True)
     parser.add_argument("--holding", action="store_true", help="the plug is already in the gripper: skip the pick")
     parser.add_argument("--resume", default=None, metavar="LOG",
@@ -774,7 +843,8 @@ def main():
             if log.get("hole_check", {}).get("major_axis") is None:
                 raise SystemExit("no oval axis from the hole check: cannot turn the slot onto the rubber bar")
             rib = np.cross(hole_pose[:3, 2], np.array(log["hole_check"]["major_axis"]))  # the minor axis
-        push_plug(ur_left, hole_pose, args.seat_force, reader, out_dir, log, q_hole, rib_axis=rib, cues=args.seat_cues)
+        push_plug(ur_left, hole_pose, args.seat_force, reader, out_dir, log, q_hole, rib_axis=rib, cues=args.seat_cues,
+                  wiggle=args.wiggle)
         dashboard.phase("seat", "camera straight above the hole")
         look_down(ur_left, camera, tcp_to_camera, hole_pose[:3, 3], CHECK_VIEW_HEIGHT_M, "after_push", out_dir, q_hole)
         go_home(ur_left)
