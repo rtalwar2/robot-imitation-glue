@@ -61,6 +61,8 @@ TOOL_MAX_OFFSET_M = 0.010  # detected stick centre further than this from TOOL_X
 TOOL_LONG_RANGE_M, TOOL_SHORT_RANGE_M = (0.024, 0.040), (0.014, 0.026)  # detected box sides (flange 32 x 20: 31.8 x
 # 22.2 mm seen, 2026-12-10)
 TOOL_MIN_ASPECT = 1.25
+FLAP_LONG_RANGE_M, FLAP_SHORT_RANGE_M = (0.012, 0.028), (0.004, 0.013)  # the flange ends beside the handle: 20 x 8 mm
+FLAP_SEPARATION_M = (0.018, 0.032)  # their centres, ~24 mm apart and symmetric about the holder centre (2026-12-10)
 HOLDER_LONG_RANGE_M = (0.040, 0.070)  # stick + holder merged (64 x 24 base): the stick lies along the holder
 TOOL_FLAP_LONG_M, TOOL_HANDLE_M, TOOL_SQUEEZE_M = 0.032, 0.016, 0.003
 TOOL_PRE_Z = 0.105  # fingertip z above the holder before the flap descent (handle top ~80 mm)
@@ -408,7 +410,7 @@ def locate_tool(image, camera_pose, intrinsics):
     from robot_imitation_glue.ur5station.plugs import plug_sam3
 
     plane_point, up = np.array([0.0, 0.0, TOOL_FLANGE_TOP_Z]), np.array([0.0, 0.0, 1.0])
-    sticks, merged = [], []
+    sticks, merged, flaps = [], [], []
     for mask, score in plug_sam3.masks(image, TOOL_PROMPT, 0.3):
         contours, _ = cv2.findContours((mask > 0).astype(np.uint8), cv2.RETR_EXTERNAL, cv2.CHAIN_APPROX_NONE)
         if not contours:
@@ -419,6 +421,8 @@ def locate_tool(image, camera_pose, intrinsics):
         long_side, short_side = sorted(sides, key=np.linalg.norm, reverse=True)
         length, width = float(np.linalg.norm(long_side)), float(np.linalg.norm(short_side))
         centre = corners.mean(axis=0)
+        if FLAP_LONG_RANGE_M[0] < length < FLAP_LONG_RANGE_M[1] and FLAP_SHORT_RANGE_M[0] < width < FLAP_SHORT_RANGE_M[1]:
+            flaps.append((score, centre))
         if (
             np.linalg.norm(centre - TOOL_XY) > TOOL_MAX_OFFSET_M
             or not TOOL_SHORT_RANGE_M[0] < width < TOOL_SHORT_RANGE_M[1]
@@ -429,9 +433,16 @@ def locate_tool(image, camera_pose, intrinsics):
             sticks.append(candidate)
         elif HOLDER_LONG_RANGE_M[0] < length < HOLDER_LONG_RANGE_M[1]:
             merged.append(candidate)
+    pairs = [(a[0] + b[0], (a[1] + b[1]) / 2, b[1] - a[1]) for i, a in enumerate(flaps) for b in flaps[i + 1 :]
+             if FLAP_SEPARATION_M[0] < np.linalg.norm(b[1] - a[1]) < FLAP_SEPARATION_M[1]
+             and np.linalg.norm((a[1] + b[1]) / 2 - TOOL_XY) < TOOL_MAX_OFFSET_M]  # fmt: skip
     if sticks:
         score, centre, deg, length, width = max(sticks, key=lambda f: f[0])
         how = "stick"
+    elif pairs:  # the stick's box is near square when the handle hides the flange: the two flange ends give the axis
+        score, centre, axis = max(pairs, key=lambda f: f[0])
+        score, deg, length, width = score / 2, float(np.degrees(np.arctan2(axis[1], axis[0]))), float(np.linalg.norm(axis)), 0.0
+        how = "the two flange ends"
     elif merged:
         score, centre, deg, length, width = max(merged, key=lambda f: f[0])
         how = "stick + holder merged: the stick lies along the holder"
