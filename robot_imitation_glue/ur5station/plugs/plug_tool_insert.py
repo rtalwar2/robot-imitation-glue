@@ -448,6 +448,13 @@ def locate_tool(image, camera_pose, intrinsics):
         score, centre, axis = max(pairs, key=lambda f: f[0])
         score, deg, length, width = score / 2, float(np.degrees(np.arctan2(axis[1], axis[0]))), float(np.linalg.norm(axis)), 0.0
         how = "the two flange ends"
+    elif singles := [(sc, c - np.asarray(TOOL_XY)) for sc, c in flaps
+                     if FLAP_SEPARATION_M[0] / 2 < np.linalg.norm(c - np.asarray(TOOL_XY)) < FLAP_SEPARATION_M[1] / 2]:
+        # one flange end (the other blends into the handle): the axis runs from the fixed holder centre to it
+        score, axis = max(singles, key=lambda f: f[0])
+        centre = np.asarray(TOOL_XY, float)
+        deg, length, width = float(np.degrees(np.arctan2(axis[1], axis[0]))), 2 * float(np.linalg.norm(axis)), 0.0
+        how = "one flange end and the holder centre"
     elif merged:
         score, centre, deg, length, width = max(merged, key=lambda f: f[0])
         how = "stick + holder merged: the stick lies along the holder"
