@@ -24,9 +24,9 @@ HEAD_RADIUS_M = 0.01175  # white plug head, 23.5 mm
 # head semi-axes (m, major then minor) and SAM 3 prompt per plug type; ovals also fit the head's turn about its normal
 HEADS = {
     "white": ((HEAD_RADIUS_M, HEAD_RADIUS_M), "white round cap"),
-    "big_round_black": ((0.0155, 0.0155), "grommet"),
-    "small_oval_black": ((0.0135, 0.0115), "grommet"),
-    "big_oval_black": ((0.018, 0.0155), "grommet"),
+    "big_round_black": ((0.0155, 0.0155), "black rubber grommet"),
+    "small_oval_black": ((0.0135, 0.0115), "black rubber grommet"),
+    "big_oval_black": ((0.018, 0.0155), "black rubber grommet"),  # 0.73 on a dropped oval ("grommet": none)
 }
 HEAD_ABOVE_HOLE_M = 0.008  # first guess of the rim above the hole plane (dropped, not pushed)
 VIEW_TILT_DEG, VIEW_DISTANCE_M = 25.0, 0.30  # 2026-12-10: from 25 cm the gripper hit the sheet next to hole 2
