@@ -27,7 +27,7 @@ MAX_STEP_M, MAX_SHIFT_M, MAX_TILT_DEG = 0.010, 0.004, 6.0
 SHIFT_MAX_LOAD_N = 25.0
 ALIGN_SPEED, ALIGN_DT = 0.001, 0.008  # m/s along the tool axis; servo period
 ALIGN_KP, ALIGN_KH = 1.0, 0.5  # 1/s: turn rate per rad of force misalignment; per rad from the hole normal (x weight)
-ALIGN_MAX_RATE, ALIGN_MAX_TILT = np.radians(3.0), np.radians(15.0)
+ALIGN_MAX_RATE, ALIGN_MAX_TILT = np.radians(3.0), np.radians(25.0)  # = plug_pose.MAX_TILT_DEG
 ALIGN_HOME_RAMP_M = 0.006  # the pull back to the hole normal is full after this travel (the white plug moves ~9 mm;
 # ramped over the 20 mm limit it stayed weak and the tool ended at 7.7 deg, one side unseated, 2026-12-10)
 ALIGN_CONTACT_N, ALIGN_FILTER = 5.0, 0.05  # follow the force only above this; EMA weight per sample (~0.16 s)
@@ -89,7 +89,10 @@ def _align(ur_left, tips, lever, n, travel, max_n, home, trace, speed=ALIGN_SPEE
                 omega *= ALIGN_MAX_RATE / rate
             # re-orthonormalised every step: airo SE3 refuses a rotation drifted by the products (20 steps)
             turned = Rotation.from_matrix(Rotation.from_rotvec(omega * ALIGN_DT).as_matrix() @ rot).as_matrix()
-            if np.arccos(np.clip(turned[:, 2] @ down, -1, 1)) <= ALIGN_MAX_TILT:
+            # within the limit, or at least back toward the normal (2026-12-10: started 16.5 deg along the plug_pose
+            # normal, every step toward the hole was refused and the tool pushed locked at 16.5 deg)
+            new_tilt = np.arccos(np.clip(turned[:, 2] @ down, -1, 1))
+            if new_tilt <= ALIGN_MAX_TILT or new_tilt < np.arccos(np.clip(rot[:, 2] @ down, -1, 1)):
                 rot = turned
             tip = tip + rot[:, 2] * speed * ALIGN_DT
             done_m += speed * ALIGN_DT
