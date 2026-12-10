@@ -66,7 +66,8 @@ class HoldSensors:
             self.mic_rms = float(np.sqrt((audio[:, : k * MIC_WIN].reshape(2, k, MIC_WIN) ** 2).mean(axis=2)).max())
 
     def vote(self, camera_held):
-        """(held, details): majority of camera, taxels and mic; with fewer votes, any of them."""
+        """(held, details): weighted vote, the camera counts twice (Raman 2026-12-10: the taxels missed held white
+        plugs); held when at least half the weight says so: the camera alone suffices, else taxels and mic both."""
         votes = {"camera": bool(camera_held)}
         now = self._taxels()
         taxel_change = None
@@ -75,6 +76,6 @@ class HoldSensors:
             votes["taxels"] = taxel_change > TAXEL_HELD
         if self.mic_rms is not None:
             votes["mic"] = self.mic_rms > MIC_HELD
-        # three votes: majority; camera + one fingertip vote: either (no empty grasp fooled either alone)
-        held = sum(votes.values()) >= 2 if len(votes) == 3 else any(votes.values())
+        weight = {"camera": 2, "taxels": 1, "mic": 1}
+        held = 2 * sum(weight[k] for k, v in votes.items() if v) >= sum(weight[k] for k in votes)
         return held, {"votes": votes, "taxel_change": taxel_change, "mic_rms": self.mic_rms}

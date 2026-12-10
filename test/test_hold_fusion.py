@@ -36,10 +36,10 @@ def run(taxel_held, mic_amp, camera):
     return hold.vote(camera)
 
 
-def test_majority():
+def test_weighted_vote():
     assert run(0, 9000, False)[0]  # taxels + mic outvote the camera (the missed white plug)
     assert not run(1400, 9000, False)[0]  # mic alone does not make a hold
-    assert run(1400, 100, True)[0] is False  # camera alone is outvoted
+    assert run(1400, 100, True)[0] is True  # the camera counts twice: alone it is enough (held white plugs)
 
 
 def test_no_finger_stream_means_camera():
