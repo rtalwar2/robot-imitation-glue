@@ -94,6 +94,8 @@ OVAL_MIN_ASPECT, OVAL_MAX_ASPECT = 1.1, 1.6
 PUSH_START_M = 0.04  # tool tip above the sheet before the push
 PUSH_SPEED = 0.003
 SEAT_FORCE_N = 80.0  # stop pushing at this wrist force; --seat-force (demos: 57-97 N peak, median 75)
+# per plug type (Raman 2026-12-10: may differ per type); the UR protective-stopped at 69 N (round) and 76 N (oval)
+SEAT_FORCE_BY_TYPE = {"big_round_black": 65.0, "big_oval_black": 68.0}
 PUSH_MAX_TRAVEL_M = 0.08  # position limit of the push from its start: only a backstop, the fingertips give way
 SNAP_MIN_N, SNAP_DROP_N = 15.0, 4.0  # after reaching SNAP_MIN_N, a drop of SNAP_DROP_N below the peak = snap
 PLATEAU_MIN_N, PLATEAU_WINDOW_M, PLATEAU_RISE_N = 30.0, 0.0015, 1.0  # above 30 N, < 1 N rise over 1.5 mm = seated
@@ -113,6 +115,11 @@ WIGGLE_DT = 0.008  # servoL period
 # middle rubber ridge may click into the tip's slot on the way (only with a slight misalignment: mic 22x, |F| 22 -> 2 N)
 # - not the seat, and no cue counts before the wiggle
 WIGGLE_FROM_N_RIB = 30.0
+# near the force limit the tip stops advancing but keeps wiggling (Raman 2026-12-10: the big oval snaps in one side
+# at ~53 N, the other needs more; just continue the motion): |F| averaged over a period held at this far below the
+# limit, for at most WIGGLE_HOLD_S; the plateau cue is off while holding (the force is flat by design)
+WIGGLE_HOLD_BELOW_N, WIGGLE_HOLD_S = 7.0, 6.0
+WIGGLE_HOLD_GAIN = 0.1  # advance speed factor per N below the hold force (1 = full speed at 10 N below)
 WIGGLE_SNAP_DROP_N = 6.0  # fused snap on the raw |F| during the wiggle (ripple 2-4 N; the round seat snap: 12 N)
 WIGGLE_RAMP_PERIODS = 1.0  # the cone angle grows from 0 over this many periods (no jump at the start)
 CHECK_VIEW_HEIGHT_M = 0.30  # camera above the hole after the push (tool still in hand)
@@ -243,6 +250,7 @@ class SeatCues:
     def __init__(self, recorder):
         self.recorder, self.peak, self.baseline = recorder, 0.0, None
         self.history: list[tuple[float, float]] = []  # (depth, |F|)
+        self.plateau_on = True
         self.forces: list[tuple[float, float]] = []  # (t, |F|)
 
     def quiet(self):
@@ -269,7 +277,7 @@ class SeatCues:
                         f"({mic / self.baseline:.1f}x baseline)")  # fmt: skip
         if self.peak >= SNAP_MIN_N and f < self.peak - SNAP_DROP_N:
             return f"snap: force dropped {self.peak:.1f} -> {f:.1f} N"
-        if f >= PLATEAU_MIN_N:
+        if f >= PLATEAU_MIN_N and self.plateau_on:
             earlier = [g for d, g in self.history if d <= depth - PLATEAU_WINDOW_M]
             recent = float(np.median([g for _, g in self.history[-5:]]))
             if earlier and recent - earlier[-1] < PLATEAU_RISE_N:
@@ -689,15 +697,28 @@ def guarded_wiggle(ur_left, start_tips, normal, tip_offset, travel, speed, max_n
     normal = normal / np.linalg.norm(normal)
     tip0 = start_tips[:3, 3] + start_tips[:3, 2] * tip_offset
     peak, why, over, recent, touching, t_touch = 0.0, None, 0, [], 0, None
+    hold_n, progress, held, last = max_n - WIGGLE_HOLD_BELOW_N, 0.0, 0.0, None
     t0 = time.time()
     try:
         while True:
             loop = control.initPeriod()
             t = time.time() - t0
-            if speed * t > travel:
+            dt, last = (0.0 if last is None else t - last), t
+            # the tip's advance: full speed, slowed to a stop (or a slight back-off) near the hold force once wiggling
+            mean_f = float(np.mean([g for _, g in recent])) if recent else 0.0
+            rate = 1.0 if t_touch is None else float(np.clip(WIGGLE_HOLD_GAIN * (hold_n - mean_f), -0.3, 1.0))
+            progress += speed * dt * rate
+            if rate < 0.2 and t_touch is not None:
+                held += dt
+                if seat is not None:
+                    seat.plateau_on = False
+                if held > WIGGLE_HOLD_S:
+                    why = f"held {hold_n:.0f} N for {WIGGLE_HOLD_S:.0f} s while wiggling"
+                    break
+            if progress > travel:
                 break
             tw = -1.0 if t_touch is None else t - t_touch
-            target = tcp.flange(wiggle_pose(start_tips, normal, tip_offset, t, speed, deg, period, tw))
+            target = tcp.flange(wiggle_pose(start_tips, normal, tip_offset, progress / speed, speed, deg, period, tw))
             control.servoL([float(v) for v in ur_left._convert_homegeneous_pose_to_rotvec_pose(target)], 0.0, 0.0,
                            WIGGLE_DT, 0.1, 300)  # fmt: skip
             wrench = list(receive.getActualTCPForce())
@@ -797,7 +818,8 @@ def return_tool(ur_left, gripper, flap_z, xy, deg, log):
 def main():
     parser = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     pick_lube_hover.add_arguments(parser, lubricate=False)
-    parser.add_argument("--seat-force", type=float, default=SEAT_FORCE_N, help="push until this wrist force (N)")
+    parser.add_argument("--seat-force", type=float, default=None,
+                        help="push until this wrist force (N; default per plug type, SEAT_FORCE_BY_TYPE)")
     parser.add_argument("--seat-cues", action=argparse.BooleanOptionalAction, default=True,
                         help="stop at a snap, plateau or click (--no-seat-cues: only at --seat-force, for labelling)")
     parser.add_argument("--wiggle", type=float, nargs=2, default=None, metavar=("DEG", "PERIOD_S"),
@@ -807,6 +829,8 @@ def main():
     parser.add_argument("--resume", default=None, metavar="LOG",
                         help="log.json of a run whose plug lies on the checked hole: start at the tool")  # fmt: skip
     args = parser.parse_args()
+    if args.seat_force is None:
+        args.seat_force = SEAT_FORCE_BY_TYPE.get(args.type, SEAT_FORCE_N)
     setup = pick_lube_hover.load_setup(args)
     if setup["hole"]["index"] not in Q_HOLES:
         raise SystemExit(f"hole {setup['hole']['index']}: no recorded reference configuration (Q_HOLES); not running")
