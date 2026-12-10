@@ -83,6 +83,7 @@ TOOL_BACK_FREE_ABOVE_M = 0.060  # fast down to this far above the flap height (t
 # hole check
 HOLE_VIEW_HEIGHT_M = 0.25  # camera above the hole
 HOLE_RADIUS_M = 0.010
+HOLE_RADIUS_BY_TYPE = {"white": 0.0062}  # round holes: hole 5 is 11.9 x 12.6 mm (SAM 3, 2026-12-10)
 HOLE_SEARCH_PX = 90
 HOLE_MAX_CORRECTION_M = 0.010  # hole 4 was 2.4-4.1 mm off the tag's prediction, hole 3 6.7 mm
 OVAL_TYPES = ("small_oval_black", "big_oval_black")
@@ -526,7 +527,7 @@ def find_oval(image, predicted, mm_per_px):
     return min(found, key=lambda f: float(np.hypot(*(f[0] - predicted)))) if found else None
 
 
-def check_hole(image, camera_pose, intrinsics, hole_pose, oval=False):
+def check_hole(image, camera_pose, intrinsics, hole_pose, oval=False, hole_radius=HOLE_RADIUS_M):
     """The hole's pose moved to the hole found nearest to the predicted one (round: 20 mm circle; oval: dark ellipse);
     SystemExit if not found or further than HOLE_MAX_CORRECTION_M. Returns (corrected pose, offset in base, vis,
     major axis in base or None)."""
@@ -551,7 +552,7 @@ def check_hole(image, camera_pose, intrinsics, hole_pose, oval=False):
                     360, (0, 0, 255), 2)  # fmt: skip
         print(f"[hole check] oval {minor:.1f} x {major:.1f} mm")
     else:
-        radius = HOLE_RADIUS_M * intrinsics[0, 0] / in_camera[2]
+        radius = hole_radius * intrinsics[0, 0] / in_camera[2]
         blurred = cv2.medianBlur(gray, 5)
         half = int(HOLE_SEARCH_PX + 1.5 * radius)
         x0, y0 = max(0, int(predicted[0]) - half), max(0, int(predicted[1]) - half)
@@ -559,11 +560,11 @@ def check_hole(image, camera_pose, intrinsics, hole_pose, oval=False):
         circles = cv2.HoughCircles(roi, cv2.HOUGH_GRADIENT, dp=1, minDist=radius, param1=80, param2=20,
                                    minRadius=int(radius * 0.8), maxRadius=int(radius * 1.25))  # fmt: skip
         if circles is None:
-            raise SystemExit("hole check: no 20 mm circle near the predicted hole; stopped")
+            raise SystemExit(f"hole check: no {2 * hole_radius * 1000:.0f} mm circle near the predicted hole; stopped")
         circles = circles[0] + [x0, y0, 0]
         best = min(circles, key=lambda c: float(np.hypot(*(c[:2] - predicted))))
         if np.hypot(*(best[:2] - predicted)) > HOLE_SEARCH_PX:
-            raise SystemExit("hole check: no 20 mm circle near the predicted hole; stopped")
+            raise SystemExit(f"hole check: no {2 * hole_radius * 1000:.0f} mm circle near the predicted hole; stopped")
         px = best[:2]
         cv2.circle(vis, (int(best[0]), int(best[1])), int(best[2]), (0, 0, 255), 2)
     found = back_project(camera_pose, intrinsics, px, centre, normal)
@@ -600,12 +601,14 @@ def tool_pose(ur_left, z_tips, xy, long_deg):
     return grasp_planning.tcp_pose(rot, xy, z_tips + tcp.FLANGE_TO_FINGERTIPS_M)
 
 
-def verify_hole(ur_left, camera, tcp_to_camera, hole_pose, height, out_dir, log, q_ref, oval=False):
+def verify_hole(ur_left, camera, tcp_to_camera, hole_pose, height, out_dir, log, q_ref, oval=False,
+                hole_radius=HOLE_RADIUS_M):
     """Look straight down at the hole the tag predicts, move the hole pose onto the detected circle, hover again."""
     dashboard.phase("hole check", "camera straight above the predicted hole")
     image, camera_pose = look_down(ur_left, camera, tcp_to_camera, hole_pose[:3, 3], HOLE_VIEW_HEIGHT_M, "hole_check",
                                    out_dir, q_ref)  # fmt: skip
-    corrected, offset, vis, major_axis = check_hole(image, camera_pose, camera.intrinsics_matrix(), hole_pose, oval)
+    corrected, offset, vis, major_axis = check_hole(image, camera_pose, camera.intrinsics_matrix(), hole_pose, oval,
+                                                     hole_radius)
     cv2.imwrite(str(out_dir / "hole_check_found.png"), vis)
     log["hole_check"] = {"offset_m": offset.tolist(), "corrected_hole_pose_in_base": corrected.tolist(),
                          "major_axis": None if major_axis is None else major_axis.tolist()}  # fmt: skip
@@ -989,7 +992,8 @@ def main():
             if not pick_lube_hover.run_to_hover(ur_left, camera, gripper, setup, args, log, confirm_phases=False):
                 return
             hole_pose = verify_hole(ur_left, camera, tcp_to_camera, np.array(log["hole_pose_in_base"]), args.height,
-                                    out_dir, log, q_hole, oval=args.type in OVAL_TYPES)  # fmt: skip
+                                    out_dir, log, q_hole, oval=args.type in OVAL_TYPES,
+                                    hole_radius=HOLE_RADIUS_BY_TYPE.get(args.type, HOLE_RADIUS_M))  # fmt: skip
             drop_plug(ur_left, gripper, hole_pose, log)
         log["hole_pose_used"] = hole_pose.tolist()
         go_home(ur_left)
