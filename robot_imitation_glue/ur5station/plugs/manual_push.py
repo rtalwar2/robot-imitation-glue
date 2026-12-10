@@ -2,6 +2,8 @@
 force-guarded step per command. Commands come from `cmd` in MANUAL_DIR ("<id> <verb> [args]", hole frame, mm/deg):
   down D [N]  tip D mm along -normal, stop at N (default MAX_N)     up D        tip D mm along +normal
   axis D [N]  tip D mm along the tool axis (+ = toward the tip), stop at N
+  align D [N] [H]  servo push of D mm along the tool axis that turns the tool about its tip onto the reaction force
+              (follows the plug's axis) and, as it goes in, back toward the hole normal (weight H, default 1)
   shift X Y   tip sideways (refused above SHIFT_MAX_LOAD_N)           tilt AX AY  turn the tool about its tip (about hole x, y)
   level       tool axis back along -normal, tip kept                 zero        zero the F/T (only out of contact)
   status      report only                                           done        end, back to the start pose
@@ -23,6 +25,10 @@ STEP_SPEED = 0.002  # m/s
 MAX_N = 70.0  # hard cap of every step (the UR protective-stopped at 69-76 N on straight pushes)
 MAX_STEP_M, MAX_SHIFT_M, MAX_TILT_DEG = 0.010, 0.004, 6.0
 SHIFT_MAX_LOAD_N = 25.0
+ALIGN_SPEED, ALIGN_DT = 0.001, 0.008  # m/s along the tool axis; servo period
+ALIGN_KP, ALIGN_KH = 1.0, 0.5  # 1/s: turn rate per rad of force misalignment; per rad from the hole normal (x weight)
+ALIGN_MAX_RATE, ALIGN_MAX_TILT = np.radians(3.0), np.radians(15.0)
+ALIGN_CONTACT_N, ALIGN_FILTER = 5.0, 0.05  # follow the force only above this; EMA weight per sample (~0.16 s)
 
 
 def _guarded(ur_left, flange_target, max_n, trace):
@@ -49,6 +55,50 @@ def _guarded(ur_left, flange_target, max_n, trace):
         control.stopL(0.5)
         raise
     return why, peak
+
+
+def _align(ur_left, tips, lever, n, travel, max_n, home, trace):
+    """The `align` servo push; returns (why, peak, note)."""
+    control, receive = ur_left.rtde_control, ur_left.rtde_receive
+    rot, tip = tips[:3, :3].copy(), tips[:3, 3] + tips[:3, :3] @ lever
+    down = -n
+    filt, peak, why, over, done_m = None, 0.0, None, 0, 0.0
+    try:
+        while done_m < travel:
+            loop = control.initPeriod()
+            w = np.array(receive.getActualTCPForce(), float)
+            f = float(np.linalg.norm(w[:3]))
+            filt = w[:3] if filt is None else (1 - ALIGN_FILTER) * filt + ALIGN_FILTER * w[:3]
+            peak = max(peak, f)
+            over = over + 1 if f > max_n else 0
+            if over >= 3:
+                why = f"force {f:.1f} N"
+                break
+            a = rot[:, 2]
+            omega = np.zeros(3)
+            if np.linalg.norm(filt) > ALIGN_CONTACT_N:
+                omega += ALIGN_KP * np.cross(a, -filt / np.linalg.norm(filt))  # tool axis onto the push reaction
+            omega += ALIGN_KH * home * (done_m / travel) * np.cross(a, down)  # and, deeper in, back to the hole normal
+            rate = np.linalg.norm(omega)
+            if rate > ALIGN_MAX_RATE:
+                omega *= ALIGN_MAX_RATE / rate
+            turned = Rotation.from_rotvec(omega * ALIGN_DT).as_matrix() @ rot
+            if np.arccos(np.clip(turned[:, 2] @ down, -1, 1)) <= ALIGN_MAX_TILT:
+                rot = turned
+            tip = tip + rot[:, 2] * ALIGN_SPEED * ALIGN_DT
+            done_m += ALIGN_SPEED * ALIGN_DT
+            pose = np.eye(4)
+            pose[:3, :3], pose[:3, 3] = rot, tip - rot @ lever
+            ok = control.servoL([float(v) for v in ur_left._convert_homegeneous_pose_to_rotvec_pose(tcp.flange(pose))],
+                                0.0, 0.0, ALIGN_DT, 0.1, 300)  # fmt: skip
+            if not ok or not control.isProgramRunning():
+                raise SystemExit("robot stopped during the align push (emergency or protective stop): not moving")
+            trace.append((time.time(), f, *ur_left.get_tcp_pose()[:3, 3], *w))
+            control.waitPeriod(loop)
+    finally:
+        control.servoStop(0.5)
+    tilt = np.degrees(np.arccos(np.clip(rot[:, 2] @ down, -1, 1)))
+    return why, peak, f"travelled {done_m * 1000:.1f} mm, tool tilt {tilt:.1f} deg"
 
 
 def _taxels(recorder, ref):
@@ -115,6 +165,8 @@ def run(ur_left, camera, hole_pose, start, lever, recorder, trace, log):
         out = {"id": cid, "cmd": verb, "stop": why, "peak_n": peak, "note": note,
                "push_n": float(w[:3] @ n), "lateral_n_hole_xy": [float(w[:3] @ hx), float(w[:3] @ hy)],
                "torque_nm": float(np.linalg.norm(w[3:])),
+               "force_angle_to_tool_deg": float(np.degrees(np.arccos(np.clip(-w[:3] @ axis / max(np.linalg.norm(w[:3]), 1e-6), -1, 1))))
+               if np.linalg.norm(w[:3]) > 3 else None,
                "tip_above_hole_plane_mm": 1000 * sheet_holes.height_above_hole(hole_pose, tip),
                "tip_offset_from_hole_centre_mm_hole_xy": [1000 * float((tip - hole_pose[:3, 3]) @ hx),
                                                           1000 * float((tip - hole_pose[:3, 3]) @ hy)],
@@ -155,6 +207,10 @@ def run(ur_left, camera, hole_pose, start, lever, recorder, trace, log):
                 tips = np.array(here)
                 tips[:3, 3] += here[:3, 2] * d
                 why, peak = _guarded(ur_left, tcp.flange(tips), min(args[1], MAX_N) if len(args) > 1 else MAX_N, trace)
+            elif verb == "align":
+                why, peak, note = _align(ur_left, here, lever, n, min(abs(args[0]) / 1000, MAX_STEP_M),
+                                         min(args[1], MAX_N) if len(args) > 1 else MAX_N,
+                                         args[2] if len(args) > 2 else 1.0, trace)  # fmt: skip
             elif verb == "shift":
                 if float(np.array(ur_left.rtde_receive.getActualTCPForce())[:3] @ n) > SHIFT_MAX_LOAD_N:
                     note = f"refused: load above {SHIFT_MAX_LOAD_N:.0f} N, go up first"
