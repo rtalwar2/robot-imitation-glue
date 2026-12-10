@@ -21,6 +21,13 @@ from scipy.ndimage import map_coordinates
 from scipy.optimize import least_squares
 
 HEAD_RADIUS_M = 0.01175  # white plug head, 23.5 mm
+# head semi-axes (m, major then minor) and SAM 3 prompt per plug type; ovals also fit the head's turn about its normal
+HEADS = {
+    "white": ((HEAD_RADIUS_M, HEAD_RADIUS_M), "white round cap"),
+    "big_round_black": ((0.0155, 0.0155), "grommet"),
+    "small_oval_black": ((0.0135, 0.0115), "grommet"),
+    "big_oval_black": ((0.018, 0.0155), "grommet"),
+}
 HEAD_ABOVE_HOLE_M = 0.008  # first guess of the rim above the hole plane (dropped, not pushed)
 VIEW_TILT_DEG, VIEW_DISTANCE_M = 25.0, 0.30  # 2026-12-10: from 25 cm the gripper hit the sheet next to hole 2
 # every corner of a box around the fingertips (+-5 cm, the gripper's fingers and pads) this far above the hole plane
@@ -42,10 +49,18 @@ def frame(normal):
     return e1, np.cross(n, e1)
 
 
-def rim(centre, normal, radius=HEAD_RADIUS_M, count=RIM_POINTS):
-    e1, e2 = frame(normal)
+def rim(centre, normal, radii=(HEAD_RADIUS_M, HEAD_RADIUS_M), major=None, count=RIM_POINTS):
+    """Points on the head rim: an ellipse with semi-axes `radii`, the first along `major` (projected into the rim's
+    plane; any direction if None)."""
+    n = normal / np.linalg.norm(normal)
+    if major is None:
+        e1, e2 = frame(n)
+    else:
+        e1 = major - (major @ n) * n
+        e1 /= np.linalg.norm(e1)
+        e2 = np.cross(n, e1)
     t = np.linspace(0.0, 2 * np.pi, count, endpoint=False)
-    return centre + radius * (np.outer(np.cos(t), e1) + np.outer(np.sin(t), e2))
+    return centre + np.outer(radii[0] * np.cos(t), e1) + np.outer(radii[1] * np.sin(t), e2)
 
 
 def project(points, camera_pose, intrinsics):
@@ -72,12 +87,12 @@ def view_pose(centre, normal, heading, azimuth_deg, tilt_deg=VIEW_TILT_DEG, dist
     return pose
 
 
-def outline(image, predicted, expected_px):
+def outline(image, predicted, expected_px, prompt=PROMPT):
     """The SAM 3 mask nearest the predicted head centre with a plausible size, or None."""
     from robot_imitation_glue.ur5station.plugs import plug_sam3
 
     best = None
-    for mask, score in plug_sam3.masks(image, PROMPT, MIN_SCORE):
+    for mask, score in plug_sam3.masks(image, prompt, MIN_SCORE):
         contours, _ = cv2.findContours(mask, cv2.RETR_EXTERNAL, cv2.CHAIN_APPROX_NONE)
         if not contours:
             continue
@@ -92,8 +107,12 @@ def outline(image, predicted, expected_px):
     return None if best is None else (best[1], best[2])
 
 
-def fit(contours, camera_poses, intrinsics, hole_pose, shape):
-    """Plug head (centre, normal) whose projected rim lies on every view's outline. Returns (centre, normal, rms px)."""
+def fit(contours, camera_poses, intrinsics, hole_pose, shape, radii=(HEAD_RADIUS_M, HEAD_RADIUS_M), major=None):
+    """Plug head (centre, normal) whose projected rim lies on every view's outline; an oval (radii differ) also fits
+    its turn about the normal from `major` (the hole's major axis). Returns (centre, normal, rms px, major or None)."""
+    oval = radii[0] != radii[1]
+    if oval and major is None:
+        major = hole_pose[:3, 0]
     n0 = hole_pose[:3, 2] / np.linalg.norm(hole_pose[:3, 2])
     hx, hy = hole_pose[:3, 0], hole_pose[:3, 1]
     c0 = hole_pose[:3, 3] + HEAD_ABOVE_HOLE_M * n0
@@ -105,25 +124,31 @@ def fit(contours, camera_poses, intrinsics, hole_pose, shape):
 
     def unpack(p):
         normal = n0 + p[3] * hx + p[4] * hy
-        return c0 + p[:3], normal / np.linalg.norm(normal)
+        normal /= np.linalg.norm(normal)
+        if not oval:
+            return c0 + p[:3], normal, None
+        e1 = major - (major @ normal) * normal
+        e1 /= np.linalg.norm(e1)
+        return c0 + p[:3], normal, np.cos(p[5]) * e1 + np.sin(p[5]) * np.cross(normal, e1)
 
     def residuals(p):
-        centre, normal = unpack(p)
+        centre, normal, axis = unpack(p)
         out = []
         for field, pose in zip(fields, camera_poses):
-            uv = project(rim(centre, normal), pose, intrinsics)
+            uv = project(rim(centre, normal, radii, axis), pose, intrinsics)
             out.append(map_coordinates(field, [uv[:, 1], uv[:, 0]], order=1, mode="nearest"))
         return np.concatenate(out)
 
     best = None
     for ax in (-0.25, 0.0, 0.25):  # the mirror solutions: start from both sides
         for ay in (-0.25, 0.0, 0.25):
-            r = least_squares(residuals, [0, 0, 0, ax, ay], x_scale=[0.003, 0.003, 0.003, 0.1, 0.1],
-                              loss="soft_l1", f_scale=2.0)  # fmt: skip
+            start = [0, 0, 0, ax, ay] + ([0.0] if oval else [])
+            scale = [0.003, 0.003, 0.003, 0.1, 0.1] + ([0.1] if oval else [])
+            r = least_squares(residuals, start, x_scale=scale, loss="soft_l1", f_scale=2.0)
             if best is None or r.cost < best.cost:
                 best = r
-    centre, normal = unpack(best.x)
-    return centre, normal, float(np.sqrt(np.mean(residuals(best.x) ** 2)))
+    centre, normal, axis = unpack(best.x)
+    return centre, normal, float(np.sqrt(np.mean(residuals(best.x) ** 2))), axis
 
 
 def summary(centre, normal, hole_pose, rms):
@@ -196,7 +221,7 @@ def plan_views(ur_left, tcp_to_camera, target, normal, heading, q_ref, hole_pose
                                           -np.abs(p[0][1] - q_ref)[:5].max() - np.abs(p[1][1] - q_ref)[:5].max())))  # fmt: skip
 
 
-def look(ur_left, camera, tcp_to_camera, hole_pose, q_ref, out_dir):
+def look(ur_left, camera, tcp_to_camera, hole_pose, q_ref, out_dir, plug_type="white", major_axis=None):
     """From the hole's hover joints `q_ref`: both oblique views (plan_views), back to `q_ref`; the fit and its overlays
     (plug_pose_<k>.png). Returns the summary dict (see usable())."""
     intrinsics = camera.intrinsics_matrix()
@@ -217,8 +242,9 @@ def look(ur_left, camera, tcp_to_camera, hole_pose, q_ref, out_dir):
         pose = ur_left.get_tcp_pose() @ tcp_to_camera
         cv2.imwrite(str(out_dir / f"plug_view_{k}.png"), image)
         predicted = project(target[None], pose, intrinsics)[0]
-        expected = np.pi * (HEAD_RADIUS_M * intrinsics[0, 0] / VIEW_DISTANCE_M) ** 2 * np.cos(np.radians(VIEW_TILT_DEG))
-        found = outline(image, predicted, expected)
+        (a, b), prompt = HEADS[plug_type]
+        expected = np.pi * a * b * (intrinsics[0, 0] / VIEW_DISTANCE_M) ** 2 * np.cos(np.radians(VIEW_TILT_DEG))
+        found = outline(image, predicted, expected, prompt)
         if found is None:
             ur_left.move_to_joint_configuration(q_ref, joint_speed=VIEW_JOINT_SPEED).wait()
             return {"error": f"no plug outline in view {k} (azimuth {azimuth:.0f})"}
@@ -226,13 +252,17 @@ def look(ur_left, camera, tcp_to_camera, hole_pose, q_ref, out_dir):
         poses.append(pose)
         contours.append(found[0])
     ur_left.move_to_joint_configuration(q_ref, joint_speed=VIEW_JOINT_SPEED).wait()
-    centre, normal, rms = fit(contours, poses, intrinsics, hole_pose, images[0].shape[:2])
+    radii = HEADS[plug_type][0]
+    major = None if major_axis is None else np.asarray(major_axis, float)
+    centre, normal, rms, axis = fit(contours, poses, intrinsics, hole_pose, images[0].shape[:2], radii, major)
     result = summary(centre, normal, hole_pose, rms)
+    result["major_axis"] = None if axis is None else axis.tolist()
     result["views_azimuth_deg"] = [v[0] for v in views]
     for k, (image, pose, contour) in enumerate(zip(images, poses, contours)):
         vis = image.copy()
         cv2.drawContours(vis, [contour], -1, (0, 255, 0), 1)
-        cv2.polylines(vis, [project(rim(centre, normal), pose, intrinsics).astype(np.int32)], True, (0, 0, 255), 1)
+        cv2.polylines(vis, [project(rim(centre, normal, radii, axis), pose, intrinsics).astype(np.int32)], True,
+                      (0, 0, 255), 1)  # fmt: skip
         a, b = project(np.array([centre, centre + 0.02 * normal]), pose, intrinsics).astype(int)
         cv2.arrowedLine(vis, tuple(a.tolist()), tuple(b.tolist()), (0, 0, 255), 2)
         cv2.imwrite(str(out_dir / f"plug_pose_{k}.png"), vis)

@@ -14,9 +14,10 @@ def hole():
     return pose
 
 
-def render(centre, normal, cam):
+def render(centre, normal, cam, radii=(pp.HEAD_RADIUS_M, pp.HEAD_RADIUS_M), major=None):
     mask = np.zeros((720, 1280), np.uint8)
-    cv2.fillPoly(mask, [np.round(pp.project(pp.rim(centre, normal, count=400), cam, K)).astype(np.int32)], (255,))
+    rim = pp.rim(centre, normal, radii, major, count=400)
+    cv2.fillPoly(mask, [np.round(pp.project(rim, cam, K)).astype(np.int32)], (255,))
     contours, _ = cv2.findContours(mask, cv2.RETR_EXTERNAL, cv2.CHAIN_APPROX_NONE)
     return max(contours, key=cv2.contourArea)
 
@@ -31,7 +32,7 @@ def test_fit_recovers_tilt_and_centre():
         target = h[:3, 3] + pp.HEAD_ABOVE_HOLE_M * n0
         cams = [pp.view_pose(target, n0, np.array([1.0, 0, 0]), a) for a in (-45.0, 45.0)]
         contours = [render(centre, normal, c) for c in cams]
-        c, n, rms = pp.fit(contours, cams, K, h, (720, 1280))
+        c, n, rms, _ = pp.fit(contours, cams, K, h, (720, 1280))
         err_deg = np.degrees(np.arccos(np.clip(n @ normal, -1, 1)))
         assert err_deg < 1.5, (tx, ty, err_deg)
         assert np.linalg.norm(c - centre) < 0.0008, (tx, ty, np.linalg.norm(c - centre))
@@ -49,3 +50,22 @@ def test_view_pose_looks_at_the_plug_30_deg_off():
         assert np.allclose(uv, [640, 360], atol=1e-6)
         assert abs(np.degrees(np.arccos(-cam[:3, 2] @ n0)) - pp.VIEW_TILT_DEG) < 1e-6
         assert np.allclose(cam[:3, :3].T @ cam[:3, :3], np.eye(3), atol=1e-9)
+
+
+def test_fit_recovers_an_oval_and_its_turn():
+    h = hole()
+    n0 = h[:3, 2]
+    radii = pp.HEADS["big_oval_black"][0]
+    for tx, ty, turn in [(0, 0, 0), (8, -5, 10), (-10, 6, -8)]:
+        normal = h[:3, :3] @ Rotation.from_euler("xy", [ty, tx], degrees=True).apply([0, 0, 1])
+        major = h[:3, :3] @ Rotation.from_euler("z", turn, degrees=True).apply([1, 0, 0])
+        centre = h[:3, 3] + h[:3, :3] @ [0.002, -0.001, 0.007]
+        target = h[:3, 3] + pp.HEAD_ABOVE_HOLE_M * n0
+        cams = [pp.view_pose(target, n0, np.array([1.0, 0, 0]), a) for a in (-45.0, 45.0)]
+        contours = [render(centre, normal, c, radii, major) for c in cams]
+        c, n, rms, axis = pp.fit(contours, cams, K, h, (720, 1280), radii, h[:3, 0])
+        assert np.degrees(np.arccos(np.clip(n @ normal, -1, 1))) < 1.5, (tx, ty, turn)
+        assert np.linalg.norm(c - centre) < 0.001
+        m = major - (major @ normal) * normal
+        assert np.degrees(np.arccos(min(1.0, abs(axis @ m) / np.linalg.norm(m)))) < 3.0, (tx, ty, turn)
+        assert rms < 1.0

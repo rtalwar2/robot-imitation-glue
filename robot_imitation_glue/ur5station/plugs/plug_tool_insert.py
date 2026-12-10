@@ -758,15 +758,16 @@ def wiggle_pose(start_tips, normal, tip_offset, t, speed, deg, period, t_wiggle=
 
 
 def guarded_wiggle(ur_left, start_tips, normal, tip_offset, travel, speed, max_n, deg, period, trace=None, seat=None,
-                   wiggle_from_n=PUSH_TOUCH_N):
+                   wiggle_from_n=PUSH_TOUCH_N, zero=True):
     """The wiggle push with servoL, stopped like guarded_linear. Straight until the tip touches (PUSH_TOUCH_N,
     FORCE_SAMPLES in a row: in the air the wiggle alone gives ~3 N of inertia), then the cone grows over
     WIGGLE_RAMP_PERIODS (Raman 2026-12-10). Depth = the tip's progress along -normal (the flange circles); the cues get
     |F| averaged over the last wiggle period (the wiggle makes |F| ripple). The wiggle starts at `wiggle_from_n`
-    (FORCE_SAMPLES in a row; default: the touch)."""
+    (FORCE_SAMPLES in a row; default: the touch). `zero=False` keeps the F/T offset (started in contact, under load)."""
     control, receive = ur_left.rtde_control, ur_left.rtde_receive
-    control.zeroFtSensor()
-    time.sleep(0.2)
+    if zero:
+        control.zeroFtSensor()
+        time.sleep(0.2)
     normal = normal / np.linalg.norm(normal)
     tip0 = start_tips[:3, 3] + start_tips[:3, 2] * tip_offset
     peak, why, over, recent, touching, t_touch = 0.0, None, 0, [], 0, None
@@ -895,14 +896,14 @@ def push_sides(ur_left, hole_pose, start, rib_axis, log, seat_force, wiggle):
     move_direct(ur_left, tcp.flange(start))
 
 
-def look_plug(ur_left, camera, tcp_to_camera, hole_pose, q_hole, out_dir, log):
+def look_plug(ur_left, camera, tcp_to_camera, hole_pose, q_hole, out_dir, log, plug_type="white", major_axis=None):
     """After the drop: plug_pose's two oblique views from the hole's hover joints. Returns its summary if usable, else
     None (the push then aims at the hole, as before)."""
     from robot_imitation_glue.ur5station.plugs import plug_pose
 
     dashboard.phase("plug pose", "two oblique views of the dropped plug")
     ur_left.move_to_joint_configuration(q_hole, joint_speed=TRANSIT_JOINT_SPEED).wait()
-    result = plug_pose.look(ur_left, camera, tcp_to_camera, hole_pose, q_hole, out_dir)
+    result = plug_pose.look(ur_left, camera, tcp_to_camera, hole_pose, q_hole, out_dir, plug_type, major_axis)
     log["plug_pose"] = result
     why = result.get("error") or plug_pose.usable(result)
     if why:
@@ -914,7 +915,7 @@ def look_plug(ur_left, camera, tcp_to_camera, hole_pose, q_hole, out_dir, log):
     return result
 
 
-def align_push(ur_left, hole_pose, start, seat_force, reader, out_dir, log, aim=None):
+def align_push(ur_left, hole_pose, start, seat_force, reader, out_dir, log, aim=None, wiggle=None, then_manual=False):
     """The push distilled from the manual hole 2 run (2026-12-10): touch along the hole normal, then the align servo
     push (manual_push._align): the tool turns about its tip onto the reaction force (the plug's own axis) and back
     toward the hole normal as it goes in, until `seat_force`. A stick turning in the grip (the sensitive taxel pair
@@ -925,6 +926,7 @@ def align_push(ur_left, hole_pose, start, seat_force, reader, out_dir, log, aim=
     lever = np.array([*TOOL_TIP_OFFSET_XY_M, TOOL_TIP_BELOW_FINGERTIPS_M])
     n = hole_pose[:3, 2] / np.linalg.norm(hole_pose[:3, 2])
     trace, tries = [], []
+    staged = aim is not None or wiggle is not None  # along the plug to ALIGN_TILT_AT_N, level, then the last stage
     dashboard.phase("seat", f"align push: touch, then follow the plug's axis at {ALIGN_PUSH_SPEED * 1000:.0f} mm/s "
                     f"until {seat_force:.0f} N")  # fmt: skip
     with FingerRecorder(reader) as recorder:
@@ -949,20 +951,29 @@ def align_push(ur_left, hole_pose, start, seat_force, reader, out_dir, log, aim=
             # 1. along the plug's axis (follow the reaction, no pull to the hole) to the seat force
             # (with a plug_pose aim only to ALIGN_TILT_AT_N: in run 22 the plug barely moved along its own axis at 65 N)
             why, peak, note = manual_push._align(ur_left, tips, lever, n, ALIGN_PUSH_TRAVEL_M,
-                                                 ALIGN_TILT_AT_N if aim is not None else seat_force,
+                                                 ALIGN_TILT_AT_N if staged else seat_force,
                                                  0.0 if aim is not None else 1.0, trace, speed=ALIGN_PUSH_SPEED,
                                                  stop=grip_turning if ALIGN_GRIP_CHECK else None)  # fmt: skip
             tips = tcp.fingertips(ur_left.get_tcp_pose())
             tilt = np.degrees(np.arccos(np.clip(-tips[:3, 2] @ n, -1, 1)))
-            if why is not None and why.startswith("force") and tilt > ALIGN_LEVEL_FROM_DEG:
-                # 2. level to the hole normal holding that force (Raman: approach along the plug, then at a certain
-                # force tilt toward the hole normal); 3. straight along it to the seat force
-                lw, lp, ln = manual_push._level(ur_left, tips, lever, n, ALIGN_TILT_AT_N, seat_force + 5.0,
-                                                trace)  # fmt: skip
-                dashboard.phase("seat", f"align push: {note}; then {ln} ({lw})")
-                tips = tcp.fingertips(ur_left.get_tcp_pose())
-                why, p2, note = manual_push._align(ur_left, tips, lever, n, ALIGN_FINAL_TRAVEL_M, seat_force, 1.0,
-                                                   trace, speed=ALIGN_PUSH_SPEED, kp=0.0)  # fmt: skip
+            if staged and why is not None and why.startswith("force"):
+                lp = 0.0
+                if tilt > ALIGN_LEVEL_FROM_DEG:
+                    # 2. level to the hole normal holding that force (Raman: approach along the plug, then at a
+                    # certain force tilt toward the hole normal)
+                    lw, lp, ln = manual_push._level(ur_left, tips, lever, n, ALIGN_TILT_AT_N, seat_force + 5.0,
+                                                    trace)  # fmt: skip
+                    dashboard.phase("seat", f"align push: {note}; then {ln} ({lw})")
+                    tips = tcp.fingertips(ur_left.get_tcp_pose())
+                if wiggle is not None:  # 3. along the hole normal with the cone wiggle (ovals), from where it is
+                    dashboard.phase("seat", f"align push: cone wiggle {wiggle[0]:.0f} deg / {wiggle[1]:.1f} s to "
+                                    f"{seat_force:.0f} N")  # fmt: skip
+                    why, p2 = guarded_wiggle(ur_left, tips, n, TOOL_TIP_BELOW_FINGERTIPS_M, ALIGN_FINAL_TRAVEL_M,
+                                             PUSH_SPEED, seat_force, wiggle[0], wiggle[1], trace=trace, zero=False)
+                    note = f"wiggle {wiggle[0]:.0f} deg"
+                else:  # 3. straight along the hole normal to the seat force
+                    why, p2, note = manual_push._align(ur_left, tips, lever, n, ALIGN_FINAL_TRAVEL_M, seat_force,
+                                                       1.0, trace, speed=ALIGN_PUSH_SPEED, kp=0.0)  # fmt: skip
                 peak = max(peak, lp, p2)
             tips = tcp.fingertips(ur_left.get_tcp_pose())
             end = sheet_holes.height_above_hole(hole_pose, tips[:3, 3] + tips[:3, :3] @ lever)
@@ -981,7 +992,7 @@ def align_push(ur_left, hole_pose, start, seat_force, reader, out_dir, log, aim=
     recorder.save(out_dir / "push_sensors.npz", trace)
     log["push"] = {"mode": "align", "tries": tries, "trace_t_f_xyz": trace}
     move_direct(ur_left, tcp.flange(start), LINEAR_SPEED)
-    if not (tries[-1]["stop"] or "").startswith("force"):
+    if not then_manual and not (tries[-1]["stop"] or "").startswith(("force", "held")):
         raise SystemExit(f"align push ended without the seat force ({tries[-1]['stop']}): stopped (tool in hand)")
 
 
@@ -996,14 +1007,19 @@ def push_plug(ur_left, hole_pose, seat_force, reader, out_dir, log, q_ref, rib_a
         dashboard.phase("seat", f"tool along the plug's normal ({plug['tilt_deg']:.1f} deg off the hole's, "
                         f"head {np.round(plug['offset_hole_xy_mm'], 1).tolist()} mm off its axis)")  # fmt: skip
     start = sheet_holes.hover_pose(aim, tcp.fingertips(ur_left.get_tcp_pose()), PUSH_START_M + tip_offset)
+    if rib_axis is not None and plug is not None and plug.get("major_axis") is not None:
+        # the bar lies along the plug's minor axis: from its own fitted turn (the slot fits only within +-4 deg)
+        rib_axis = np.cross(np.asarray(plug["normal"]), np.asarray(plug["major_axis"]))
     if rib_axis is not None:  # the slot (along tool y, across the fingers) along the plug's rubber bar
         start = align_yaw(start, rib_axis)
         dashboard.phase("seat", "gripper turned so the tip's slot lies along the plug's rubber bar")
     start[:3, 3] -= start[:3, :2] @ np.asarray(TOOL_TIP_OFFSET_XY_M)  # the tip, not the gripper axis, on the hole
     approach(ur_left, tcp.flange(start), q_ref)
     if align:
-        align_push(ur_left, hole_pose, start, seat_force, reader, out_dir, log, aim=aim)
-        return
+        align_push(ur_left, hole_pose, start, seat_force, reader, out_dir, log, aim=aim, wiggle=wiggle,
+                   then_manual=manual)  # fmt: skip
+        if not manual:
+            return
     if manual:  # agent in the loop: one guarded step per command (manual_push)
         from robot_imitation_glue.ur5station.plugs import manual_push
 
@@ -1012,7 +1028,7 @@ def push_plug(ur_left, hole_pose, seat_force, reader, out_dir, log, q_ref, rib_a
         with FingerRecorder(reader) as recorder:
             time.sleep(1.0)
             manual_push.run(ur_left, camera, hole_pose, start, [*TOOL_TIP_OFFSET_XY_M, tip_offset], recorder, trace, log)
-        recorder.save(out_dir / "push_sensors.npz", trace)
+        recorder.save(out_dir / ("push_sensors_manual.npz" if align else "push_sensors.npz"), trace)
         move_direct(ur_left, tcp.flange(start))
         return
     # force-limited; the position limit is only a backstop (the soft fingertips give way under the load)
@@ -1185,7 +1201,8 @@ def main():
             drop_plug(ur_left, gripper, hole_pose, log)
         log["hole_pose_used"] = hole_pose.tolist()
         if args.look_plug:  # also on --resume (the plug lies on the hole; from home the joint move to its hover)
-            plug = look_plug(ur_left, camera, tcp_to_camera, hole_pose, q_hole, out_dir, log)
+            plug = look_plug(ur_left, camera, tcp_to_camera, hole_pose, q_hole, out_dir, log, args.type,
+                             log.get("hole_check", {}).get("major_axis"))  # fmt: skip
         go_home(ur_left)
         flap_z, xy, deg = grasp_tool(ur_left, gripper, reader, camera, tcp_to_camera, out_dir, log)
         go_home(ur_left)
