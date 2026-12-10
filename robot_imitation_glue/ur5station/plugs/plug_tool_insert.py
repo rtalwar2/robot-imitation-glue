@@ -115,6 +115,7 @@ PUSH_SPEED = 0.003
 # --align-push (white hole 2, 2026-12-10: tilted plug seated by following its axis)
 ALIGN_PUSH_SPEED, ALIGN_PUSH_TRAVEL_M, ALIGN_TOUCH_N, ALIGN_BACK_OFF_M = 0.002, 0.020, 5.0, 0.004
 ALIGN_GRIP_DROP, ALIGN_GRIP_MAX_N = 80.0, 50.0  # sensitive taxel pair below its pre-touch mean: the stick turning
+ALIGN_GRIP_CHECK = False  # off: the pad dips -175 for 0.3 s on any loading (run 20261210_185108), no grip-turn signal
 SEAT_FORCE_N = 80.0  # stop pushing at this wrist force; --seat-force (demos: 57-97 N peak, median 75)
 # per plug type (Raman 2026-12-10: may differ per type); the UR protective-stopped at 69 N (round) and 76 N (oval)
 SEAT_FORCE_BY_TYPE = {"white": 65.0, "small_oval_black": 65.0, "big_round_black": 65.0, "big_oval_black": 75.0}  # oval: Raman "press harder" (68 N: not in)
@@ -892,7 +893,7 @@ def align_push(ur_left, hole_pose, start, seat_force, reader, out_dir, log):
             if why is None:
                 raise SystemExit("align push: no touch within the travel limit; stopped (tool in hand)")
             why, peak, note = manual_push._align(ur_left, tips, lever, n, ALIGN_PUSH_TRAVEL_M, seat_force, 1.0, trace,
-                                                 speed=ALIGN_PUSH_SPEED, stop=grip_turning)  # fmt: skip
+                                                 speed=ALIGN_PUSH_SPEED, stop=grip_turning if ALIGN_GRIP_CHECK else None)  # fmt: skip
             tips = tcp.fingertips(ur_left.get_tcp_pose())
             end = sheet_holes.height_above_hole(hole_pose, tips[:3, 3] + tips[:3, :3] @ lever)
             tries.append({"stop": why, "peak_n": peak, "note": note, "touch_tip_mm": first * 1000, "end_tip_mm": end * 1000})
