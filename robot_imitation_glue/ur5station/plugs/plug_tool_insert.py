@@ -80,6 +80,20 @@ TOOL_TIP_BELOW_FINGERTIPS_M = 0.055  # tip 54 mm below the flange top + 1 mm lif
 TOOL_BACK_TOUCH_N = 3.0  # put back: open as soon as the pin touches the holder (Raman: dropping it is fine)
 TOOL_BACK_SPEED = 0.005
 TOOL_BACK_FREE_ABOVE_M = 0.060  # fast down to this far above the flap height (tip ~9 mm above the holder)
+# --tool: the constants that differ per stick (the defaults above are v3); v2 values from 2026-12-09 (2f65cce^)
+TOOLS = {
+    "v3": {},
+    "v2": {  # white, 32x16x5 flange, 16x16x15 handle, 50 mm pin; its own holder
+        "TOOL_XY": (-0.3291, -0.0204),
+        "TOOL_FLANGE_TOP_Z": 0.049,
+        "TOOL_PROMPT": "white plastic block",
+        "TOOL_LONG_RANGE_M": (0.022, 0.038),
+        "TOOL_SHORT_RANGE_M": (0.012, 0.023),
+        "HOLDER_LONG_RANGE_M": (0.040, 0.066),
+        "TOOL_PRE_Z": 0.095,
+        "Q_HOLDER": np.array([-2.419, -1.198, -2.202, -1.438, 1.442, 2.301]),
+    },
+}
 # hole check
 HOLE_VIEW_HEIGHT_M = 0.25  # camera above the hole
 HOLE_RADIUS_M = 0.010
@@ -96,7 +110,7 @@ PUSH_START_M = 0.04  # tool tip above the sheet before the push
 PUSH_SPEED = 0.003
 SEAT_FORCE_N = 80.0  # stop pushing at this wrist force; --seat-force (demos: 57-97 N peak, median 75)
 # per plug type (Raman 2026-12-10: may differ per type); the UR protective-stopped at 69 N (round) and 76 N (oval)
-SEAT_FORCE_BY_TYPE = {"white": 65.0, "big_round_black": 65.0, "big_oval_black": 75.0}  # oval: Raman "press harder" (68 N: not in)
+SEAT_FORCE_BY_TYPE = {"white": 65.0, "small_oval_black": 65.0, "big_round_black": 65.0, "big_oval_black": 75.0}  # oval: Raman "press harder" (68 N: not in)
 PUSH_MAX_TRAVEL_M = 0.08  # position limit of the push from its start: only a backstop, the fingertips give way
 SNAP_MIN_N, SNAP_DROP_N = 15.0, 4.0  # after reaching SNAP_MIN_N, a drop of SNAP_DROP_N below the peak = snap
 PLATEAU_MIN_N, PLATEAU_WINDOW_M, PLATEAU_RISE_N = 30.0, 0.0015, 1.0  # above 30 N, < 1 N rise over 1.5 mm = seated
@@ -915,6 +929,7 @@ def return_tool(ur_left, gripper, flap_z, xy, deg, log):
 def main():
     parser = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     pick_lube_hover.add_arguments(parser, lubricate=False)
+    parser.add_argument("--tool", default="v3", choices=sorted(TOOLS), help="v3 yellow (default), v2 white")
     parser.add_argument("--seat-force", type=float, default=None,
                         help="push until this wrist force (N; default per plug type, SEAT_FORCE_BY_TYPE)")
     parser.add_argument("--seat-cues", action=argparse.BooleanOptionalAction, default=True,
@@ -930,6 +945,7 @@ def main():
     parser.add_argument("--resume", default=None, metavar="LOG",
                         help="log.json of a run whose plug lies on the checked hole: start at the tool")  # fmt: skip
     args = parser.parse_args()
+    globals().update(TOOLS[args.tool])
     if args.seat_force is None:
         args.seat_force = SEAT_FORCE_BY_TYPE.get(args.type, SEAT_FORCE_N)
     setup = pick_lube_hover.load_setup(args)
