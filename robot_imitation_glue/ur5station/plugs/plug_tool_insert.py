@@ -731,8 +731,10 @@ def guarded_wiggle(ur_left, start_tips, normal, tip_offset, travel, speed, max_n
                 break
             tw = -1.0 if t_touch is None else t - t_touch
             target = tcp.flange(wiggle_pose(start_tips, normal, tip_offset, progress / speed, speed, deg, period, tw))
-            control.servoL([float(v) for v in ur_left._convert_homegeneous_pose_to_rotvec_pose(target)], 0.0, 0.0,
-                           WIGGLE_DT, 0.1, 300)  # fmt: skip
+            ok = control.servoL([float(v) for v in ur_left._convert_homegeneous_pose_to_rotvec_pose(target)], 0.0, 0.0,
+                                WIGGLE_DT, 0.1, 300)  # fmt: skip
+            if not ok or not control.isProgramRunning():  # e-stop / protective stop: the control script is gone
+                raise SystemExit("robot stopped during the wiggle push (emergency or protective stop): not moving")
             wrench = list(receive.getActualTCPForce())
             f = float(np.linalg.norm(wrench[:3]))
             pose = ur_left.get_tcp_pose()
