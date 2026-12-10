@@ -722,8 +722,8 @@ def guarded_wiggle(ur_left, start_tips, normal, tip_offset, travel, speed, max_n
                     why = f"force {f:.1f} N"
                 elif seat is not None and t_touch is not None and t - t_touch > WIGGLE_RAMP_PERIODS * period:
                     why = seat(time.time(), float(np.mean([g for _, g in recent])), depth, raw=f)
-                elif seat is not None and t_touch is None:
-                    seat.history.append((depth, f))  # the plateau's depth history, without stopping before the wiggle
+                elif seat is not None:  # before the wiggle and during its ramp: the plateau's history, no stop
+                    seat.history.append((depth, f if t_touch is None else float(np.mean([g for _, g in recent]))))
                 if why:
                     break
             control.waitPeriod(loop)
