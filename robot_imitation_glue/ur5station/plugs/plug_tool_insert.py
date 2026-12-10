@@ -770,6 +770,8 @@ def push_plug(ur_left, hole_pose, seat_force, reader, out_dir, log, q_ref, rib_a
     with FingerRecorder(reader) as recorder:
         time.sleep(1.0)  # mic baseline before the motion
         seat = SeatCues(recorder) if cues else None
+        if wiggle and rib_axis is not None:  # big oval: one continuous motion to the hold (Raman 2026-12-10: rib clicks
+            seat = None  # and one-sided snaps stopped it early); ends at the force limit or after WIGGLE_HOLD_S held
         if wiggle:  # (cone half-angle deg, period s)
             why, peak = guarded_wiggle(ur_left, start, hole_pose[:3, 2], tip_offset, PUSH_MAX_TRAVEL_M, PUSH_SPEED,
                                        seat_force, wiggle[0], wiggle[1], trace=trace, seat=seat,
