@@ -31,3 +31,10 @@ def test_no_spin_about_the_stick():
         y = pose[:3, 1] - (pose[:3, 1] @ start[:3, 2]) * start[:3, 2]  # the slot direction seen along the hole axis
         spin = np.degrees(np.arccos(np.clip(y @ start[:3, 1] / np.linalg.norm(y), -1, 1)))
         assert spin < 0.2
+
+
+def test_no_tilt_before_contact():
+    start = _start()
+    for t in (0.0, 1.0, 5.0):
+        pose = wiggle_pose(start, -start[:3, 2], 0.055, t, 0.003, 3.0, 1.5, t_wiggle=-1.0)
+        np.testing.assert_allclose(pose[:3, :3], start[:3, :3], atol=1e-12)

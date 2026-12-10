@@ -647,12 +647,14 @@ def grasp_tool(ur_left, gripper, reader, camera, tcp_to_camera, out_dir, log):
     return z, xy, deg
 
 
-def wiggle_pose(start_tips, normal, tip_offset, t, speed, deg, period):
+def wiggle_pose(start_tips, normal, tip_offset, t, speed, deg, period, t_wiggle=None):
     """Fingertip pose at time t of the wiggle push: the tip (tip_offset along the fingertips' z) moves along -normal
-    at `speed`; the fingertips' frame is tilted by `deg` about an axis that turns around the stick once per `period`."""
+    at `speed`; the fingertips' frame is tilted by `deg` about an axis that turns around the stick once per `period`.
+    `t_wiggle`: time since the wiggle started (default t; negative or None before contact = no tilt)."""
     tip = start_tips[:3, 3] + start_tips[:3, 2] * tip_offset - normal * speed * t
-    ramp = min(1.0, t / (WIGGLE_RAMP_PERIODS * period))
-    phase = 2 * np.pi * t / period
+    tw = max(0.0, t if t_wiggle is None else t_wiggle)
+    ramp = min(1.0, tw / (WIGGLE_RAMP_PERIODS * period))
+    phase = 2 * np.pi * tw / period
     x, y = start_tips[:3, 0], start_tips[:3, 1]
     axis = np.cos(phase) * x + np.sin(phase) * y
     rot = Rotation.from_rotvec(axis * np.radians(deg) * ramp).as_matrix() @ start_tips[:3, :3]
@@ -663,14 +665,16 @@ def wiggle_pose(start_tips, normal, tip_offset, t, speed, deg, period):
 
 
 def guarded_wiggle(ur_left, start_tips, normal, tip_offset, travel, speed, max_n, deg, period, trace=None, seat=None):
-    """The wiggle push with servoL, stopped like guarded_linear. Depth = the tip's progress along -normal (the flange
-    circles); the cues get |F| averaged over the last wiggle period (the wiggle itself makes |F| ripple)."""
+    """The wiggle push with servoL, stopped like guarded_linear. Straight until the tip touches (PUSH_TOUCH_N,
+    FORCE_SAMPLES in a row: in the air the wiggle alone gives ~3 N of inertia), then the cone grows over
+    WIGGLE_RAMP_PERIODS (Raman 2026-12-10). Depth = the tip's progress along -normal (the flange circles); the cues get
+    |F| averaged over the last wiggle period (the wiggle makes |F| ripple)."""
     control, receive = ur_left.rtde_control, ur_left.rtde_receive
     control.zeroFtSensor()
     time.sleep(0.2)
     normal = normal / np.linalg.norm(normal)
     tip0 = start_tips[:3, 3] + start_tips[:3, 2] * tip_offset
-    peak, why, over, recent = 0.0, None, 0, []
+    peak, why, over, recent, touching, t_touch = 0.0, None, 0, [], 0, None
     t0 = time.time()
     try:
         while True:
@@ -678,7 +682,8 @@ def guarded_wiggle(ur_left, start_tips, normal, tip_offset, travel, speed, max_n
             t = time.time() - t0
             if speed * t > travel:
                 break
-            target = tcp.flange(wiggle_pose(start_tips, normal, tip_offset, t, speed, deg, period))
+            tw = -1.0 if t_touch is None else t - t_touch
+            target = tcp.flange(wiggle_pose(start_tips, normal, tip_offset, t, speed, deg, period, tw))
             control.servoL([float(v) for v in ur_left._convert_homegeneous_pose_to_rotvec_pose(target)], 0.0, 0.0,
                            WIGGLE_DT, 0.1, 300)  # fmt: skip
             wrench = list(receive.getActualTCPForce())
@@ -689,12 +694,17 @@ def guarded_wiggle(ur_left, start_tips, normal, tip_offset, travel, speed, max_n
             if trace is not None:
                 trace.append((time.time(), f, *pose[:3, 3], *wrench))
             recent = [(u, g) for u, g in recent if u > t - period] + [(t, f)]
+            if t_touch is None:
+                touching = touching + 1 if f > PUSH_TOUCH_N else 0
+                if touching >= FORCE_SAMPLES:
+                    t_touch = t
+                    dashboard.phase("seat", f"touched at {f:.1f} N: wiggle starts")
             if depth >= GRACE_M:
                 peak = max(peak, f)
                 over = over + 1 if f > max_n else 0
                 if over >= FORCE_SAMPLES:
                     why = f"force {f:.1f} N"
-                elif seat is not None and t > WIGGLE_RAMP_PERIODS * period:
+                elif seat is not None and t_touch is not None and t - t_touch > WIGGLE_RAMP_PERIODS * period:
                     why = seat(time.time(), float(np.mean([g for _, g in recent])), depth)
                 if why:
                     break
