@@ -1123,9 +1123,9 @@ def main():
                                     out_dir, log, q_hole, oval=args.type in OVAL_TYPES,
                                     hole_radius=HOLE_RADIUS_BY_TYPE.get(args.type, HOLE_RADIUS_M))  # fmt: skip
             drop_plug(ur_left, gripper, hole_pose, log)
-            if args.look_plug:
-                plug = look_plug(ur_left, camera, tcp_to_camera, hole_pose, q_hole, out_dir, log)
         log["hole_pose_used"] = hole_pose.tolist()
+        if args.look_plug:  # also on --resume (the plug lies on the hole; from home the joint move to its hover)
+            plug = look_plug(ur_left, camera, tcp_to_camera, hole_pose, q_hole, out_dir, log)
         go_home(ur_left)
         flap_z, xy, deg = grasp_tool(ur_left, gripper, reader, camera, tcp_to_camera, out_dir, log)
         go_home(ur_left)
