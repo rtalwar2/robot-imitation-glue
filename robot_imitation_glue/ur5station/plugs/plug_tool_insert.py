@@ -44,7 +44,7 @@ from robot_imitation_glue.ur5station.plugs import (
 )
 
 LOG_DIR = "outputs/plugs/tool_runs"
-TRANSIT_JOINT_SPEED = 0.3  # rad/s
+TRANSIT_JOINT_SPEED = 0.6  # rad/s (Raman 2026-12-10: faster transits; contact moves unchanged)
 LINEAR_SPEED = 0.03  # m/s, straight moves in free space
 # drop
 DROP_HEIGHT_M = 0.006  # fingertips above the sheet when the plug is let go (plug bottom ~2 mm below the fingertips)
@@ -127,7 +127,8 @@ WIGGLE_HOLD_WINDOW_S = 0.2  # the hold's |F| average (a whole period lags ~15 N 
 EDGE_OFFSETS_M = (0.010, 0.009)  # the ring's half axes, along the plug's long and short axis
 EDGE_STEP_M = 0.005
 EDGE_FORCE_N = 40.0
-EDGE_START_M = 0.012  # tool tip above the sheet between the pushes
+EDGE_START_M = 0.012  # tool tip above the sheet at the start of each push
+EDGE_LIFT_M = 0.025  # and between the pushes: straight up, across, straight down (12 mm dragged over the rubber)
 WIGGLE_SNAP_DROP_N = 6.0  # fused snap on the raw |F| during the wiggle (ripple 2-4 N; the round seat snap: 12 N)
 WIGGLE_RAMP_PERIODS = 1.0  # the cone angle grows from 0 over this many periods (no jump at the start)
 CHECK_VIEW_HEIGHT_M = 0.30  # camera above the hole after the push (tool still in hand)
@@ -342,7 +343,7 @@ def go_home(ur_left):
     dashboard.phase("transit", "home")
     up = ur_left.get_tcp_pose()
     up[2, 3] = max(up[2, 3], 0.30)
-    ur_left.move_linear_to_tcp_pose(up, linear_speed=LINEAR_SPEED * 2).wait()
+    ur_left.move_linear_to_tcp_pose(up, linear_speed=0.10).wait()
     ur_left.move_to_joint_configuration(pick_lube_hover.LEFT_HOME_JOINTS, joint_speed=TRANSIT_JOINT_SPEED).wait()
 
 
@@ -790,8 +791,8 @@ def push_edges(ur_left, hole_pose, start, rib_axis, log):
         above = np.array(start, float)
         above[:3, 3] += long * u + short * v
         low = along_normal(above, hole_pose, -(PUSH_START_M - EDGE_START_M))
-        if k == 0:
-            move_direct(ur_left, tcp.flange(above))
+        high = along_normal(above, hole_pose, -(PUSH_START_M - EDGE_LIFT_M))
+        move_direct(ur_left, tcp.flange(above if k == 0 else high))
         move_direct(ur_left, tcp.flange(low))
         end = tcp.flange(along_normal(low, hole_pose, -PUSH_MAX_TRAVEL_M))
         why, peak = guarded_linear(ur_left, end, PUSH_SPEED, EDGE_FORCE_N)
@@ -800,7 +801,7 @@ def push_edges(ur_left, hole_pose, start, rib_axis, log):
         dashboard.phase("seat", f"edge {name}: {why or 'travel limit'}, tip at {tip * 1000:.1f} mm, peak {peak:.1f} N")
         log["edges"].append({"edge": name, "xy_m": [float(u), float(v)], "stop": why, "peak_n": peak,
                              "tip_above_sheet_m": tip})  # fmt: skip
-        move_direct(ur_left, tcp.flange(low))
+        move_direct(ur_left, tcp.flange(high))
     move_direct(ur_left, tcp.flange(along_normal(start, hole_pose, 0.0)))
 
 

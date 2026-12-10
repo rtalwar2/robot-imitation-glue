@@ -35,7 +35,7 @@ HOLE = 0  # hole to hover above (see --list); --hole overrides
 HOVER_HEIGHT_M = 0.10
 MIN_HOVER_HEIGHT_M = 0.05
 MIN_START_HEIGHT_M = 0.05
-JOINT_SPEED = 0.2  # rad/s, leading joint (moveJ)
+JOINT_SPEED = 0.4  # rad/s (0.2 until 2026-12-10), leading joint (moveJ)
 
 
 def list_holes(registry):

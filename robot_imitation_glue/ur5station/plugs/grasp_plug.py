@@ -54,7 +54,8 @@ PREGRASP_ABOVE_TOP_M = 0.02  # fingertips above the plug top before the descent
 TOUCH_SPEED = 0.005  # m/s, the contact descent
 CONTACT_MAX_DESCENT_M = 0.06  # no contact within this descent from the pre-grasp pose: something is wrong, abort
 RETREAT_M = 0.10
-JOINT_SPEED = 0.3  # rad/s, moves to the plate view and the pre-grasp pose
+JOINT_SPEED = 0.6  # rad/s (0.3 until 2026-12-10)
+PREGRASP_JOINT_SPEED = 0.3  # rad/s, the move next to the plate: unchanged, moves to the plate view and the pre-grasp pose
 LINEAR_SPEED = 0.02  # m/s, the short vertical moves next to the plate (straight, so the fingers do not swing)
 N_DEPTH_FRAMES = 10
 PLATE_VIEW_JOINT_TOL_RAD = 0.01
@@ -324,7 +325,7 @@ def execute(ur_left, gripper, plug, grasp, lift, log, hold=None):
     print(f"[grasp] gripper open at {width * 1000:.1f} mm")
     if width < grasp["open_width"] - 0.003:
         raise SystemExit(f"[grasp] the gripper opened only to {width * 1000:.1f} mm; not descending")
-    ur_left.move_to_tcp_pose(pregrasp, joint_speed=JOINT_SPEED).wait()
+    ur_left.move_to_tcp_pose(pregrasp, joint_speed=PREGRASP_JOINT_SPEED).wait()
     print("[grasp] above the plug; descending until contact -- keep a hand on the e-stop")
     if hold is not None:
         hold.mark_air()

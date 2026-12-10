@@ -51,7 +51,7 @@ TARGET_HOLE = None  # needed only when the type fits several holes (see hover_ho
 
 # ur_left's home: the big tag in view (66 cm), 2026-12-08
 LEFT_HOME_JOINTS = np.array([-1.40594, -0.29141, -1.89747, -1.83713, 1.38821, 0.12872])
-TRANSIT_JOINT_SPEED = 0.2  # rad/s: plate -> lubricant -> home -> viewpoints -> hover, all with the plug in hand
+TRANSIT_JOINT_SPEED = 0.4  # rad/s (0.2 until 2026-12-10): plate -> lubricant -> home -> viewpoints -> hover, all with the plug in hand
 
 # --- to tune ---
 LUBE_FAST_DESCENT_M = 0.16  # straight down this far at LUBE_FAST_SPEED first (2026-11-05 run: contact at 187 mm)
