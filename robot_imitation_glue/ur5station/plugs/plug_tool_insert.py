@@ -114,6 +114,8 @@ PUSH_START_M = 0.04  # tool tip above the sheet before the push
 PUSH_SPEED = 0.003
 # --align-push (white hole 2, 2026-12-10: tilted plug seated by following its axis)
 ALIGN_PUSH_SPEED, ALIGN_PUSH_TRAVEL_M, ALIGN_TOUCH_N, ALIGN_BACK_OFF_M = 0.002, 0.020, 5.0, 0.004
+ALIGN_LEVEL_FROM_DEG, ALIGN_FINAL_TRAVEL_M = 2.0, 0.008  # level under load if still tilted; then straight
+ALIGN_TILT_AT_N = 35.0  # with a plug_pose aim: along the plug axis to this force, then level holding it
 ALIGN_GRIP_DROP, ALIGN_GRIP_MAX_N = 80.0, 50.0  # sensitive taxel pair below its pre-touch mean: the stick turning
 ALIGN_GRIP_CHECK = False  # off: the pad dips -175 for 0.3 s on any loading (run 20261210_185108), no grip-turn signal
 SEAT_FORCE_N = 80.0  # stop pushing at this wrist force; --seat-force (demos: 57-97 N peak, median 75)
@@ -913,8 +915,24 @@ def align_push(ur_left, hole_pose, start, seat_force, reader, out_dir, log, aim=
             first = sheet_holes.height_above_hole(hole_pose, tips[:3, 3] + tips[:3, :3] @ lever)
             if why is None:
                 raise SystemExit("align push: no touch within the travel limit; stopped (tool in hand)")
-            why, peak, note = manual_push._align(ur_left, tips, lever, n, ALIGN_PUSH_TRAVEL_M, seat_force, 1.0, trace,
-                                                 speed=ALIGN_PUSH_SPEED, stop=grip_turning if ALIGN_GRIP_CHECK else None)  # fmt: skip
+            # 1. along the plug's axis (follow the reaction, no pull to the hole) to the seat force
+            # (with a plug_pose aim only to ALIGN_TILT_AT_N: in run 22 the plug barely moved along its own axis at 65 N)
+            why, peak, note = manual_push._align(ur_left, tips, lever, n, ALIGN_PUSH_TRAVEL_M,
+                                                 ALIGN_TILT_AT_N if aim is not None else seat_force,
+                                                 0.0 if aim is not None else 1.0, trace, speed=ALIGN_PUSH_SPEED,
+                                                 stop=grip_turning if ALIGN_GRIP_CHECK else None)  # fmt: skip
+            tips = tcp.fingertips(ur_left.get_tcp_pose())
+            tilt = np.degrees(np.arccos(np.clip(-tips[:3, 2] @ n, -1, 1)))
+            if why is not None and why.startswith("force") and tilt > ALIGN_LEVEL_FROM_DEG:
+                # 2. level to the hole normal holding that force (Raman: approach along the plug, then at a certain
+                # force tilt toward the hole normal); 3. straight along it to the seat force
+                lw, lp, ln = manual_push._level(ur_left, tips, lever, n, ALIGN_TILT_AT_N, seat_force + 5.0,
+                                                trace)  # fmt: skip
+                dashboard.phase("seat", f"align push: {note}; then {ln} ({lw})")
+                tips = tcp.fingertips(ur_left.get_tcp_pose())
+                why, p2, note = manual_push._align(ur_left, tips, lever, n, ALIGN_FINAL_TRAVEL_M, seat_force, 1.0,
+                                                   trace, speed=ALIGN_PUSH_SPEED, kp=0.0)  # fmt: skip
+                peak = max(peak, lp, p2)
             tips = tcp.fingertips(ur_left.get_tcp_pose())
             end = sheet_holes.height_above_hole(hole_pose, tips[:3, 3] + tips[:3, :3] @ lever)
             tries.append({"stop": why, "peak_n": peak, "note": note, "touch_tip_mm": first * 1000, "end_tip_mm": end * 1000})

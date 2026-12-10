@@ -60,7 +60,7 @@ def _guarded(ur_left, flange_target, max_n, trace, away=False):
     return why, peak
 
 
-def _align(ur_left, tips, lever, n, travel, max_n, home, trace, speed=ALIGN_SPEED, stop=None):
+def _align(ur_left, tips, lever, n, travel, max_n, home, trace, speed=ALIGN_SPEED, stop=None, kp=ALIGN_KP):
     """The `align` servo push; `stop(f)` may return a reason to stop. Returns (why, peak, note)."""
     control, receive = ur_left.rtde_control, ur_left.rtde_receive
     rot, tip = Rotation.from_matrix(tips[:3, :3]).as_matrix(), tips[:3, 3] + tips[:3, :3] @ lever
@@ -82,7 +82,7 @@ def _align(ur_left, tips, lever, n, travel, max_n, home, trace, speed=ALIGN_SPEE
             a = rot[:, 2]
             omega = np.zeros(3)
             if np.linalg.norm(filt) > ALIGN_CONTACT_N:
-                omega += ALIGN_KP * np.cross(a, -filt / np.linalg.norm(filt))  # tool axis onto the push reaction
+                omega += kp * np.cross(a, -filt / np.linalg.norm(filt))  # tool axis onto the push reaction
             omega += ALIGN_KH * home * min(1.0, done_m / min(travel, ALIGN_HOME_RAMP_M)) * np.cross(a, down)  # and, deeper in, back to the hole normal
             rate = np.linalg.norm(omega)
             if rate > ALIGN_MAX_RATE:
@@ -108,6 +108,55 @@ def _align(ur_left, tips, lever, n, travel, max_n, home, trace, speed=ALIGN_SPEE
         control.servoStop(0.5)
     tilt = np.degrees(np.arccos(np.clip(rot[:, 2] @ down, -1, 1)))
     return why, peak, f"travelled {done_m * 1000:.1f} mm, tool tilt {tilt:.1f} deg"
+
+
+LEVEL_HOLD_N, LEVEL_KF, LEVEL_MAX_V = 50.0, 1e-4, 0.002  # force held while levelling; m/s per N; m/s
+LEVEL_DONE_DEG, LEVEL_MAX_S = 1.0, 20.0
+
+
+def _level(ur_left, tips, lever, n, hold_n, max_n, trace):
+    """Turn about the tip to the hole normal at ALIGN_MAX_RATE while a force loop holds ~`hold_n` along the tool
+    (advance when below, back off when above). Raman 2026-12-10: the plug-axis approach was perfect; at the force
+    cap, move to the hole normal. Returns (why, peak, note)."""
+    control, receive = ur_left.rtde_control, ur_left.rtde_receive
+    rot, tip = Rotation.from_matrix(tips[:3, :3]).as_matrix(), tips[:3, 3] + tips[:3, :3] @ lever
+    down = -n
+    filt, peak, why, over, t0 = None, 0.0, None, 0, time.time()
+    try:
+        while True:
+            loop = control.initPeriod()
+            w = np.array(receive.getActualTCPForce(), float)
+            f = float(np.linalg.norm(w[:3]))
+            filt = f if filt is None else (1 - ALIGN_FILTER) * filt + ALIGN_FILTER * f
+            peak = max(peak, f)
+            over = over + 1 if f > max_n else 0
+            if over >= 3:
+                why = f"force {f:.1f} N"
+                break
+            tilt = np.arccos(np.clip(rot[:, 2] @ down, -1, 1))
+            if np.degrees(tilt) <= LEVEL_DONE_DEG:
+                why = "level"
+                break
+            if time.time() - t0 > LEVEL_MAX_S:
+                why = "level timeout"
+                break
+            axis = np.cross(rot[:, 2], down)
+            omega = axis / np.linalg.norm(axis) * min(ALIGN_MAX_RATE, tilt / ALIGN_DT)
+            rot = Rotation.from_matrix(Rotation.from_rotvec(omega * ALIGN_DT).as_matrix() @ rot).as_matrix()
+            v = float(np.clip(LEVEL_KF * (hold_n - filt), -LEVEL_MAX_V, LEVEL_MAX_V))
+            tip = tip + rot[:, 2] * v * ALIGN_DT
+            pose = np.eye(4)
+            pose[:3, :3], pose[:3, 3] = rot, tip - rot @ lever
+            ok = control.servoL([float(v) for v in ur_left._convert_homegeneous_pose_to_rotvec_pose(tcp.flange(pose))],
+                                0.0, 0.0, ALIGN_DT, 0.1, 300)  # fmt: skip
+            if not ok or not control.isProgramRunning():
+                raise SystemExit("robot stopped while levelling (emergency or protective stop): not moving")
+            trace.append((time.time(), f, *ur_left.get_tcp_pose()[:3, 3], *w))
+            control.waitPeriod(loop)
+    finally:
+        control.servoStop(0.5)
+    tilt = np.degrees(np.arccos(np.clip(rot[:, 2] @ down, -1, 1)))
+    return why, peak, f"levelled to {tilt:.1f} deg at ~{filt:.0f} N"
 
 
 def _taxels(recorder, ref):
