@@ -1,0 +1,215 @@
+"""
+Pose of a dropped white plug (head centre and normal) from two oblique wrist-camera views (Raman, 2026-12-10).
+
+The head rim is a 23.5 mm circle. Its outline in each view (SAM 3 mask) is fitted by the projected circle: centre (3)
+and normal (2) in base, least squares on the outline's distance transform. Seen straight on, a 10 deg tilt changes the
+outline by < 2 % (< 1 px from the hole check's 25 cm); 30 deg off it changes it by ~8 %. So both views look 30 deg off
+the hole normal, 90 deg apart in azimuth, which also removes the mirror ambiguity of a single view.
+
+    python -m robot_imitation_glue.ur5station.plugs.plug_pose --log outputs/plugs/tool_runs/<stamp>/log.json
+        # look only (no contact) at the plug on that run's checked hole; prints the pose, saves the overlays
+"""
+
+import argparse
+import json
+import time
+from pathlib import Path
+
+import cv2
+import numpy as np
+from scipy.ndimage import map_coordinates
+from scipy.optimize import least_squares
+
+HEAD_RADIUS_M = 0.01175  # white plug head, 23.5 mm
+HEAD_ABOVE_HOLE_M = 0.008  # first guess of the rim above the hole plane (dropped, not pushed)
+VIEW_TILT_DEG, VIEW_DISTANCE_M = 30.0, 0.25  # 25 cm keeps the fingertips >= ~5 cm above the sheet
+VIEW_AZIMUTHS_DEG = (-45.0, 45.0)  # from the camera's current heading
+PROMPT, MIN_SCORE = "grommet", 0.3  # SAM 3 (plug_sam3: finds the white plug too)
+MAX_TILT_DEG, MAX_OFFSET_M, MAX_RESIDUAL_PX = 25.0, 0.012, 3.0  # beyond any of these the fit is not used
+RIM_POINTS = 72
+
+
+def frame(normal):
+    """Two unit vectors perpendicular to `normal` and to each other."""
+    n = normal / np.linalg.norm(normal)
+    e1 = np.cross(n, [1.0, 0.0, 0.0] if abs(n[0]) < 0.9 else [0.0, 1.0, 0.0])
+    e1 /= np.linalg.norm(e1)
+    return e1, np.cross(n, e1)
+
+
+def rim(centre, normal, radius=HEAD_RADIUS_M, count=RIM_POINTS):
+    e1, e2 = frame(normal)
+    t = np.linspace(0.0, 2 * np.pi, count, endpoint=False)
+    return centre + radius * (np.outer(np.cos(t), e1) + np.outer(np.sin(t), e2))
+
+
+def project(points, camera_pose, intrinsics):
+    p = (np.linalg.inv(camera_pose) @ np.c_[points, np.ones(len(points))].T)[:3]
+    uv = intrinsics @ p
+    return (uv[:2] / uv[2]).T
+
+
+def view_pose(centre, normal, heading, azimuth_deg, tilt_deg=VIEW_TILT_DEG, distance=VIEW_DISTANCE_M):
+    """Camera pose looking at `centre`, `tilt_deg` off `normal`, from the side `azimuth_deg` away from `heading` (camera
+    x kept as close to `heading` as the view allows, so the wrist turns little)."""
+    n = normal / np.linalg.norm(normal)
+    h = heading - (heading @ n) * n
+    h /= np.linalg.norm(h)
+    a, t = np.radians(azimuth_deg), np.radians(tilt_deg)
+    side = np.cos(a) * h + np.sin(a) * np.cross(n, h)
+    back = np.cos(t) * n + np.sin(t) * side  # plug -> camera
+    z = -back
+    x = heading - (heading @ z) * z
+    x /= np.linalg.norm(x)
+    pose = np.eye(4)
+    pose[:3, :3] = np.column_stack([x, np.cross(z, x), z])
+    pose[:3, 3] = centre + distance * back
+    return pose
+
+
+def outline(image, predicted, expected_px):
+    """The SAM 3 mask nearest the predicted head centre with a plausible size, or None."""
+    from robot_imitation_glue.ur5station.plugs import plug_sam3
+
+    best = None
+    for mask, score in plug_sam3.masks(image, PROMPT, MIN_SCORE):
+        contours, _ = cv2.findContours(mask, cv2.RETR_EXTERNAL, cv2.CHAIN_APPROX_NONE)
+        if not contours:
+            continue
+        contour = max(contours, key=cv2.contourArea)
+        area = cv2.contourArea(contour)
+        if not 0.4 * expected_px < area < 2.0 * expected_px or len(contour) < 20:
+            continue
+        m = cv2.moments(contour)
+        distance = float(np.hypot(m["m10"] / m["m00"] - predicted[0], m["m01"] / m["m00"] - predicted[1]))
+        if distance < 80 and (best is None or distance < best[0]):
+            best = (distance, contour, score)
+    return None if best is None else (best[1], best[2])
+
+
+def fit(contours, camera_poses, intrinsics, hole_pose, shape):
+    """Plug head (centre, normal) whose projected rim lies on every view's outline. Returns (centre, normal, rms px)."""
+    n0 = hole_pose[:3, 2] / np.linalg.norm(hole_pose[:3, 2])
+    hx, hy = hole_pose[:3, 0], hole_pose[:3, 1]
+    c0 = hole_pose[:3, 3] + HEAD_ABOVE_HOLE_M * n0
+    fields = []
+    for contour in contours:
+        edge = np.full(shape, 255, np.uint8)
+        cv2.drawContours(edge, [contour], -1, (0,), 1)
+        fields.append(cv2.distanceTransform(edge, cv2.DIST_L2, 5))
+
+    def unpack(p):
+        normal = n0 + p[3] * hx + p[4] * hy
+        return c0 + p[:3], normal / np.linalg.norm(normal)
+
+    def residuals(p):
+        centre, normal = unpack(p)
+        out = []
+        for field, pose in zip(fields, camera_poses):
+            uv = project(rim(centre, normal), pose, intrinsics)
+            out.append(map_coordinates(field, [uv[:, 1], uv[:, 0]], order=1, mode="nearest"))
+        return np.concatenate(out)
+
+    best = None
+    for ax in (-0.25, 0.0, 0.25):  # the mirror solutions: start from both sides
+        for ay in (-0.25, 0.0, 0.25):
+            r = least_squares(residuals, [0, 0, 0, ax, ay], x_scale=[0.003, 0.003, 0.003, 0.1, 0.1],
+                              loss="soft_l1", f_scale=2.0)  # fmt: skip
+            if best is None or r.cost < best.cost:
+                best = r
+    centre, normal = unpack(best.x)
+    return centre, normal, float(np.sqrt(np.mean(residuals(best.x) ** 2)))
+
+
+def summary(centre, normal, hole_pose, rms):
+    n0 = hole_pose[:3, 2] / np.linalg.norm(hole_pose[:3, 2])
+    off = centre - hole_pose[:3, 3]
+    return {
+        "centre_m": centre.tolist(),
+        "normal": normal.tolist(),
+        "tilt_deg": float(np.degrees(np.arccos(np.clip(normal @ n0, -1, 1)))),
+        "tilt_xy_deg": [float(np.degrees(np.arcsin(normal @ hole_pose[:3, k]))) for k in (0, 1)],  # hole x, y
+        "offset_hole_xy_mm": [float(off @ hole_pose[:3, 0] * 1000), float(off @ hole_pose[:3, 1] * 1000)],
+        "height_mm": float(off @ n0 * 1000),
+        "rms_px": rms,
+    }
+
+
+def usable(result):
+    """None if the fit can be used, else why not."""
+    if result["rms_px"] > MAX_RESIDUAL_PX:
+        return f"outline fit {result['rms_px']:.1f} px rms"
+    if result["tilt_deg"] > MAX_TILT_DEG:
+        return f"tilt {result['tilt_deg']:.0f} deg"
+    if np.hypot(*result["offset_hole_xy_mm"]) > MAX_OFFSET_M * 1000:
+        return f"{np.hypot(*result['offset_hole_xy_mm']):.1f} mm off the hole"
+    return None
+
+
+def look(ur_left, camera, tcp_to_camera, hole_pose, q_ref, out_dir, move_near):
+    """Both oblique views, the fit and its overlays (plug_pose_<k>.png). Returns the summary dict (see usable())."""
+    intrinsics = camera.intrinsics_matrix()
+    n0 = hole_pose[:3, 2] / np.linalg.norm(hole_pose[:3, 2])
+    target = hole_pose[:3, 3] + HEAD_ABOVE_HOLE_M * n0
+    heading = (ur_left.get_tcp_pose() @ tcp_to_camera)[:3, 0]
+    images, poses, contours = [], [], []
+    for k, azimuth in enumerate(VIEW_AZIMUTHS_DEG):
+        cam = view_pose(target, n0, heading, azimuth)
+        move_near(ur_left, cam @ np.linalg.inv(tcp_to_camera), q_ref)
+        time.sleep(0.5)
+        image = camera.get_bgr()
+        pose = ur_left.get_tcp_pose() @ tcp_to_camera
+        cv2.imwrite(str(out_dir / f"plug_view_{k}.png"), image)
+        predicted = project(target[None], pose, intrinsics)[0]
+        expected = np.pi * (HEAD_RADIUS_M * intrinsics[0, 0] / VIEW_DISTANCE_M) ** 2 * np.cos(np.radians(VIEW_TILT_DEG))
+        found = outline(image, predicted, expected)
+        if found is None:
+            return {"error": f"no plug outline in view {k}"}
+        images.append(image)
+        poses.append(pose)
+        contours.append(found[0])
+    centre, normal, rms = fit(contours, poses, intrinsics, hole_pose, images[0].shape[:2])
+    result = summary(centre, normal, hole_pose, rms)
+    for k, (image, pose, contour) in enumerate(zip(images, poses, contours)):
+        vis = image.copy()
+        cv2.drawContours(vis, [contour], -1, (0, 255, 0), 1)
+        cv2.polylines(vis, [project(rim(centre, normal), pose, intrinsics).astype(np.int32)], True, (0, 0, 255), 1)
+        a, b = project(np.array([centre, centre + 0.02 * normal]), pose, intrinsics).astype(int)
+        cv2.arrowedLine(vis, tuple(a.tolist()), tuple(b.tolist()), (0, 0, 255), 2)
+        cv2.imwrite(str(out_dir / f"plug_pose_{k}.png"), vis)
+    return result
+
+
+def main():
+    from airo_robots.manipulators.hardware.ur_rtde import URrtde
+
+    from robot_imitation_glue.ur5station.plugs import plug_tool_insert as pti
+    from robot_imitation_glue.ur5station.plugs import register_holes
+    from airo_dataset_tools.data_parsers.pose import Pose
+
+    parser = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
+    parser.add_argument("--log", required=True, help="a plug_tool_insert log.json with a hole check")
+    parser.add_argument("--hole", type=int, required=True)
+    parser.add_argument("--robot-ip", default="10.42.0.163")
+    args = parser.parse_args()
+    log = json.loads(Path(args.log).read_text())
+    hole_pose = np.array(log["hole_check"]["corrected_hole_pose_in_base"])
+    tcp_to_camera = Pose.model_validate_json(Path(register_holes.CAMERA_POSE_PATH).read_text()).as_homogeneous_matrix()
+    out_dir = Path("outputs/plugs/plug_pose") / time.strftime("%Y%m%d_%H%M%S")
+    out_dir.mkdir(parents=True, exist_ok=True)
+    ur_left = URrtde(ip_address=args.robot_ip)
+    pti.guard_joint_moves(ur_left)
+    camera, close_camera = register_holes.open_wrist_camera()
+    try:
+        pti.go_home(ur_left)
+        result = look(ur_left, camera, tcp_to_camera, hole_pose, pti.Q_HOLES[args.hole], out_dir, pti.move_near)
+        pti.go_home(ur_left)
+    finally:
+        close_camera()
+    (out_dir / "plug_pose.json").write_text(json.dumps(result, indent=2))
+    print(json.dumps(result, indent=2), "\nusable:", usable(result) if "error" not in result else result["error"])
+    print(f"overlays: {out_dir}")
+
+
+if __name__ == "__main__":
+    main()
