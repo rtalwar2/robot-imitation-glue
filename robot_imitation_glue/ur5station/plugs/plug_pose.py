@@ -27,7 +27,7 @@ VIEW_TILT_DEG, VIEW_DISTANCE_M = 25.0, 0.25  # 25 cm keeps the fingertips >= ~5 
 # 2026-12-10 a fixed -45 deg view at 30 deg tilt folded the elbow to -2.82 rad and the wrist hit the shoulder
 VIEW_AZIMUTH_STEP_DEG, VIEW_MIN_SEPARATION_DEG = 15.0, 60.0
 VIEW_MAX_JOINT_DEV_RAD, VIEW_MIN_ELBOW_RAD, VIEW_JOINT_SPEED = 0.4, -2.6, 0.3  # elbow: more negative = folded
-PROMPT, MIN_SCORE = "grommet", 0.3  # SAM 3 (plug_sam3: finds the white plug too)
+PROMPT, MIN_SCORE = "white round cap", 0.4  # SAM 3: 0.70 on the plug in a hole, 30 deg off ("grommet": nothing)
 MAX_TILT_DEG, MAX_OFFSET_M, MAX_RESIDUAL_PX = 25.0, 0.012, 3.0  # beyond any of these the fit is not used
 RIM_POINTS = 72
 
