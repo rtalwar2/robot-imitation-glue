@@ -109,6 +109,7 @@ PUSH_TOUCH_N = 3.0
 # wiggle push (Raman, 2026-12-10, for the big oval): the tool tip still moves straight along the hole normal, but the
 # stick's axis circles a cone around it (tip fixed at the cone's apex), no spin about the stick itself
 WIGGLE_DT = 0.008  # servoL period
+WIGGLE_SNAP_DROP_N = 6.0  # fused snap on the raw |F| during the wiggle (ripple 2-4 N; the round seat snap: 12 N)
 WIGGLE_RAMP_PERIODS = 1.0  # the cone angle grows from 0 over this many periods (no jump at the start)
 CHECK_VIEW_HEIGHT_M = 0.30  # camera above the hole after the push (tool still in hand)
 FINGER_TIMEOUT_S = 5.0
@@ -240,20 +241,27 @@ class SeatCues:
         self.history: list[tuple[float, float]] = []  # (depth, |F|)
         self.forces: list[tuple[float, float]] = []  # (t, |F|)
 
-    def __call__(self, t, f, depth):
+    def quiet(self):
+        """Before contact: the mic baseline."""
+        if len(self.recorder.rms_history) > 20:
+            self.baseline = float(np.median(self.recorder.rms_history[-200:]))
+
+    def __call__(self, t, f, depth, raw=None):
+        """`raw`: the unsmoothed |F| when `f` is averaged (wiggle): the fused snap uses it, with WIGGLE_SNAP_DROP_N."""
         rec = self.recorder
         self.peak = max(self.peak, f)
         self.history.append((depth, f))
-        self.forces.append((t, f))
-        if f < PUSH_TOUCH_N and len(rec.rms_history) > 20:
-            self.baseline = float(np.median(rec.rms_history[-200:]))
-        if f >= FUSED_MIN_N and self.baseline is not None:
+        snap_f, drop_n = (f, FUSED_DROP_N) if raw is None else (raw, WIGGLE_SNAP_DROP_N)
+        self.forces.append((t, snap_f))
+        if f < PUSH_TOUCH_N:
+            self.quiet()
+        if snap_f >= FUSED_MIN_N and self.baseline is not None:
             recent_peak = max(g for u, g in self.forces if u >= t - FUSED_PEAK_WINDOW_S)
             mic, i = 0.0, len(rec.rms_times) - 1
             while i >= 0 and rec.rms_times[i] >= t - FUSED_MIC_WINDOW_S:
                 mic, i = max(mic, rec.rms_history[i]), i - 1
-            if recent_peak - f >= FUSED_DROP_N and mic >= FUSED_MIC_RATIO * self.baseline:
-                return (f"snap: force {recent_peak:.1f} -> {f:.1f} N with a mic burst {mic:.0f} "
+            if recent_peak - snap_f >= drop_n and mic >= FUSED_MIC_RATIO * self.baseline:
+                return (f"snap: force {recent_peak:.1f} -> {snap_f:.1f} N with a mic burst {mic:.0f} "
                         f"({mic / self.baseline:.1f}x baseline)")  # fmt: skip
         if self.peak >= SNAP_MIN_N and f < self.peak - SNAP_DROP_N:
             return f"snap: force dropped {self.peak:.1f} -> {f:.1f} N"
@@ -695,6 +703,8 @@ def guarded_wiggle(ur_left, start_tips, normal, tip_offset, travel, speed, max_n
                 trace.append((time.time(), f, *pose[:3, 3], *wrench))
             recent = [(u, g) for u, g in recent if u > t - period] + [(t, f)]
             if t_touch is None:
+                if seat is not None and depth >= GRACE_M:
+                    seat.quiet()
                 touching = touching + 1 if f > PUSH_TOUCH_N else 0
                 if touching >= FORCE_SAMPLES:
                     t_touch = t
@@ -705,7 +715,7 @@ def guarded_wiggle(ur_left, start_tips, normal, tip_offset, travel, speed, max_n
                 if over >= FORCE_SAMPLES:
                     why = f"force {f:.1f} N"
                 elif seat is not None and t_touch is not None and t - t_touch > WIGGLE_RAMP_PERIODS * period:
-                    why = seat(time.time(), float(np.mean([g for _, g in recent])), depth)
+                    why = seat(time.time(), float(np.mean([g for _, g in recent])), depth, raw=f)
                 if why:
                     break
             control.waitPeriod(loop)
