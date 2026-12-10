@@ -126,7 +126,7 @@ WIGGLE_HOLD_WINDOW_S = 0.2  # the hold's |F| average (a whole period lags ~15 N 
 # EDGE_STEP_M apart, lighter than the first try
 EDGE_OFFSETS_M = (0.010, 0.009)  # the ring's half axes, along the plug's long and short axis
 EDGE_STEP_M = 0.005
-EDGE_FORCE_N = 40.0
+EDGE_FORCE_N = 50.0  # 60 seated but too hard, 40 not enough (Raman 2026-12-10)
 EDGE_START_M = 0.012  # tool tip above the sheet at the start of each push
 EDGE_LIFT_M = 0.025  # and between the pushes: straight up, across, straight down (12 mm dragged over the rubber)
 WIGGLE_SNAP_DROP_N = 6.0  # fused snap on the raw |F| during the wiggle (ripple 2-4 N; the round seat snap: 12 N)
