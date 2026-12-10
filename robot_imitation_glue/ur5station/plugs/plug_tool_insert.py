@@ -95,7 +95,7 @@ PUSH_START_M = 0.04  # tool tip above the sheet before the push
 PUSH_SPEED = 0.003
 SEAT_FORCE_N = 80.0  # stop pushing at this wrist force; --seat-force (demos: 57-97 N peak, median 75)
 # per plug type (Raman 2026-12-10: may differ per type); the UR protective-stopped at 69 N (round) and 76 N (oval)
-SEAT_FORCE_BY_TYPE = {"big_round_black": 65.0, "big_oval_black": 68.0}
+SEAT_FORCE_BY_TYPE = {"big_round_black": 65.0, "big_oval_black": 75.0}  # oval: Raman "press harder" (68 N: not in)
 PUSH_MAX_TRAVEL_M = 0.08  # position limit of the push from its start: only a backstop, the fingertips give way
 SNAP_MIN_N, SNAP_DROP_N = 15.0, 4.0  # after reaching SNAP_MIN_N, a drop of SNAP_DROP_N below the peak = snap
 PLATEAU_MIN_N, PLATEAU_WINDOW_M, PLATEAU_RISE_N = 30.0, 0.0015, 1.0  # above 30 N, < 1 N rise over 1.5 mm = seated
@@ -118,7 +118,7 @@ WIGGLE_FROM_N_RIB = 30.0
 # near the force limit the tip stops advancing but keeps wiggling (Raman 2026-12-10: the big oval snaps in one side
 # at ~53 N, the other needs more; just continue the motion): |F| averaged over a period held at this far below the
 # limit, for at most WIGGLE_HOLD_S; the plateau cue is off while holding (the force is flat by design)
-WIGGLE_HOLD_BELOW_N, WIGGLE_HOLD_S = 7.0, 6.0
+WIGGLE_HOLD_BELOW_N, WIGGLE_HOLD_S = 5.0, 6.0
 WIGGLE_HOLD_GAIN = 0.1  # advance speed factor per N below the hold force (1 = full speed at 10 N below)
 WIGGLE_HOLD_WINDOW_S = 0.2  # the hold's |F| average (a whole period lags ~15 N at 20 N/s: 68 N cap hit, 2026-12-10)
 WIGGLE_SNAP_DROP_N = 6.0  # fused snap on the raw |F| during the wiggle (ripple 2-4 N; the round seat snap: 12 N)
