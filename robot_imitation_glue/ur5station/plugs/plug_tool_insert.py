@@ -626,12 +626,43 @@ def tool_pose(ur_left, z_tips, xy, long_deg):
     return grasp_planning.tcp_pose(rot, xy, z_tips + tcp.FLANGE_TO_FINGERTIPS_M)
 
 
+class PlugLost(Exception):
+    """The plug is no longer between the fingertips (seen at the hole check)."""
+
+
+# a white plug against the sheet: "grommet" (grasp_plug) finds nothing; this scores 0.41-0.56 on held plugs in the
+# hole-check photos and nothing on the empty one (2026-12-10, 8 runs)
+HELD_PROMPT_WHITE = "white round cap"
+LOST_PLUG_RETRIES = 2  # a lost plug: back to the tray for another this many times
+
+
+def still_held(image, plug_type):
+    """True if a white plug sits between the fingertips in a wrist image (any arm pose: the fingers are rigid to the
+    camera). Only white is checked; other types return True (not validated in this view)."""
+    if plug_type != "white":
+        return True
+    from robot_imitation_glue.ur5station.plugs import grasp_plug, plug_sam3
+
+    x0, y0, x1, y1 = grasp_plug.HELD_ROI
+    for mask, _ in plug_sam3.masks(image[y0:y1, x0:x1], HELD_PROMPT_WHITE, grasp_plug.HELD_SAM3_THRESHOLD):
+        ys, xs = np.nonzero(np.asarray(mask))
+        if len(xs) < grasp_plug.HELD_MIN_AREA_PX:
+            continue
+        if np.hypot(xs.mean() + x0 - grasp_plug.HELD_PLUG_PX[0], ys.mean() + y0 - grasp_plug.HELD_PLUG_PX[1]) <= \
+                grasp_plug.HELD_MAX_OFFSET_PX:  # fmt: skip
+            return True
+    return False
+
+
 def verify_hole(ur_left, camera, tcp_to_camera, hole_pose, height, out_dir, log, q_ref, oval=False,
-                hole_radius=HOLE_RADIUS_M):
-    """Look straight down at the hole the tag predicts, move the hole pose onto the detected circle, hover again."""
+                hole_radius=HOLE_RADIUS_M, plug_type=None):
+    """Look straight down at the hole the tag predicts, move the hole pose onto the detected circle, hover again.
+    PlugLost if the plug is no longer in the fingers (a white plug fell during the moves, run 20261210_193812)."""
     dashboard.phase("hole check", "camera straight above the predicted hole")
     image, camera_pose = look_down(ur_left, camera, tcp_to_camera, hole_pose[:3, 3], HOLE_VIEW_HEIGHT_M, "hole_check",
                                    out_dir, q_ref)  # fmt: skip
+    if plug_type is not None and not still_held(image, plug_type):
+        raise PlugLost("the plug is no longer between the fingertips (hole check photo)")
     corrected, offset, vis, major_axis = check_hole(image, camera_pose, camera.intrinsics_matrix(), hole_pose, oval,
                                                      hole_radius)
     cv2.imwrite(str(out_dir / "hole_check_found.png"), vis)
@@ -1134,12 +1165,23 @@ def main():
             log["hole_check"] = check
             dashboard.phase("resume", f"plug on the checked hole from {args.resume}")
         else:
-            if not pick_lube_hover.run_to_hover(ur_left, camera, gripper, setup, args, log, confirm_phases=False,
-                                                finger=reader):
-                return
-            hole_pose = verify_hole(ur_left, camera, tcp_to_camera, np.array(log["hole_pose_in_base"]), args.height,
-                                    out_dir, log, q_hole, oval=args.type in OVAL_TYPES,
-                                    hole_radius=HOLE_RADIUS_BY_TYPE.get(args.type, HOLE_RADIUS_M))  # fmt: skip
+            for attempt in range(LOST_PLUG_RETRIES + 1):
+                if not pick_lube_hover.run_to_hover(ur_left, camera, gripper, setup, args, log, confirm_phases=False,
+                                                    finger=reader):
+                    return
+                try:
+                    hole_pose = verify_hole(ur_left, camera, tcp_to_camera, np.array(log["hole_pose_in_base"]),
+                                            args.height, out_dir, log, q_hole, oval=args.type in OVAL_TYPES,
+                                            hole_radius=HOLE_RADIUS_BY_TYPE.get(args.type, HOLE_RADIUS_M),
+                                            plug_type=args.type)  # fmt: skip
+                    break
+                except PlugLost as lost:
+                    log.setdefault("plugs_lost", []).append(str(lost))
+                    if attempt == LOST_PLUG_RETRIES:
+                        raise SystemExit(f"{lost}: lost {attempt + 1} plugs, stopped")
+                    dashboard.phase("hole check", f"{lost}: back to the tray for another plug")
+                    gripper_to(gripper, DROP_OPEN_M)
+                    go_home(ur_left)
             drop_plug(ur_left, gripper, hole_pose, log)
         log["hole_pose_used"] = hole_pose.tolist()
         if args.look_plug:  # also on --resume (the plug lies on the hole; from home the joint move to its hover)
