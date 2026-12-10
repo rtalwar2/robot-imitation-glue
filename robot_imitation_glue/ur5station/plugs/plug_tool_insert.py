@@ -26,6 +26,8 @@ Everything is logged to the Rerun dashboard (phases, wrist camera, TCP, wrist fo
 
 import argparse
 import json
+import sys
+import signal
 import threading
 import time
 from pathlib import Path
@@ -946,6 +948,7 @@ def main():
                         help="log.json of a run whose plug lies on the checked hole: start at the tool")  # fmt: skip
     args = parser.parse_args()
     globals().update(TOOLS[args.tool])
+    signal.signal(signal.SIGTERM, lambda *_: sys.exit("stopped (SIGTERM)"))  # still runs finally: log.json
     if args.seat_force is None:
         args.seat_force = SEAT_FORCE_BY_TYPE.get(args.type, SEAT_FORCE_N)
     setup = pick_lube_hover.load_setup(args)
