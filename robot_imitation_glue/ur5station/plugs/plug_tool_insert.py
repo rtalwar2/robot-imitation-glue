@@ -95,7 +95,7 @@ PUSH_START_M = 0.04  # tool tip above the sheet before the push
 PUSH_SPEED = 0.003
 SEAT_FORCE_N = 80.0  # stop pushing at this wrist force; --seat-force (demos: 57-97 N peak, median 75)
 # per plug type (Raman 2026-12-10: may differ per type); the UR protective-stopped at 69 N (round) and 76 N (oval)
-SEAT_FORCE_BY_TYPE = {"big_round_black": 65.0, "big_oval_black": 75.0}  # oval: Raman "press harder" (68 N: not in)
+SEAT_FORCE_BY_TYPE = {"white": 65.0, "big_round_black": 65.0, "big_oval_black": 75.0}  # oval: Raman "press harder" (68 N: not in)
 PUSH_MAX_TRAVEL_M = 0.08  # position limit of the push from its start: only a backstop, the fingertips give way
 SNAP_MIN_N, SNAP_DROP_N = 15.0, 4.0  # after reaching SNAP_MIN_N, a drop of SNAP_DROP_N below the peak = snap
 PLATEAU_MIN_N, PLATEAU_WINDOW_M, PLATEAU_RISE_N = 30.0, 0.0015, 1.0  # above 30 N, < 1 N rise over 1.5 mm = seated
@@ -143,6 +143,7 @@ Q_HOLES = {  # per hole: camera 0.25 m above it
     4: np.array([-0.259, -2.093, -1.316, -1.303, 1.395, 1.535]),  # hole4_top
     3: np.array([-0.404, -1.569, -2.198, -0.888, 1.403, 1.219]),  # hole3_view
     1: np.array([-2.117, -1.997, -1.47, -1.215, 1.398, 1.375]),  # IK seeded at home, elbow-up like hole 4 (2026-12-10)
+    5: np.array([-0.315, -1.534, -2.232, -0.775, 1.634, -0.345]),  # white; IK seeded at hole 3 (0.23 rad), 2026-12-10
 }
 MAX_JOINT_DEV_RAD = 1.0  # base..wrist 2 vs the reference; wrist 3 (the gripper's yaw) is free
 
