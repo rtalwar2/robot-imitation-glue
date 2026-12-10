@@ -83,7 +83,7 @@ def _align(ur_left, tips, lever, n, travel, max_n, home, trace):
             if rate > ALIGN_MAX_RATE:
                 omega *= ALIGN_MAX_RATE / rate
             # re-orthonormalised every step: airo SE3 refuses a rotation drifted by the products (20 steps)
-            turned = (Rotation.from_rotvec(omega * ALIGN_DT) * Rotation.from_matrix(rot)).as_matrix()
+            turned = Rotation.from_matrix(Rotation.from_rotvec(omega * ALIGN_DT).as_matrix() @ rot).as_matrix()
             if np.arccos(np.clip(turned[:, 2] @ down, -1, 1)) <= ALIGN_MAX_TILT:
                 rot = turned
             tip = tip + rot[:, 2] * ALIGN_SPEED * ALIGN_DT
