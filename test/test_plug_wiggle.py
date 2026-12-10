@@ -1,7 +1,7 @@
 import numpy as np
 from scipy.spatial.transform import Rotation
 
-from robot_imitation_glue.ur5station.plugs.plug_tool_insert import WIGGLE_RAMP_PERIODS, wiggle_pose
+from robot_imitation_glue.ur5station.plugs.plug_tool_insert import TOOL_TIP_OFFSET_XY_M, WIGGLE_RAMP_PERIODS, wiggle_pose
 
 
 def _start():
@@ -14,10 +14,11 @@ def _start():
 def test_tip_on_the_line_and_cone_angle():
     start, off, speed, deg, period = _start(), 0.055, 0.003, 3.0, 1.5
     normal = -start[:3, 2]
-    tip0 = start[:3, 3] + start[:3, 2] * off
+    lever = np.array([*TOOL_TIP_OFFSET_XY_M, off])  # the real tip, off the gripper axis
+    tip0 = start[:3, 3] + start[:3, :3] @ lever
     for t in np.linspace(0, 6, 61):
         pose = wiggle_pose(start, normal, off, t, speed, deg, period)
-        tip = pose[:3, 3] + pose[:3, 2] * off
+        tip = pose[:3, 3] + pose[:3, :3] @ lever
         np.testing.assert_allclose(tip, tip0 - normal * speed * t, atol=1e-9)
         tilt = np.degrees(np.arccos(np.clip(pose[:3, 2] @ start[:3, 2], -1, 1)))
         want = deg * min(1.0, t / (WIGGLE_RAMP_PERIODS * period))

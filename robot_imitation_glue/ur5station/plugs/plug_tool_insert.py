@@ -79,6 +79,8 @@ TOOL_PULL_M = 0.075
 TOOL_MIN_TAXEL_RISE = 40.0  # base-0 mean rise on closing that confirms the grip
 TOOL_SLIP_FRACTION = 0.25  # pull stops if the median of 5 base-0 means falls below open + this * (closed - open)
 TOOL_TIP_BELOW_FINGERTIPS_M = 0.055  # tip 54 mm below the flange top + 1 mm lift
+# the tip vs the gripper axis (fingertip frame x, y): wrist video at the push start, 3 runs, +-1 mm (2026-12-10)
+TOOL_TIP_OFFSET_XY_M = (-0.001, -0.0035)
 TOOL_BACK_TOUCH_N = 3.0  # put back: open as soon as the pin touches the holder (Raman: dropping it is fine)
 TOOL_BACK_SPEED = 0.005
 TOOL_BACK_FREE_ABOVE_M = 0.060  # fast down to this far above the flap height (tip ~9 mm above the holder)
@@ -704,7 +706,8 @@ def wiggle_pose(start_tips, normal, tip_offset, t, speed, deg, period, t_wiggle=
     """Fingertip pose at time t of the wiggle push: the tip (tip_offset along the fingertips' z) moves along -normal
     at `speed`; the fingertips' frame is tilted by `deg` about an axis that turns around the stick once per `period`.
     `t_wiggle`: time since the wiggle started (default t; negative or None before contact = no tilt)."""
-    tip = start_tips[:3, 3] + start_tips[:3, 2] * tip_offset - normal * speed * t
+    lever = np.array([*TOOL_TIP_OFFSET_XY_M, tip_offset])  # fingertips -> tip
+    tip = start_tips[:3, 3] + start_tips[:3, :3] @ lever - normal * speed * t
     tw = max(0.0, t if t_wiggle is None else t_wiggle)
     ramp = min(1.0, tw / (WIGGLE_RAMP_PERIODS * period))
     phase = 2 * np.pi * tw / period
@@ -713,7 +716,7 @@ def wiggle_pose(start_tips, normal, tip_offset, t, speed, deg, period, t_wiggle=
     rot = Rotation.from_rotvec(axis * np.radians(deg) * ramp).as_matrix() @ start_tips[:3, :3]
     pose = np.eye(4)
     pose[:3, :3] = rot
-    pose[:3, 3] = tip - rot[:, 2] * tip_offset
+    pose[:3, 3] = tip - rot @ lever
     return pose
 
 
@@ -863,6 +866,7 @@ def push_plug(ur_left, hole_pose, seat_force, reader, out_dir, log, q_ref, rib_a
     if rib_axis is not None:  # the slot (along tool y, across the fingers) along the plug's rubber bar
         start = align_yaw(start, rib_axis)
         dashboard.phase("seat", "gripper turned so the tip's slot lies along the plug's rubber bar")
+    start[:3, 3] -= start[:3, :2] @ np.asarray(TOOL_TIP_OFFSET_XY_M)  # the tip, not the gripper axis, on the hole
     approach(ur_left, tcp.flange(start), q_ref)
     # force-limited; the position limit is only a backstop (the soft fingertips give way under the load)
     end = tcp.flange(along_normal(start, hole_pose, -PUSH_MAX_TRAVEL_M))
