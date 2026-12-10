@@ -872,7 +872,8 @@ def push_edges(ur_left, hole_pose, start, rib_axis, log):
     move_direct(ur_left, tcp.flange(along_normal(start, hole_pose, 0.0)))
 
 
-def push_sides(ur_left, hole_pose, start, rib_axis, log, seat_force, wiggle):
+def push_sides(ur_left, hole_pose, start, rib_axis, log, seat_force, wiggle, offset=SIDE_OFFSET_M,
+               from_n=WIGGLE_FROM_N_RIB):
     """The centre push's wiggle push (to WIGGLE_FROM_N_RIB straight, then the wiggle and the hold) at both ends of the
     rubber bar, SIDE_OFFSET_M from the centre along the short axis; up to EDGE_LIFT_M between them."""
     normal = hole_pose[:3, 2] / np.linalg.norm(hole_pose[:3, 2])
@@ -882,13 +883,13 @@ def push_sides(ur_left, hole_pose, start, rib_axis, log, seat_force, wiggle):
     log["sides"] = []
     for name, sign in (("bar end +", 1.0), ("bar end -", -1.0)):
         above = np.array(start, float)
-        above[:3, 3] += short * sign * SIDE_OFFSET_M
+        above[:3, 3] += short * sign * offset
         low = along_normal(above, hole_pose, -(PUSH_START_M - EDGE_START_M))
         high = along_normal(above, hole_pose, -(PUSH_START_M - EDGE_LIFT_M))
         move_direct(ur_left, tcp.flange(high))
         move_direct(ur_left, tcp.flange(low))
         why, peak = guarded_wiggle(ur_left, low, normal, tip_offset, PUSH_MAX_TRAVEL_M, PUSH_SPEED, seat_force,
-                                   wiggle[0], wiggle[1], wiggle_from_n=WIGGLE_FROM_N_RIB)  # fmt: skip
+                                   wiggle[0], wiggle[1], wiggle_from_n=from_n)  # fmt: skip
         tip = sheet_holes.height_above_hole(hole_pose, tcp.fingertips(ur_left.get_tcp_pose())[:3, 3]) - tip_offset
         dashboard.phase("seat", f"{name}: {why or 'travel limit'}, tip at {tip * 1000:.1f} mm, peak {peak:.1f} N")
         log["sides"].append({"side": name, "stop": why, "peak_n": peak, "tip_above_sheet_m": tip})
@@ -997,6 +998,7 @@ def align_push(ur_left, hole_pose, start, seat_force, reader, out_dir, log, aim=
 
 
 FINISH_SIDE_MM, FINISH_PRESS_N, FINISH_FINAL_N, FINISH_CONE_DEG = 4.0, 60.0, 68.0, 10.0
+FINISH_CONE_FROM_N = 40.0  # --finish-sides: straight to this, then the cone (Raman: same speed as the central push)
 
 
 def finish_script(hole_pose, rib_axis):
@@ -1043,9 +1045,21 @@ def push_plug(ur_left, hole_pose, seat_force, reader, out_dir, log, q_ref, rib_a
     if align:
         align_push(ur_left, hole_pose, start, seat_force, reader, out_dir, log, aim=aim, wiggle=wiggle,
                    then_manual=manual or finish)  # fmt: skip
-        if not manual and not finish:
+        if finish:  # both ends of the short axis: the wiggle push, level, at the central push's speed
+            side_start = sheet_holes.hover_pose(hole_pose, start, PUSH_START_M + tip_offset)
+            side_start[:3, 3] = hole_pose[:3, 3] + hole_pose[:3, 2] / np.linalg.norm(hole_pose[:3, 2]) * (
+                PUSH_START_M + tip_offset)  # fmt: skip
+            side_start[:3, 3] -= side_start[:3, :2] @ np.asarray(TOOL_TIP_OFFSET_XY_M)
+            move_direct(ur_left, tcp.flange(start))
+            move_direct(ur_left, tcp.flange(side_start))
+            period = (wiggle[1] if wiggle else 1.5) * FINISH_CONE_DEG / (wiggle[0] if wiggle else 3.0)  # same rate
+            push_sides(ur_left, hole_pose, side_start, rib_axis if rib_axis is not None else hole_pose[:3, 0], log,
+                       FINISH_FINAL_N, (FINISH_CONE_DEG, period), offset=FINISH_SIDE_MM / 1000,
+                       from_n=FINISH_CONE_FROM_N)  # fmt: skip
             return
-    if manual or finish:  # agent in the loop (manual_push), or the scripted finish
+        if not manual:
+            return
+    if manual:  # agent in the loop: one guarded step per command (manual_push)
         from robot_imitation_glue.ur5station.plugs import manual_push
 
         dashboard.phase("seat", f"manual push: waiting for commands in {manual_push.MANUAL_DIR}")
@@ -1053,7 +1067,7 @@ def push_plug(ur_left, hole_pose, seat_force, reader, out_dir, log, q_ref, rib_a
         with FingerRecorder(reader) as recorder:
             time.sleep(1.0)
             manual_push.run(ur_left, camera, hole_pose, start, [*TOOL_TIP_OFFSET_XY_M, tip_offset], recorder, trace, log,
-                            script=finish_script(hole_pose, rib_axis) if finish else None)  # fmt: skip
+                            script=None)
         recorder.save(out_dir / ("push_sensors_manual.npz" if align else "push_sensors.npz"), trace)
         move_direct(ur_left, tcp.flange(start))
         return
