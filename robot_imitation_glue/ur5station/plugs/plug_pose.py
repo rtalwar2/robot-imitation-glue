@@ -22,7 +22,9 @@ from scipy.optimize import least_squares
 
 HEAD_RADIUS_M = 0.01175  # white plug head, 23.5 mm
 HEAD_ABOVE_HOLE_M = 0.008  # first guess of the rim above the hole plane (dropped, not pushed)
-VIEW_TILT_DEG, VIEW_DISTANCE_M = 25.0, 0.25  # 25 cm keeps the fingertips >= ~5 cm above the sheet
+VIEW_TILT_DEG, VIEW_DISTANCE_M = 25.0, 0.30  # 2026-12-10: from 25 cm the gripper hit the sheet next to hole 2
+# every corner of a box around the fingertips (+-5 cm, the gripper's fingers and pads) this far above the hole plane
+GRIPPER_BOX_M, FLANGE_TO_FINGERTIPS_M, VIEW_MIN_CLEARANCE_M = 0.05, 0.193, 0.10
 # views are searched (azimuth steps from the hover heading), kept only if their IK is near the hole's hover joints:
 # 2026-12-10 a fixed -45 deg view at 30 deg tilt folded the elbow to -2.82 rad and the wrist hit the shoulder
 VIEW_AZIMUTH_STEP_DEG, VIEW_MIN_SEPARATION_DEG = 15.0, 60.0
@@ -149,13 +151,24 @@ def usable(result):
     return None
 
 
-def plan_views(ur_left, tcp_to_camera, target, normal, heading, q_ref):
+def clearance(flange, hole_pose):
+    """Lowest corner of the box around the fingertips, height above the hole plane (m)."""
+    n = hole_pose[:3, 2] / np.linalg.norm(hole_pose[:3, 2])
+    b = GRIPPER_BOX_M
+    corners = [flange[:3, 3] + flange[:3, :3] @ [x, y, z] for x in (-b, b) for y in (-b, b)
+               for z in (FLANGE_TO_FINGERTIPS_M - 2 * b, FLANGE_TO_FINGERTIPS_M + 0.01)]  # fmt: skip
+    return min(float((c - hole_pose[:3, 3]) @ n) for c in corners)
+
+
+def plan_views(ur_left, tcp_to_camera, target, normal, heading, q_ref, hole_pose):
     """Two view joint configurations: every azimuth step whose IK is within VIEW_MAX_JOINT_DEV_RAD of `q_ref` on base..wrist
     2, with the elbow no more folded than VIEW_MIN_ELBOW_RAD; the pair furthest apart (>= VIEW_MIN_SEPARATION_DEG)
     and then closest to `q_ref`. Returns [(azimuth, q), (azimuth, q)] or None."""
     ok = []
     for azimuth in np.arange(-180.0, 180.0, VIEW_AZIMUTH_STEP_DEG):
         flange = view_pose(target, normal, heading, azimuth) @ np.linalg.inv(tcp_to_camera)
+        if clearance(flange, hole_pose) < VIEW_MIN_CLEARANCE_M:
+            continue
         try:
             q = np.asarray(ur_left.inverse_kinematics(flange, [float(v) for v in q_ref]), float)
         except Exception:
@@ -184,7 +197,7 @@ def look(ur_left, camera, tcp_to_camera, hole_pose, q_ref, out_dir):
     if np.abs(np.asarray(ur_left.get_joint_configuration()) - q_ref).max() > 0.05:
         return {"error": "not at the hole's hover joints: not moving"}
     heading = (ur_left.get_tcp_pose() @ tcp_to_camera)[:3, 0]
-    views = plan_views(ur_left, tcp_to_camera, target, n0, heading, q_ref)
+    views = plan_views(ur_left, tcp_to_camera, target, n0, heading, q_ref, hole_pose)
     if views is None:
         return {"error": "no two safe views near the hover joints: not moving"}
     images, poses, contours = [], [], []
@@ -245,7 +258,8 @@ def main():
         hover = np.eye(4)
         hover[:3, :3], hover[:3, 3] = Rotation.from_rotvec(fk[3:]).as_matrix(), fk[:3]
         heading = (hover @ tcp_to_camera)[:3, 0]
-        views = plan_views(ur_left, tcp_to_camera, hole_pose[:3, 3] + HEAD_ABOVE_HOLE_M * n0, n0, heading, q_ref)
+        views = plan_views(ur_left, tcp_to_camera, hole_pose[:3, 3] + HEAD_ABOVE_HOLE_M * n0, n0, heading, q_ref,
+                           hole_pose)
         for azimuth, q in views or []:
             print(f"azimuth {azimuth:5.0f}: joints {np.round(q, 2).tolist()}, max dev {np.abs(q - q_ref)[:5].max():.2f} rad")
         print("no safe pair" if views is None else "")
