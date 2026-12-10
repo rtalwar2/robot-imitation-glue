@@ -192,13 +192,14 @@ def load_setup(args):
     }
 
 
-def run_to_hover(ur_left, camera, gripper, setup, args, log, at_home=None, confirm_phases=True):  # noqa: C901
+def run_to_hover(ur_left, camera, gripper, setup, args, log, at_home=None, confirm_phases=True, finger=None):  # noqa: C901
     """Phases 1-4: pick a plug of args.type, lubricate it, find the sheet, hover above the target hole.
 
     Each phase waits for Enter; with confirm_phases=False (the caller confirmed the whole cycle) none does, the grasp
     plan goes ahead after a short look, a steadily found tag is accepted and the hover move is not asked for. An
     unconfirmed hold, a tag that is not found and an unreachable hover still ask. Returns True when ur_left hovers above the hole holding the plug, False if the
-    operator stopped before that (the arm then stays where it is)."""
+    operator stopped before that (the arm then stays where it is). `finger`: a finger_ipc.FingerReader for the hold vote
+    (camera + taxels + mic); without it the camera decides alone."""
     hole, hole_index, tcp_to_camera = setup["hole"], setup["hole"]["index"], setup["tcp_to_camera"]
     log.update({"plug_type": args.type, "target_hole": hole_index, "hover_height_m": args.height})
 
@@ -207,7 +208,7 @@ def run_to_hover(ur_left, camera, gripper, setup, args, log, at_home=None, confi
         wait_enter("phase 1/4: pick the plug (plate view, then the plan window)")
     held = grasp_plug.pick(
         ur_left, camera, gripper, tcp_to_camera, setup["plate_view_joints"], args.type, args.number,
-        args.lift_black, args.lift_white, require_type=True, auto=not confirm_phases,
+        args.lift_black, args.lift_white, require_type=True, auto=not confirm_phases, finger=finger,
     )  # fmt: skip
     log["held_confirmed"] = held
     if held is None:

@@ -963,7 +963,7 @@ def main():
     if args.holding:
 
         def already_held(ur_left, camera, gripper, tcp_to_camera, plate_view_joints, plug_type, number, lift_black,
-                         lift_white, plan_only=False, require_type=False, auto=False):  # fmt: skip
+                         lift_white, plan_only=False, require_type=False, auto=False, finger=None):  # fmt: skip
             return True  # run_to_hover: the plug is already in the gripper
 
         setattr(grasp_plug, "pick", already_held)
@@ -990,7 +990,8 @@ def main():
             log["hole_check"] = check
             dashboard.phase("resume", f"plug on the checked hole from {args.resume}")
         else:
-            if not pick_lube_hover.run_to_hover(ur_left, camera, gripper, setup, args, log, confirm_phases=False):
+            if not pick_lube_hover.run_to_hover(ur_left, camera, gripper, setup, args, log, confirm_phases=False,
+                                                finger=reader):
                 return
             hole_pose = verify_hole(ur_left, camera, tcp_to_camera, np.array(log["hole_pose_in_base"]), args.height,
                                     out_dir, log, q_hole, oval=args.type in OVAL_TYPES,
