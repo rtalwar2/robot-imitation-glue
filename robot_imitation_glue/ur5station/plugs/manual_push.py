@@ -60,7 +60,7 @@ def _guarded(ur_left, flange_target, max_n, trace):
 def _align(ur_left, tips, lever, n, travel, max_n, home, trace):
     """The `align` servo push; returns (why, peak, note)."""
     control, receive = ur_left.rtde_control, ur_left.rtde_receive
-    rot, tip = tips[:3, :3].copy(), tips[:3, 3] + tips[:3, :3] @ lever
+    rot, tip = Rotation.from_matrix(tips[:3, :3]).as_matrix(), tips[:3, 3] + tips[:3, :3] @ lever
     down = -n
     filt, peak, why, over, done_m = None, 0.0, None, 0, 0.0
     try:
@@ -82,7 +82,8 @@ def _align(ur_left, tips, lever, n, travel, max_n, home, trace):
             rate = np.linalg.norm(omega)
             if rate > ALIGN_MAX_RATE:
                 omega *= ALIGN_MAX_RATE / rate
-            turned = Rotation.from_rotvec(omega * ALIGN_DT).as_matrix() @ rot
+            # re-orthonormalised every step: airo SE3 refuses a rotation drifted by the products (20 steps)
+            turned = (Rotation.from_rotvec(omega * ALIGN_DT) * Rotation.from_matrix(rot)).as_matrix()
             if np.arccos(np.clip(turned[:, 2] @ down, -1, 1)) <= ALIGN_MAX_TILT:
                 rot = turned
             tip = tip + rot[:, 2] * ALIGN_SPEED * ALIGN_DT
@@ -240,7 +241,7 @@ def run(ur_left, camera, hole_pose, start, lever, recorder, trace, log):
                 done = True
             elif verb != "status":
                 note = f"unknown command {verb}"
-        except (IndexError, ValueError):
-            note = "bad arguments"
+        except (IndexError, ValueError) as error:
+            note = f"error: {error!r}"
         time.sleep(0.3)
         report(cid, verb, why, peak, note, a0, k0, t0, r0)
