@@ -84,8 +84,9 @@ HOLE_SEARCH_PX = 90
 HOLE_MAX_CORRECTION_M = 0.010  # hole 4 was 2.4-4.1 mm off the tag's prediction, hole 3 6.7 mm
 OVAL_TYPES = ("small_oval_black", "big_oval_black")
 RIB_TYPES = ("big_oval_black",)  # rubber bar across the opening along the minor axis: the tip's slot goes along it
-OVAL_AREA_MM2 = (90.0, 300.0)  # small oval hole: 12.6 x 16.1 mm, 164 mm2 (hole3_view)
-OVAL_MIN_ASPECT = 1.1
+HOLE_PROMPT, HOLE_MIN_SCORE = "hole", 0.5  # SAM 3; screw holes and the raised rings scored <= 0.43 (2026-12-10)
+OVAL_AREA_MM2 = (90.0, 600.0)  # small oval hole: 12.6 x 16.1 mm, 164 mm2 (hole3_view); big (hole 1): 20.9 x 24.4
+OVAL_MIN_ASPECT, OVAL_MAX_ASPECT = 1.1, 1.6
 # push
 PUSH_START_M = 0.04  # tool tip above the sheet before the push
 PUSH_SPEED = 0.003
@@ -106,6 +107,7 @@ Q_HOLDER = np.array([-3.201, -1.187, -2.242, -1.282, 1.758, -1.575])  # camera 0
 Q_HOLES = {  # per hole: camera 0.25 m above it
     4: np.array([-0.259, -2.093, -1.316, -1.303, 1.395, 1.535]),  # hole4_top
     3: np.array([-0.404, -1.569, -2.198, -0.888, 1.403, 1.219]),  # hole3_view
+    1: np.array([-2.117, -1.997, -1.47, -1.215, 1.398, 1.375]),  # IK seeded at home, elbow-up like hole 4 (2026-12-10)
 }
 MAX_JOINT_DEV_RAD = 1.0  # base..wrist 2 vs the reference; wrist 3 (the gripper's yaw) is free
 
@@ -420,13 +422,17 @@ def locate_tool(image, camera_pose, intrinsics):
     return np.array(TOOL_XY), deg
 
 
-def find_oval(gray, predicted, mm_per_px):
-    """(centre px, (minor, major) mm, major-axis angle deg in the image) of the dark oval blob nearest `predicted`."""
-    half = int(HOLE_SEARCH_PX + 40)
-    x0, y0 = max(0, int(predicted[0]) - half), max(0, int(predicted[1]) - half)
-    roi = cv2.GaussianBlur(gray[y0 : int(predicted[1]) + half, x0 : int(predicted[0]) + half], (5, 5), 0)
-    _, dark = cv2.threshold(roi, 0, 255, cv2.THRESH_BINARY_INV + cv2.THRESH_OTSU)
-    contours, _ = cv2.findContours(dark, cv2.RETR_EXTERNAL, cv2.CHAIN_APPROX_NONE)
+def find_oval(image, predicted, mm_per_px):
+    """(centre px, (minor, major) mm, major-axis angle deg in the image) of the oval hole nearest `predicted`: SAM 3
+    "hole" masks (0.95 on holes 1 and 3; no colour or brightness thresholds: hole 1 shows the bright floor, hole 3 is
+    dark), filtered by size and shape."""
+    from robot_imitation_glue.ur5station.plugs import plug_sam3
+
+    contours = []
+    for mask, _ in plug_sam3.masks(image, HOLE_PROMPT, HOLE_MIN_SCORE):
+        cs, _ = cv2.findContours((mask > 0).astype(np.uint8), cv2.RETR_EXTERNAL, cv2.CHAIN_APPROX_NONE)
+        if cs:
+            contours.append(max(cs, key=cv2.contourArea))
     found = []
     for contour in contours:
         area = cv2.contourArea(contour) * mm_per_px**2
@@ -434,10 +440,10 @@ def find_oval(gray, predicted, mm_per_px):
             continue
         (cx, cy), (w, h), angle = cv2.fitEllipse(contour)
         minor, major = sorted((w * mm_per_px, h * mm_per_px))
-        if major / minor < OVAL_MIN_ASPECT:
+        if not OVAL_MIN_ASPECT <= major / minor <= OVAL_MAX_ASPECT:
             continue
         major_angle = angle + 90.0 if h > w else angle  # fitEllipse: `angle` is the direction of the w axis
-        found.append((np.array([cx + x0, cy + y0]), (minor, major), major_angle))
+        found.append((np.array([cx, cy]), (minor, major), major_angle))
     found = [f for f in found if np.hypot(*(f[0] - predicted)) < HOLE_SEARCH_PX]
     return min(found, key=lambda f: float(np.hypot(*(f[0] - predicted)))) if found else None
 
@@ -455,7 +461,7 @@ def check_hole(image, camera_pose, intrinsics, hole_pose, oval=False):
     major_axis = None
     if oval:
         mm_per_px = in_camera[2] / intrinsics[0, 0] * 1000.0
-        hit = find_oval(gray, predicted, mm_per_px)
+        hit = find_oval(image, predicted, mm_per_px)
         if hit is None:
             raise SystemExit("hole check: no oval hole near the predicted hole; stopped")
         px, (minor, major), angle = hit
