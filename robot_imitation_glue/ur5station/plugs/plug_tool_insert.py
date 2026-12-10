@@ -109,9 +109,10 @@ PUSH_TOUCH_N = 3.0
 # wiggle push (Raman, 2026-12-10, for the big oval): the tool tip still moves straight along the hole normal, but the
 # stick's axis circles a cone around it (tip fixed at the cone's apex), no spin about the stick itself
 WIGGLE_DT = 0.008  # servoL period
-# big oval: its middle rubber ridge clicks into the tip's slot at ~20 N (mic 22x, |F| 22 -> 2 N; Raman 2026-12-10).
-# That is not the seat: push straight until that click, then wiggle (or from this force without a click)
-ENGAGE_MAX_N = 30.0
+# big oval: push straight to this force, then wiggle (Raman 2026-12-10: wiggling from the touch was too soon). Its
+# middle rubber ridge may click into the tip's slot on the way (only with a slight misalignment: mic 22x, |F| 22 -> 2 N)
+# - not the seat, and no cue counts before the wiggle
+WIGGLE_FROM_N_RIB = 30.0
 WIGGLE_SNAP_DROP_N = 6.0  # fused snap on the raw |F| during the wiggle (ripple 2-4 N; the round seat snap: 12 N)
 WIGGLE_RAMP_PERIODS = 1.0  # the cone angle grows from 0 over this many periods (no jump at the start)
 CHECK_VIEW_HEIGHT_M = 0.30  # camera above the hole after the push (tool still in hand)
@@ -676,12 +677,12 @@ def wiggle_pose(start_tips, normal, tip_offset, t, speed, deg, period, t_wiggle=
 
 
 def guarded_wiggle(ur_left, start_tips, normal, tip_offset, travel, speed, max_n, deg, period, trace=None, seat=None,
-                   engage=False):
+                   wiggle_from_n=PUSH_TOUCH_N):
     """The wiggle push with servoL, stopped like guarded_linear. Straight until the tip touches (PUSH_TOUCH_N,
     FORCE_SAMPLES in a row: in the air the wiggle alone gives ~3 N of inertia), then the cone grows over
     WIGGLE_RAMP_PERIODS (Raman 2026-12-10). Depth = the tip's progress along -normal (the flange circles); the cues get
-    |F| averaged over the last wiggle period (the wiggle makes |F| ripple). engage: the wiggle waits for the rib's
-    click into the slot (mic >= CLICK_RATIO x baseline after the touch) or ENGAGE_MAX_N."""
+    |F| averaged over the last wiggle period (the wiggle makes |F| ripple). The wiggle starts at `wiggle_from_n`
+    (FORCE_SAMPLES in a row; default: the touch)."""
     control, receive = ur_left.rtde_control, ur_left.rtde_receive
     control.zeroFtSensor()
     time.sleep(0.2)
@@ -710,15 +711,10 @@ def guarded_wiggle(ur_left, start_tips, normal, tip_offset, travel, speed, max_n
             if t_touch is None:
                 if seat is not None and depth >= GRACE_M and f < PUSH_TOUCH_N:
                     seat.quiet()
-                touching = touching + 1 if f > PUSH_TOUCH_N else 0
-                click = False
-                if engage and touching >= FORCE_SAMPLES and seat is not None and seat.baseline is not None:
-                    rms = seat.recorder.rms_history
-                    click = bool(rms) and rms[-1] >= max(CLICK_RATIO * seat.baseline, CLICK_MIN_RMS)
-                if touching >= FORCE_SAMPLES and (not engage or click or f >= ENGAGE_MAX_N):
+                touching = touching + 1 if f > max(wiggle_from_n, PUSH_TOUCH_N) else 0
+                if touching >= FORCE_SAMPLES:
                     t_touch = t
-                    how = "rib clicked into the slot" if click else ("touched" if not engage else "no rib click")
-                    dashboard.phase("seat", f"{how} at {f:.1f} N: wiggle starts")
+                    dashboard.phase("seat", f"{f:.1f} N: wiggle starts")
             if depth >= GRACE_M:
                 peak = max(peak, f)
                 over = over + 1 if f > max_n else 0
@@ -755,7 +751,7 @@ def push_plug(ur_left, hole_pose, seat_force, reader, out_dir, log, q_ref, rib_a
         if wiggle:  # (cone half-angle deg, period s)
             why, peak = guarded_wiggle(ur_left, start, hole_pose[:3, 2], tip_offset, PUSH_MAX_TRAVEL_M, PUSH_SPEED,
                                        seat_force, wiggle[0], wiggle[1], trace=trace, seat=seat,
-                                       engage=rib_axis is not None)  # fmt: skip
+                                       wiggle_from_n=WIGGLE_FROM_N_RIB if rib_axis is not None else PUSH_TOUCH_N)  # fmt: skip
         else:
             why, peak = guarded_linear(ur_left, end, PUSH_SPEED, seat_force, trace=trace, seat=seat)
         time.sleep(0.5)  # what happens right after the stop
