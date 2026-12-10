@@ -50,23 +50,20 @@ DROP_HEIGHT_M = 0.006  # fingertips above the sheet when the plug is let go (plu
 DROP_SPEED = 0.01
 DROP_MAX_N = 10.0
 DROP_OPEN_M = 0.045
-# tool stick v2 (32x16x5 flange, 16x16x15 handle, 50 mm pin) in its holder, 2026-12-09
-TOOL_XY = (
-    -0.3291,
-    -0.0204,
-)  # the holder's hole = the stick's centre: mean of 7 camera detections (+-1.5 mm), 2026-12-09.
+# tool stick v3, yellow (32x20x4 flange, 16x20x30 handle, 54 mm shaft to a slotted 12 mm tip), 2026-12-10
+TOOL_XY = (-0.3106, 0.0608)  # the holder's centre: mean of the stick box, holder box and screw heads (+-1.5 mm)
 # The grasp uses this fixed centre; the camera gives the angle (a partly seen stick biased its box centre by 4 mm)
 TABLE_Z = -0.0102  # table top under the holder (fingertip tray contacts)
 TOOL_VIEW_HEIGHT_M = 0.32  # camera above the table for the holder view
-TOOL_FLANGE_TOP_Z = 0.049  # box corners are back-projected onto this plane
-TOOL_PROMPT = "white plastic block"  # SAM 3: the stick only (not the holder), 2026-12-09
+TOOL_FLANGE_TOP_Z = 0.048  # box corners are back-projected onto this plane
+TOOL_PROMPT = "yellow plastic block"  # SAM 3: the flange (0.44; "yellow plastic part" gives the holder), 2026-12-10
 TOOL_MAX_OFFSET_M = 0.010  # detected stick centre further than this from TOOL_XY: stop
-TOOL_LONG_RANGE_M, TOOL_SHORT_RANGE_M = (0.022, 0.038), (0.012, 0.023)  # detected box sides (flange 32 x 16; the flaps
-# blend into the white holder when the stick lies along it: 18 x 24 mm seen, 2026-12-09 16:27)
+TOOL_LONG_RANGE_M, TOOL_SHORT_RANGE_M = (0.024, 0.040), (0.014, 0.026)  # detected box sides (flange 32 x 20: 31.8 x
+# 22.2 mm seen, 2026-12-10)
 TOOL_MIN_ASPECT = 1.25
-HOLDER_LONG_RANGE_M = (0.040, 0.066)  # stick + holder merged (60 x 20 base): the stick lies along the holder
+HOLDER_LONG_RANGE_M = (0.040, 0.070)  # stick + holder merged (64 x 24 base): the stick lies along the holder
 TOOL_FLAP_LONG_M, TOOL_HANDLE_M, TOOL_SQUEEZE_M = 0.032, 0.016, 0.003
-TOOL_PRE_Z = 0.095  # fingertip z above the holder before the flap descent (handle top ~66 mm)
+TOOL_PRE_Z = 0.105  # fingertip z above the holder before the flap descent (handle top ~80 mm)
 TOOL_PRECLOSE_M = 0.023  # fingertips ~11.5 mm from the centre, mid-flap (flap top 8-15 mm; 29 mm slid off the chamfer)
 TOOL_FLOOR_Z = 0.040  # flap descent limit
 TOOL_MIN_CONTACT_Z, TOOL_MAX_CONTACT_Z = 0.045, 0.062  # flaps at 47.7-50.0 mm; lower: the tips slid past the flange
@@ -76,16 +73,17 @@ TOOL_GRIP_N = 25.0
 TOOL_PULL_M = 0.075
 TOOL_MIN_TAXEL_RISE = 40.0  # base-0 mean rise on closing that confirms the grip
 TOOL_SLIP_FRACTION = 0.25  # pull stops if the median of 5 base-0 means falls below open + this * (closed - open)
-TOOL_TIP_BELOW_FINGERTIPS_M = 0.055  # pin tip: 50 mm below the flange + 4 mm flange + 1 mm lift
+TOOL_TIP_BELOW_FINGERTIPS_M = 0.055  # tip 54 mm below the flange top + 1 mm lift
 TOOL_BACK_TOUCH_N = 3.0  # put back: open as soon as the pin touches the holder (Raman: dropping it is fine)
 TOOL_BACK_SPEED = 0.005
-TOOL_BACK_FREE_ABOVE_M = 0.060  # fast down to this far above the flap height (pin tip ~10 mm above the holder)
+TOOL_BACK_FREE_ABOVE_M = 0.060  # fast down to this far above the flap height (tip ~9 mm above the holder)
 # hole check
 HOLE_VIEW_HEIGHT_M = 0.25  # camera above the hole
 HOLE_RADIUS_M = 0.010
 HOLE_SEARCH_PX = 90
 HOLE_MAX_CORRECTION_M = 0.010  # hole 4 was 2.4-4.1 mm off the tag's prediction, hole 3 6.7 mm
 OVAL_TYPES = ("small_oval_black", "big_oval_black")
+RIB_TYPES = ("big_oval_black",)  # rubber bar across the opening along the minor axis: the tip's slot goes along it
 OVAL_AREA_MM2 = (90.0, 300.0)  # small oval hole: 12.6 x 16.1 mm, 164 mm2 (hole3_view)
 OVAL_MIN_ASPECT = 1.1
 # push
@@ -104,7 +102,7 @@ CHECK_VIEW_HEIGHT_M = 0.30  # camera above the hole after the push (tool still i
 FINGER_TIMEOUT_S = 5.0
 # joint moves: IK is solved next to a recorded configuration of the same region and refused if it strays from it
 # (moveJ_IK chose a shoulder-down branch near the table on 2026-12-09 15:24: e-stop)
-Q_HOLDER = np.array([-2.419, -1.198, -2.202, -1.438, 1.442, 2.301])  # camera 0.32 m above the holder (tool2_top)
+Q_HOLDER = np.array([-3.201, -1.187, -2.242, -1.282, 1.758, -1.575])  # camera 0.32 m above the holder (2026-12-10)
 Q_HOLES = {  # per hole: camera 0.25 m above it
     4: np.array([-0.259, -2.093, -1.316, -1.303, 1.395, 1.535]),  # hole4_top
     3: np.array([-0.404, -1.569, -2.198, -0.888, 1.403, 1.219]),  # hole3_view
@@ -598,10 +596,13 @@ def grasp_tool(ur_left, gripper, reader, camera, tcp_to_camera, out_dir, log):
     return z, xy, deg
 
 
-def push_plug(ur_left, hole_pose, seat_force, reader, out_dir, log, q_ref):
+def push_plug(ur_left, hole_pose, seat_force, reader, out_dir, log, q_ref, rib_axis=None):
     dashboard.phase("seat", "tool above the hole")
     tip_offset = TOOL_TIP_BELOW_FINGERTIPS_M
     start = sheet_holes.hover_pose(hole_pose, tcp.fingertips(ur_left.get_tcp_pose()), PUSH_START_M + tip_offset)
+    if rib_axis is not None:  # the slot (along tool y, across the fingers) along the plug's rubber bar
+        start = align_yaw(start, rib_axis)
+        dashboard.phase("seat", "gripper turned so the tip's slot lies along the plug's rubber bar")
     approach(ur_left, tcp.flange(start), q_ref)
     # force-limited; the position limit is only a backstop (the soft fingertips give way under the load)
     end = tcp.flange(along_normal(start, hole_pose, -PUSH_MAX_TRAVEL_M))
@@ -709,11 +710,13 @@ def main():
     gripper = gripper_module.make_gripper()
     tcp_to_camera = setup["tcp_to_camera"]
     out_dir.mkdir(parents=True, exist_ok=True)
-    log = {"stamp": stamp, "seat_force_n": args.seat_force, "resumed_from": args.resume}
+    log: dict = {"stamp": stamp, "seat_force_n": args.seat_force, "resumed_from": args.resume}
     try:
         if args.resume:
             with open(args.resume) as f:
-                hole_pose = np.array(json.load(f)["hole_check"]["corrected_hole_pose_in_base"])
+                check = json.load(f)["hole_check"]
+            hole_pose = np.array(check["corrected_hole_pose_in_base"])
+            log["hole_check"] = check
             dashboard.phase("resume", f"plug on the checked hole from {args.resume}")
         else:
             if not pick_lube_hover.run_to_hover(ur_left, camera, gripper, setup, args, log, confirm_phases=False):
@@ -725,7 +728,12 @@ def main():
         go_home(ur_left)
         flap_z, xy, deg = grasp_tool(ur_left, gripper, reader, camera, tcp_to_camera, out_dir, log)
         go_home(ur_left)
-        push_plug(ur_left, hole_pose, args.seat_force, reader, out_dir, log, q_hole)
+        rib = None
+        if args.type in RIB_TYPES:
+            if log.get("hole_check", {}).get("major_axis") is None:
+                raise SystemExit("no oval axis from the hole check: cannot turn the slot onto the rubber bar")
+            rib = np.cross(hole_pose[:3, 2], np.array(log["hole_check"]["major_axis"]))  # the minor axis
+        push_plug(ur_left, hole_pose, args.seat_force, reader, out_dir, log, q_hole, rib_axis=rib)
         dashboard.phase("seat", "camera straight above the hole")
         look_down(ur_left, camera, tcp_to_camera, hole_pose[:3, 3], CHECK_VIEW_HEIGHT_M, "after_push", out_dir, q_hole)
         go_home(ur_left)
