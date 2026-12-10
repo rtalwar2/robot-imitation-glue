@@ -145,6 +145,7 @@ Q_HOLES = {  # per hole: camera 0.25 m above it
     3: np.array([-0.404, -1.569, -2.198, -0.888, 1.403, 1.219]),  # hole3_view
     1: np.array([-2.117, -1.997, -1.47, -1.215, 1.398, 1.375]),  # IK seeded at home, elbow-up like hole 4 (2026-12-10)
     5: np.array([-0.315, -1.534, -2.232, -0.775, 1.634, -0.345]),  # white; IK seeded at hole 3 (0.23 rad), 2026-12-10
+    2: np.array([-0.696, -1.576, -2.289, -0.762, 1.736, -1.09]),  # white, 38 mm below hole 5; IK seeded at hole 3 (0.33 rad)
 }
 MAX_JOINT_DEV_RAD = 1.0  # base..wrist 2 vs the reference; wrist 3 (the gripper's yaw) is free
 
