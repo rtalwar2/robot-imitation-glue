@@ -28,6 +28,8 @@ SHIFT_MAX_LOAD_N = 25.0
 ALIGN_SPEED, ALIGN_DT = 0.001, 0.008  # m/s along the tool axis; servo period
 ALIGN_KP, ALIGN_KH = 1.0, 0.5  # 1/s: turn rate per rad of force misalignment; per rad from the hole normal (x weight)
 ALIGN_MAX_RATE, ALIGN_MAX_TILT = np.radians(3.0), np.radians(15.0)
+ALIGN_HOME_RAMP_M = 0.006  # the pull back to the hole normal is full after this travel (the white plug moves ~9 mm;
+# ramped over the 20 mm limit it stayed weak and the tool ended at 7.7 deg, one side unseated, 2026-12-10)
 ALIGN_CONTACT_N, ALIGN_FILTER = 5.0, 0.05  # follow the force only above this; EMA weight per sample (~0.16 s)
 
 
@@ -81,7 +83,7 @@ def _align(ur_left, tips, lever, n, travel, max_n, home, trace, speed=ALIGN_SPEE
             omega = np.zeros(3)
             if np.linalg.norm(filt) > ALIGN_CONTACT_N:
                 omega += ALIGN_KP * np.cross(a, -filt / np.linalg.norm(filt))  # tool axis onto the push reaction
-            omega += ALIGN_KH * home * (done_m / travel) * np.cross(a, down)  # and, deeper in, back to the hole normal
+            omega += ALIGN_KH * home * min(1.0, done_m / min(travel, ALIGN_HOME_RAMP_M)) * np.cross(a, down)  # and, deeper in, back to the hole normal
             rate = np.linalg.norm(omega)
             if rate > ALIGN_MAX_RATE:
                 omega *= ALIGN_MAX_RATE / rate
