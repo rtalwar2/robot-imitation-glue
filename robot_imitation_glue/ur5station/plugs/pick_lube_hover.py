@@ -20,8 +20,10 @@ Phases, each waiting for Enter (q aborts) before the arm moves:
    (contact.descend_until_contact, as for the grasp, at most LUBE_MAX_DESCENT_M below the lubricant pose in
    total), hold LUBE_DWELL_S, go straight back up to the lubricant pose. A contact
    deeper than LUBE_MAX_DESCENT_M below the start stops the script there (after going back up).
-3. Find the sheet: joint move to LEFT_HOME_JOINTS, look for the big tag (N frames, as in register_holes); if it is
-   not seen steadily, visit the recorded viewpoints (save_pose.py viewpoint) in order until it is. If none works,
+3. Find the sheet: joint move to LEFT_HOME_JOINTS, look for the big tag (N frames, as in register_holes); a
+   rejected capture is first retried from probed poses (tag_probe_poses: yaw about the tool z, lower toward the
+   sheet), then the recorded viewpoints (save_pose.py viewpoint) are visited in order until it is found. If none
+   works,
    the hover_hole localisation window opens (g freedrive, b capture). The holes are drawn where they now are, the
    target in yellow: Enter accepts.
 4. Hover: HOVER_HEIGHT_M above the target hole along its normal, keeping the gripper's yaw (hover_hole.plan_hover:
@@ -63,6 +65,9 @@ LUBE_MAX_DESCENT_M = 0.22  # contact further below the lubricant pose than this:
 LUBE_RETREAT_SPEED = 0.02  # m/s, straight back up to the lubricant pose
 HOVER_HEIGHT_M = hover_hole.HOVER_HEIGHT_M
 SETTLE_S = 0.5  # wait after arriving at a viewpoint before looking for the tag
+# tag search probes (run 32, 2026-12-11: a noisy capture at home aborted the run after in-place retries only):
+# after a rejected capture, retry from a couple of slightly moved/rotated views before the next viewpoint
+TAG_PROBE_YAW_DEG, TAG_PROBE_LOWER_M, TAG_PROBE_SPEED = 15.0, 0.06, 0.05
 
 
 def wait_enter(message):
@@ -106,8 +111,25 @@ def lubricate(ur_left, lube_joints, log):
     print("[lube] done, back at the lubricant pose")
 
 
+def tag_probe_poses(pose):
+    """Viewpoints to retry a rejected capture from: yaw +-TAG_PROBE_YAW_DEG about the tool z (the TCP position
+    stays, the off-axis wrist camera heads around the tag) and TAG_PROBE_LOWER_M lower toward the sheet (bigger,
+    more head-on). Pure maths on a 4x4 TCP pose; unit tested in test/test_plug_search_probes.py."""
+    probes = []
+    for deg in (TAG_PROBE_YAW_DEG, -TAG_PROBE_YAW_DEG):
+        c, s = float(np.cos(np.radians(deg))), float(np.sin(np.radians(deg)))
+        rot = np.eye(4)
+        rot[:2, :2] = [[c, -s], [s, c]]
+        probes.append((f"yaw {deg:+.0f} deg", np.array(pose, float) @ rot))
+    low = np.array(pose, float)
+    low[2, 3] -= TAG_PROBE_LOWER_M
+    probes.append((f"lower {TAG_PROBE_LOWER_M * 1000:.0f} mm", low))
+    return probes
+
+
 def find_sheet(ur_left, camera, registry, tcp_to_camera, viewpoints, target_index, at_home=None, accept_found=False):
-    """Home, then each viewpoint, until the big tag is captured steadily. Returns its base pose, or None.
+    """Home, then each viewpoint, until the big tag is captured steadily; a rejected capture at a stop is first
+    retried from the probed poses (tag_probe_poses). Returns its base pose, or None.
 
     `at_home()` is called once the arm stands at LEFT_HOME_JOINTS (e.g. to capture the FT bias there).
     `accept_found`: a steadily captured tag is used without the confirmation window (only shown if none was found)."""
@@ -123,13 +145,18 @@ def find_sheet(ur_left, camera, registry, tcp_to_camera, viewpoints, target_inde
             time.sleep(SETTLE_S)
             if name == "home" and at_home is not None:
                 at_home()
-            pose, info = register_holes.capture(camera, ur_left, reader, tcp_to_camera, "big", window_name)
-            if pose is not None:
-                print(f"[search] big tag found from {name} ({info['camera_distance_m'] * 100:.0f} cm, std "
-                      f"{info['position_std_mm']:.2f} mm)")  # fmt: skip
-                big_pose = pose
-                break
-            print(f"[search] {name}: {info}")
+            for label, probe in [("", None)] + tag_probe_poses(ur_left.get_tcp_pose()):
+                if probe is not None:
+                    ur_left.move_linear_to_tcp_pose(probe, linear_speed=TAG_PROBE_SPEED).wait()
+                    time.sleep(SETTLE_S)
+                pose, info = register_holes.capture(camera, ur_left, reader, tcp_to_camera, "big", window_name)
+                where = f"{name} ({label})" if label else name
+                if pose is not None:
+                    print(f"[search] big tag found from {where} ({info['camera_distance_m'] * 100:.0f} cm, std "
+                          f"{info['position_std_mm']:.2f} mm)")  # fmt: skip
+                    big_pose = pose
+                    break
+                print(f"[search] {where}: {info}")
     finally:
         cv2.destroyWindow(window_name)
     if big_pose is not None and accept_found:
