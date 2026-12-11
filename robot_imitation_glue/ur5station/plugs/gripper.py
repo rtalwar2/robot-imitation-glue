@@ -8,6 +8,11 @@ def make_gripper(robot_ip=LEFT_ROBOT_IP):
     from airo_robots.grippers.hardware.robotiq_2f85_urcap import Robotiq2F85
 
     gripper = Robotiq2F85(robot_ip)
+    # after an e-stop the gripper stays active (STA 3) with GTO 0 and ignores every move (2026-12-11): re-enable it,
+    # holding its current position
+    if gripper._communicate("GET GTO") != "GTO 1":
+        gripper._communicate(f"SET POS {gripper._communicate('GET POS').split()[1]}")
+        gripper._communicate("SET GTO 1")
     gripper.speed = GRIPPER_SPEED
     return gripper
 

@@ -59,7 +59,7 @@ TOOL_XY = (-0.3106, 0.0608)  # the holder's centre: mean of the stick box, holde
 TABLE_Z = -0.0102  # table top under the holder (fingertip tray contacts)
 TOOL_VIEW_HEIGHT_M = 0.32  # camera above the table for the holder view
 TOOL_FLANGE_TOP_Z = 0.048  # box corners are back-projected onto this plane
-TOOL_PROMPT = "yellow plastic block"  # SAM 3: the flange (0.44; "yellow plastic part" gives the holder), 2026-12-10
+TOOL_PROMPT = "white plastic block"  # SAM 3: the stick (0.86 on the white stick, 2026-12-11; was yellow until then)
 TOOL_MAX_OFFSET_M = 0.010  # detected stick centre further than this from TOOL_XY: stop
 TOOL_LONG_RANGE_M, TOOL_SHORT_RANGE_M = (0.024, 0.040), (0.014, 0.026)  # detected box sides (flange 32 x 20: 31.8 x
 # 22.2 mm seen, 2026-12-10)
@@ -79,10 +79,14 @@ TOOL_PULL_M = 0.075
 TOOL_MIN_TAXEL_RISE = 40.0  # base-0 mean rise on closing that confirms the grip
 TOOL_SLIP_FRACTION = 0.25  # pull stops if the median of 5 base-0 means falls below open + this * (closed - open)
 TOOL_TIP_BELOW_FINGERTIPS_M = 0.055  # tip 54 mm below the flange top + 1 mm lift
-# the tip vs the gripper axis (fingertip frame x, y): wrist video at the push start, 3 runs, +-1 mm (2026-12-10)
-TOOL_TIP_OFFSET_XY_M = (-0.001, -0.0035)
+# the tip vs the gripper axis (fingertip frame x, y). Yellow stick: (-1.0, -3.5) mm from the wrist video at the push
+# start (2026-12-10). White stick: (-1.45, -2.0) mm, +-0.05 over 3 wrist photos of the tip resting on the tray,
+# head outline fitted, ~0.6 mm systematic (head centre ~4 mm above the tray) (tool_tip_touch 20261211_125636)
+TOOL_TIP_OFFSET_XY_M = (-0.0015, -0.0020)
 TOOL_BACK_TOUCH_N = 3.0  # put back: open as soon as the pin touches the holder (Raman: dropping it is fine)
 TOOL_BACK_SPEED = 0.005
+TOOL_BACK_SEAT_ZONE_M = 0.012  # the pin seats at 0.5-3 mm above the flap height (4-5 N); 3 N stops higher up (88-105
+TOOL_BACK_JAM_N = 15.0  # mm) were false and dropped the stick from ~50 mm (it fell over, 2026-12-11): 3 N only in this zone
 TOOL_BACK_FREE_ABOVE_M = 0.060  # fast down to this far above the flap height (tip ~9 mm above the holder)
 # --tool: the constants that differ per stick (the defaults above are v3); v2 values from 2026-12-09 (2f65cce^)
 TOOLS = {
@@ -130,6 +134,7 @@ CLICK_RATIO, CLICK_MIN_RMS = 6.0, 300.0  # mic: 20 ms RMS above this many times 
 # baseline. Either alone is not enough (mic bursts of 3-3.6x while still pushing; the drop is small)
 FUSED_MIN_N, FUSED_DROP_N, FUSED_PEAK_WINDOW_S = 30.0, 2.0, 0.5  # drop below the peak of the last 0.5 s
 FUSED_MIC_RATIO, FUSED_MIC_WINDOW_S = 3.0, 0.4  # a 20 ms mic RMS this many times baseline within the last 0.4 s
+EXTRA_PUSH_SPEED, EXTRA_PUSH_MAX_N = 0.001, 60.0  # --extra-push: slow, well below the UR protective stop (~69 N)
 GRACE_M = 0.003  # force stops only count after the TCP has moved this far (start-of-motion spike, 2026-12-09)
 FORCE_SAMPLES = 3  # and only after this many samples in a row
 PUSH_TOUCH_N = 3.0
@@ -174,24 +179,29 @@ Q_HOLES = {  # per hole: camera 0.25 m above it
 MAX_JOINT_DEV_RAD = 1.0  # base..wrist 2 vs the reference; wrist 3 (the gripper's yaw) is free
 
 
-def guarded_linear(ur_left, target, speed, max_n, taxel_floor=None, reader=None, trace=None, seat=None):
-    """moveL to `target`, stopped when |F| > max_n (FORCE_SAMPLES in a row, after GRACE_M of motion), when the taxel
-    median drops below taxel_floor, or when `seat(t, f, depth)` returns a reason. Returns (why, peak)."""
+def guarded_linear(ur_left, target, speed, max_n, taxel_floor=None, reader=None, trace=None, seat=None, zero=True,
+                   grace=GRACE_M):  # fmt: skip
+    """moveL to `target`, stopped when |F| > max_n (FORCE_SAMPLES in a row, after `grace` of motion), when the taxel
+    median drops below taxel_floor, or when `seat(t, f, depth)` returns a reason. Returns (why, peak). `zero=False`
+    under load (zeroing there would offset every reading by the load)."""
     control, receive = ur_left.rtde_control, ur_left.rtde_receive
-    control.zeroFtSensor()
-    time.sleep(0.2)
+    if zero:
+        control.zeroFtSensor()
+        time.sleep(0.2)
     start = ur_left.get_tcp_pose()[:3, 3]
     control.moveL([float(v) for v in ur_left._convert_homegeneous_pose_to_rotvec_pose(target)], speed, 0.1, True)
     peak, why, hist, over = 0.0, None, [], 0
     try:
         while control.getAsyncOperationProgress() >= 0:
+            if not control.isProgramRunning():  # e-stop / protective stop: the progress never ends (hung 2026-12-11)
+                raise SystemExit("robot stopped during a guarded move (emergency or protective stop): not moving")
             wrench = list(receive.getActualTCPForce())
             f = float(np.linalg.norm(wrench[:3]))
             xyz = ur_left.get_tcp_pose()[:3, 3]
             depth = float(np.linalg.norm(xyz - start))
             if trace is not None:
                 trace.append((time.time(), f, *xyz, *wrench))
-            if depth < GRACE_M:
+            if depth < grace:
                 time.sleep(0.004)
                 continue
             peak = max(peak, f)
@@ -211,6 +221,8 @@ def guarded_linear(ur_left, target, speed, max_n, taxel_floor=None, reader=None,
     except BaseException:
         control.stopL(0.5)
         raise
+    if not control.isProgramRunning():  # the move never started (e-stop before it): no progress at all
+        raise SystemExit("robot stopped during a guarded move (emergency or protective stop): not moving")
     return why, peak
 
 
@@ -831,8 +843,10 @@ def guarded_wiggle(ur_left, start_tips, normal, tip_offset, travel, speed, max_n
 
 def move_direct(ur_left, flange_pose, speed=None):
     """moveL without airo's reachability check (it refused short moves near the sheet on 2026-12-09)."""
-    ur_left.rtde_control.moveL([float(v) for v in ur_left._convert_homegeneous_pose_to_rotvec_pose(flange_pose)],
-                               speed or LINEAR_SPEED, 0.1)  # fmt: skip
+    ok = ur_left.rtde_control.moveL([float(v) for v in ur_left._convert_homegeneous_pose_to_rotvec_pose(flange_pose)],
+                                    speed or LINEAR_SPEED, 0.1)  # fmt: skip
+    if not ok or not ur_left.rtde_control.isProgramRunning():  # e-stop: moveL fails silently (2026-12-11)
+        raise SystemExit("robot stopped (emergency or protective stop): not moving")
 
 
 def ring_points(a, b, step):
@@ -895,6 +909,100 @@ def push_sides(ur_left, hole_pose, start, rib_axis, log, seat_force, wiggle, off
         log["sides"].append({"side": name, "stop": why, "peak_n": peak, "tip_above_sheet_m": tip})
         move_direct(ur_left, tcp.flange(high))
     move_direct(ur_left, tcp.flange(start))
+
+
+FINISH_TILT_N = 60.0  # --finish-tilt: stop force of each tilted push (below the UR protective stop, ~69 N)
+FINISH_TILT_BACK_M = 0.030  # each tilted push starts with the tip this far back along the tool from the plug centre
+
+
+def push_tilted(ur_left, hole_pose, start, rib_axis, log, deg, max_n=FINISH_TILT_N):
+    """After the centre push: two straight pushes aimed at the plug centre with the tool tilted by `deg` about the
+    plug's long axis (leaning along the short axis = the rubber bar), one to each side (Raman 2026-12-11)."""
+    normal = hole_pose[:3, 2] / np.linalg.norm(hole_pose[:3, 2])
+    short = rib_axis - (rib_axis @ normal) * normal
+    short /= np.linalg.norm(short)
+    long_axis = np.cross(normal, short)
+    lever = np.array([*TOOL_TIP_OFFSET_XY_M, TOOL_TIP_BELOW_FINGERTIPS_M])  # fingertips -> tip
+    centre = hole_pose[:3, 3]
+    log["tilted"] = []
+    for name, sign in (("tilt +", 1.0), ("tilt -", -1.0)):
+        rot = Rotation.from_rotvec(long_axis * np.radians(deg) * sign).as_matrix() @ start[:3, :3]
+        axis = rot[:, 2]  # along the stick, toward its tip
+
+        def tips_at(tip, rot=rot):
+            pose = np.eye(4)
+            pose[:3, :3], pose[:3, 3] = rot, tip - rot @ lever
+            return pose
+
+        high, low = tips_at(centre - axis * PUSH_START_M), tips_at(centre - axis * FINISH_TILT_BACK_M)
+        move_direct(ur_left, tcp.flange(high))
+        move_direct(ur_left, tcp.flange(low))
+        dashboard.phase("seat", f"{name}: push at {deg:.0f} deg toward the plug centre until {max_n:.0f} N")
+        trace = []
+        why, peak = guarded_linear(ur_left, tcp.flange(tips_at(centre + axis * 0.010)), PUSH_SPEED, max_n, trace=trace)
+        tips = tcp.fingertips(ur_left.get_tcp_pose())
+        tip = sheet_holes.height_above_hole(hole_pose, tips[:3, 3] + tips[:3, :3] @ lever)
+        dashboard.phase("seat", f"{name}: {why or 'travel limit'}, tip at {tip * 1000:.1f} mm, peak {peak:.1f} N")
+        log["tilted"].append({"side": name, "deg": deg, "stop": why, "peak_n": peak, "tip_above_sheet_m": tip,
+                              "trace_t_f_xyz_wrench": trace})  # fmt: skip
+        move_direct(ur_left, tcp.flange(low))
+        move_direct(ur_left, tcp.flange(high))
+    move_direct(ur_left, tcp.flange(start))
+
+
+BAR_PROMPT, BAR_MIN_SCORE, BAR_CROP_PX, BAR_ZOOM = "opening", 0.4, 70, 3
+BAR_HALF_SEPARATION_M = (0.005, 0.014)  # centres of the two half-openings either side of the bar (~8-10 mm apart)
+BAR_MAX_CENTRE_OFFSET_M = 0.008  # their midpoint from the hole centre
+BAR_HALF_AREA_RATIO, BAR_HALF_MAX_OVERLAP = (0.6, 1.6), 0.1
+
+
+def bar_axis(ur_left, camera, tcp_to_camera, hole_pose, q_hole, out_dir, log):
+    """After the drop, no tool: the camera straight above the plug; SAM 3 "opening" finds the two half-openings either
+    side of the rubber bar; the bar runs square to the line between their centres (on the hole plane). Returns the
+    bar direction (unit, base) or None (Raman 2026-12-11: the slot set from the hole's axis missed the bar)."""
+    from robot_imitation_glue.ur5station.plugs import plug_sam3
+
+    image, camera_pose = look_down(ur_left, camera, tcp_to_camera, hole_pose[:3, 3], CHECK_VIEW_HEIGHT_M, "bar_view",
+                                   out_dir, q_hole)  # fmt: skip
+    intrinsics = camera.intrinsics_matrix()
+    centre_cam = np.linalg.inv(camera_pose) @ np.array([*hole_pose[:3, 3], 1.0])
+    u, v = (intrinsics @ centre_cam[:3])[:2] / centre_cam[2]
+    x0, y0 = max(int(u) - BAR_CROP_PX, 0), max(int(v) - BAR_CROP_PX, 0)
+    crop = image[y0 : int(v) + BAR_CROP_PX, x0 : int(u) + BAR_CROP_PX]
+    crop = cv2.resize(crop, None, fx=BAR_ZOOM, fy=BAR_ZOOM, interpolation=cv2.INTER_CUBIC)
+    normal = hole_pose[:3, 2] / np.linalg.norm(hole_pose[:3, 2])
+    found = []
+    for mask, score in plug_sam3.masks(crop, BAR_PROMPT, BAR_MIN_SCORE):
+        ys, xs = np.nonzero(mask)
+        if len(xs):
+            uv = np.array([xs.mean() / BAR_ZOOM + x0, ys.mean() / BAR_ZOOM + y0])
+            found.append((float(score), back_project(camera_pose, intrinsics, uv, hole_pose[:3, 3], normal), uv,
+                          mask > 0))  # fmt: skip
+    pairs = []
+    for i, (sa, a, ua, ma) in enumerate(found):
+        for sb, b, ub, mb in found[i + 1 :]:
+            # the two halves: similar size, apart (the whole opening holds both; its centre lies on the bar, 2026-12-11)
+            area_ratio = ma.sum() / max(mb.sum(), 1)
+            overlap = (ma & mb).sum() / max(min(ma.sum(), mb.sum()), 1)
+            if not (BAR_HALF_AREA_RATIO[0] < area_ratio < BAR_HALF_AREA_RATIO[1]) or overlap > BAR_HALF_MAX_OVERLAP:
+                continue
+            gap = float(np.linalg.norm(b - a))
+            if (BAR_HALF_SEPARATION_M[0] < gap < BAR_HALF_SEPARATION_M[1]
+                    and np.linalg.norm((a + b) / 2 - hole_pose[:3, 3]) < BAR_MAX_CENTRE_OFFSET_M):  # fmt: skip
+                pairs.append((sa + sb, a, b, ua, ub))
+    if not pairs:
+        dashboard.phase("seat", f"bar check: no pair of half-openings ({len(found)} masks): the hole's axis is used")
+        log["bar"] = {"found": False, "masks": len(found)}
+        return None
+    score, a, b, ua, ub = max(pairs, key=lambda q: q[0])
+    across = (b - a) - ((b - a) @ normal) * normal
+    bar = np.cross(normal, across / np.linalg.norm(across))
+    marked = image.copy()
+    for q in (ua, ub):
+        cv2.circle(marked, (int(q[0]), int(q[1])), 4, (0, 255, 0), -1)
+    cv2.imwrite(str(out_dir / "bar_view_found.png"), marked)
+    log["bar"] = {"found": True, "score": score / 2, "axis": bar.tolist(), "half_separation_m": float(np.linalg.norm(b - a))}
+    return bar
 
 
 def look_plug(ur_left, camera, tcp_to_camera, hole_pose, q_hole, out_dir, log, plug_type="white", major_axis=None):
@@ -1024,7 +1132,8 @@ def finish_script(hole_pose, rib_axis):
 
 
 def push_plug(ur_left, hole_pose, seat_force, reader, out_dir, log, q_ref, rib_axis=None, cues=True, wiggle=None,
-              edges=False, sides=False, manual=False, camera=None, align=False, plug=None, finish=False):
+              edges=False, sides=False, manual=False, camera=None, align=False, plug=None, finish=False, extra=0.0,
+              tilt=None):
     dashboard.phase("seat", "tool above the hole")
     tip_offset = TOOL_TIP_BELOW_FINGERTIPS_M
     aim = hole_pose
@@ -1044,7 +1153,7 @@ def push_plug(ur_left, hole_pose, seat_force, reader, out_dir, log, q_ref, rib_a
     approach(ur_left, tcp.flange(start), q_ref)
     if align:
         align_push(ur_left, hole_pose, start, seat_force, reader, out_dir, log, aim=aim, wiggle=wiggle,
-                   then_manual=manual or finish)  # fmt: skip
+                   then_manual=manual or finish or bool(tilt))  # fmt: skip
         if finish:  # both ends of the short axis: the wiggle push, level, at the central push's speed
             side_start = sheet_holes.hover_pose(hole_pose, start, PUSH_START_M + tip_offset)
             side_start[:3, 3] = hole_pose[:3, 3] + hole_pose[:3, 2] / np.linalg.norm(hole_pose[:3, 2]) * (
@@ -1056,6 +1165,9 @@ def push_plug(ur_left, hole_pose, seat_force, reader, out_dir, log, q_ref, rib_a
             push_sides(ur_left, hole_pose, side_start, rib_axis if rib_axis is not None else hole_pose[:3, 0], log,
                        FINISH_FINAL_N, (FINISH_CONE_DEG, period), offset=FINISH_SIDE_MM / 1000,
                        from_n=FINISH_CONE_FROM_N)  # fmt: skip
+            return
+        if tilt:  # the tilted pushes at the plug centre, one toward each end of the rubber bar
+            push_tilted(ur_left, hole_pose, start, rib_axis if rib_axis is not None else hole_pose[:3, 0], log, tilt)
             return
         if not manual:
             return
@@ -1088,6 +1200,15 @@ def push_plug(ur_left, hole_pose, seat_force, reader, out_dir, log, q_ref, rib_a
         else:
             why, peak = guarded_linear(ur_left, end, PUSH_SPEED, seat_force, trace=trace, seat=seat)
         time.sleep(0.5)  # what happens right after the stop
+        if extra > 0 and why is not None:  # a little further after the stop, force-capped, no re-zero under load
+            now = ur_left.get_tcp_pose()
+            extra_why, extra_peak = guarded_linear(ur_left, along_normal(now, hole_pose, -extra), EXTRA_PUSH_SPEED,
+                                                   min(EXTRA_PUSH_MAX_N, seat_force), trace=trace, zero=False,
+                                                   grace=0.0)  # fmt: skip
+            log["extra_push"] = {"mm": extra * 1000, "stop": extra_why, "peak_n": extra_peak}
+            dashboard.phase("seat", f"extra push {extra * 1000:.1f} mm: {extra_why or 'full travel'}, "
+                            f"peak {extra_peak:.1f} N")  # fmt: skip
+            time.sleep(0.5)
     recorder.save(out_dir / "push_sensors.npz", trace)
     tip = sheet_holes.height_above_hole(hole_pose, tcp.fingertips(ur_left.get_tcp_pose())[:3, 3]) - tip_offset
     trace = np.array(trace)
@@ -1124,7 +1245,12 @@ def return_tool(ur_left, gripper, flap_z, xy, deg, log):
     ur_left.move_linear_to_tcp_pose(tool_pose(ur_left, flap_z + TOOL_BACK_FREE_ABOVE_M, xy, deg),
                                     linear_speed=LINEAR_SPEED).wait()  # fmt: skip
     lowest = flap_z + TOOL_LIFT_M - 0.002
-    why, _ = guarded_linear(ur_left, tool_pose(ur_left, lowest, xy, deg), TOOL_BACK_SPEED, TOOL_BACK_TOUCH_N)
+    jam, _ = guarded_linear(ur_left, tool_pose(ur_left, flap_z + TOOL_BACK_SEAT_ZONE_M, xy, deg), TOOL_BACK_SPEED,
+                            TOOL_BACK_JAM_N)  # fmt: skip
+    if jam:
+        raise SystemExit(f"tool back: {jam} above the holder (pin jammed?): stopped, still holding the stick")
+    why, _ = guarded_linear(ur_left, tool_pose(ur_left, lowest, xy, deg), TOOL_BACK_SPEED, TOOL_BACK_TOUCH_N,
+                            zero=False, grace=0.0)  # fmt: skip
     z = ur_left.get_tcp_pose()[2, 3] - tcp.FLANGE_TO_FINGERTIPS_M
     dashboard.phase("tool back", f"{why or 'at the grasp height'} with the fingertips at {z * 1000:.1f} mm; open")
     gripper_to(gripper, TOOL_FLAP_LONG_M - TOOL_SQUEEZE_M)
@@ -1145,11 +1271,18 @@ def main():
                         help="stop at a snap, plateau or click (--no-seat-cues: only at --seat-force, for labelling)")
     parser.add_argument("--wiggle", type=float, nargs=2, default=None, metavar=("DEG", "PERIOD_S"),
                         help="push with the stick's axis circling a cone of DEG around the hole normal, once per PERIOD_S")
+    parser.add_argument("--extra-push", type=float, default=0.0, metavar="MM",
+                        help="after the push stops, push MM further at 1 mm/s, capped at 60 N (straight/wiggle push)")
     parser.add_argument("--edge-push", action="store_true",
                         help="after the centre push, push near the plug's border at the 4 ends of its axes (oval)")
     parser.add_argument("--side-push", action="store_true",
                         help="after the centre push, the same wiggle push at both ends of the rubber bar (big oval)")
     parser.add_argument("--rerun", action=argparse.BooleanOptionalAction, default=True)
+    parser.add_argument("--bar-check", action=argparse.BooleanOptionalAction, default=True,
+                        help="big oval: after the drop, find the rubber bar from above and turn the slot onto it")
+    parser.add_argument("--finish-tilt", type=float, default=None, metavar="DEG",
+                        help="after the align push: push the plug centre with the tool tilted DEG about the plug's long "
+                             "axis, to both sides (capped at 60 N)")
     parser.add_argument("--finish-sides", action="store_true",
                         help="after the push, press both ends of the short axis with a cone (finish_script)")
     parser.add_argument("--look-plug", action="store_true",
@@ -1242,6 +1375,9 @@ def main():
                     go_home(ur_left)
             drop_plug(ur_left, gripper, hole_pose, log)
         log["hole_pose_used"] = hole_pose.tolist()
+        bar = None
+        if args.type in RIB_TYPES and args.bar_check:  # the slot onto the measured bar, not the hole's fitted axis
+            bar = bar_axis(ur_left, camera, tcp_to_camera, hole_pose, q_hole, out_dir, log)
         if args.look_plug:  # also on --resume (the plug lies on the hole; from home the joint move to its hover)
             plug = look_plug(ur_left, camera, tcp_to_camera, hole_pose, q_hole, out_dir, log, args.type,
                              log.get("hole_check", {}).get("major_axis"))  # fmt: skip
@@ -1253,10 +1389,18 @@ def main():
             if log.get("hole_check", {}).get("major_axis") is None:
                 raise SystemExit("no oval axis from the hole check: cannot turn the slot onto the rubber bar")
             rib = np.cross(hole_pose[:3, 2], np.array(log["hole_check"]["major_axis"]))  # the minor axis
+            if bar is not None:
+                n = hole_pose[:3, 2] / np.linalg.norm(hole_pose[:3, 2])
+                r = rib - (rib @ n) * n
+                off = float(np.degrees(np.arccos(min(1.0, abs(r @ bar) / np.linalg.norm(r)))))
+                log["bar"]["deg_from_hole_minor_axis"] = off
+                dashboard.phase("seat", f"bar check: the bar is {off:.0f} deg from the hole's minor axis; slot onto the bar")
+                rib = bar
         push_plug(ur_left, hole_pose, args.seat_force, reader, out_dir, log, q_hole, rib_axis=rib, cues=args.seat_cues,
                   wiggle=args.wiggle, edges=args.edge_push,
                   sides=args.side_push, manual=args.manual_push, camera=camera, align=args.align_push, plug=plug,
-                  finish=args.finish_sides)  # fmt: skip
+                  finish=args.finish_sides, extra=args.extra_push / 1000,
+                  tilt=args.finish_tilt)  # fmt: skip
         dashboard.phase("seat", "camera straight above the hole")
         look_down(ur_left, camera, tcp_to_camera, hole_pose[:3, 3], CHECK_VIEW_HEIGHT_M, "after_push", out_dir, q_hole)
         go_home(ur_left)
