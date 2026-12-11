@@ -37,6 +37,12 @@ h1 { font-size: 26px; font-weight: 700; letter-spacing: .3px; }
 .meta { color: var(--dim); font-size: 15px; text-align: right; }
 .clock { font-variant-numeric: tabular-nums; font-size: 20px; color: var(--text); min-width: 74px; }
 
+#fsbtn {
+  width: 40px; height: 40px; border-radius: 10px; border: 1px solid var(--line); background: var(--panel);
+  color: var(--dim); font-size: 20px; cursor: pointer; line-height: 1;
+}
+#fsbtn:hover { color: var(--text); border-color: var(--dim); }
+
 .pill {
   padding: 6px 18px; border-radius: 999px; font-weight: 700; font-size: 17px;
   background: #333845; color: var(--text); border: 1px solid var(--line);
@@ -69,7 +75,6 @@ main { display: grid; grid-template-columns: 1.45fr .78fr .78fr; gap: 10px; min-
 #col-mid { grid-template-rows: .62fr 1fr; }
 #col-right { grid-template-rows: 1fr; }
 .row2 { display: grid; grid-template-columns: 1fr 1fr; gap: 10px; min-height: 0; }
-#frames { display: grid; grid-template-columns: repeat(3, 1fr); grid-auto-rows: 1fr; gap: 8px; min-height: 0; }
 
 .panel { background: var(--panel); border: 1px solid var(--line); border-radius: 12px; padding: 8px 10px; min-height: 0; display: flex; flex-direction: column; }
 figcaption { color: var(--dim); font-size: 14px; font-weight: 700; letter-spacing: .3px; text-transform: uppercase; display: flex; gap: 8px; align-items: baseline; }
@@ -91,8 +96,8 @@ figcaption .stale { margin-left: auto; color: var(--red); font-size: 12px; displ
 .specline .imgbox img { object-fit: fill; }
 #sound-readout b { color: var(--orange); }
 
-/* footer: decisions */
-footer { display: grid; grid-template-columns: 1.1fr 1.3fr .8fr; gap: 10px; height: 300px; }
+/* footer: the two decision panels, full width (the event ticker was dropped) */
+footer { display: grid; grid-template-columns: 1.1fr 1.3fr; gap: 10px; height: 300px; }
 footer h3 { font-size: 16px; text-transform: uppercase; letter-spacing: .5px; color: var(--dim); margin-bottom: 8px; }
 
 .vote-banner { border-radius: 8px; padding: 6px 12px; font-weight: 800; font-size: 18px; letter-spacing: .5px; background: #333845; }
@@ -128,13 +133,6 @@ footer h3 { font-size: 16px; text-transform: uppercase; letter-spacing: .5px; co
 .thresholds { font-size: 13.5px; color: var(--dim); padding-top: 4px; }
 .thresholds .k { color: var(--text); font-weight: 600; }
 
-#logevents { list-style: none; overflow: hidden; }
-#logevents li { padding: 3px 0; border-bottom: 1px solid #20232e; font-size: 14.5px; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
-#logevents .t { color: #565d70; font-variant-numeric: tabular-nums; margin-right: 8px; }
-#logevents li.cue { color: var(--amber); font-weight: 700; }
-#logevents li.bad { color: var(--red); }
-#logevents li.good { color: var(--green); }
-
 #feederror {
   position: fixed; left: 50%; transform: translateX(-50%); bottom: 14px;
   background: rgba(255, 93, 93, .12); border: 1px solid var(--red); color: var(--red);
@@ -146,7 +144,6 @@ footer h3 { font-size: 16px; text-transform: uppercase; letter-spacing: .5px; co
   main { grid-template-columns: 1fr 1fr; }
   #col-left, #col-mid { grid-template-rows: auto; }
   .hero .imgbox { min-height: 280px; }
-  .frame .imgbox { min-height: 120px; }
   #fig-pressure .imgbox, .row2 .imgbox { min-height: 200px; }
   #fig-spec { min-height: 320px; }
   footer { height: auto; grid-template-columns: 1fr; }

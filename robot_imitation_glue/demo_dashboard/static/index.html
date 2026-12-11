@@ -18,6 +18,7 @@
     <div id="runpill" class="pill">Standby</div>
     <div id="runmeta" class="meta"></div>
     <div id="clock" class="clock"></div>
+    <button id="fsbtn" type="button" title="Fullscreen (f)">&#x26F6;</button>
   </div>
   <img class="logo" src="/static/imec_white.png" alt="imec">
 </header>
@@ -31,14 +32,10 @@
       <figcaption>Wrist camera <span class="hint">the robot's eye, live</span><span class="stale">no signal</span></figcaption>
       <div class="imgbox"><img id="img-robot_wrist" alt=""><span class="ph">waiting for the demo</span></div>
     </figure>
-    <div id="frames">
-      <figure class="panel frame" data-name="robot_plan"><figcaption><b>Grasp plan</b> &middot; where to pick the plug</figcaption><div class="imgbox"><img alt=""><span class="ph">not shown yet</span></div></figure>
-      <figure class="panel frame" data-name="robot_after_grasp"><figcaption><b>Hold check</b> &middot; is the plug really in the gripper?</figcaption><div class="imgbox"><img alt=""><span class="ph">not shown yet</span></div></figure>
-      <figure class="panel frame" data-name="step_hole_check"><figcaption><b>Hole view</b> &middot; looking straight down at the car frame</figcaption><div class="imgbox"><img alt=""><span class="ph">not shown yet</span></div></figure>
-      <figure class="panel frame" data-name="step_hole_check_found"><figcaption><b>Hole found</b> &middot; the detected hole (red) vs predicted</figcaption><div class="imgbox"><img alt=""><span class="ph">not shown yet</span></div></figure>
-      <figure class="panel frame" data-name="step_tool_view"><figcaption><b>Tool holder</b> &middot; finding the push stick</figcaption><div class="imgbox"><img alt=""><span class="ph">not shown yet</span></div></figure>
-      <figure class="panel frame" data-name="step_after_push"><figcaption><b>After the push</b> &middot; is the plug seated?</figcaption><div class="imgbox"><img alt=""><span class="ph">not shown yet</span></div></figure>
-    </div>
+    <figure class="panel" id="fig-step">
+      <figcaption><b id="step-frame-name">Step view</b> <span class="hint" id="step-frame-hint">the last thing the robot looked at</span><span class="stale">no signal</span></figcaption>
+      <div class="imgbox"><img id="img-step" alt=""><span class="ph">waiting for the demo</span></div>
+    </figure>
   </section>
 
   <section id="col-mid">
@@ -82,10 +79,6 @@
     <div class="chartbox"><canvas id="forceChart"></canvas><div class="chartlabel">push force at the wrist (N) &middot; last 60 s</div></div>
     <div class="chartbox"><canvas id="soundChart"></canvas><div class="chartlabel">sound of the fingertip mics &middot; last 60 s</div></div>
     <div class="thresholds" id="thresholds">waiting for a run…</div>
-  </div>
-  <div class="panel" id="ticker">
-    <h3>What just happened</h3>
-    <ol id="logevents"></ol>
   </div>
 </footer>
 

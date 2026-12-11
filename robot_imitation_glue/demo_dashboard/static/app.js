@@ -78,9 +78,11 @@ function onPhase(ev) {
 function addLog(ev, cls) {
   S.log.unshift({ t: ev.t, text: `${ev.name || ev.kind}: ${ev.detail || ""}`.trim(), cls });
   S.log = S.log.slice(0, 8);
-  $("logevents").innerHTML = S.log
-    .map((l) => `<li class="${l.cls}"><span class="t">${new Date(l.t * 1000).toLocaleTimeString()}</span>${esc(l.text)}</li>`)
-    .join("");
+  const ol = $("logevents");  // the ticker panel was dropped from the page; the log array stays for snapshot replay
+  if (ol)
+    ol.innerHTML = S.log
+      .map((l) => `<li class="${l.cls}"><span class="t">${new Date(l.t * 1000).toLocaleTimeString()}</span>${esc(l.text)}</li>`)
+      .join("");
 }
 
 const esc = (s) => String(s).replace(/[&<>"]/g, (c) => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;" }[c]));
@@ -241,7 +243,31 @@ function drawCharts() {
 
 /* ---------- images ---------- */
 
+/* the step cards merged into one: the card shows the NEWEST detection view of the pipeline (the names arrive in pipeline order) */
+const STEP_FRAMES = [
+  ["robot_plan", "Grasp plan", "where to pick the plug"],
+  ["robot_after_grasp", "Hold check", "is the plug really in the gripper?"],
+  ["step_hole_check", "Hole view", "looking straight down at the car frame"],
+  ["step_hole_check_found", "Hole found", "the detected hole (red) vs predicted"],
+  ["step_tool_view", "Tool holder", "finding the push stick"],
+  ["step_after_push", "After the push", "is the plug seated?"],
+];
+const STEP_NAMES = new Set(STEP_FRAMES.map((f) => f[0]));
+
+function refreshStepFrame() {
+  let best = null;
+  for (const [name] of STEP_FRAMES) if (S.imgts[name] && (!best || S.imgts[name] > S.imgts[best])) best = name;
+  if (!best) return;
+  const meta = STEP_FRAMES.find((f) => f[0] === best);
+  const img = $("img-step");
+  img.src = `/img/${best}?t=${S.imgts[best]}`;
+  $("step-frame-name").textContent = meta[1];
+  $("step-frame-hint").textContent = meta[2];
+  img.closest(".imgbox").classList.add("has");
+}
+
 function refreshImg(name) {
+  if (STEP_NAMES.has(name)) return refreshStepFrame();
   let el = $(`img-${name}`);
   if (!el) {
     const fig = document.querySelector(`[data-name="${name}"]`);
@@ -340,7 +366,7 @@ function applySnapshot(st) {
   setStatus(S.run.status || "standby");
   if (S.run.plug_type) $("runmeta").textContent = `${PLUG_LABEL[S.run.plug_type] || S.run.plug_type} → hole ${S.run.hole}`;
   S.log = [];
-  $("logevents").innerHTML = "";
+  if ($("logevents")) $("logevents").innerHTML = "";
   S.currentStep = -1;
   for (const ev of st.log || []) {
     if (ev.kind === "phase" || ev.kind === "state" || ev.kind === "votes") onBus(ev);
@@ -389,6 +415,22 @@ function tickClock() {
 
 renderSteps();
 renderVotes();
+
+/* ---------- fullscreen: the f key or the header button ---------- */
+
+function toggleFullscreen() {
+  if (document.fullscreenElement) document.exitFullscreen();
+  else document.documentElement.requestFullscreen().catch(() => {});  // kiosk blocks it; the key just does nothing there
+}
+$("fsbtn").addEventListener("click", toggleFullscreen);
+window.addEventListener("keydown", (e) => {
+  if (e.key.toLowerCase() === "f" && !e.ctrlKey && !e.metaKey && !e.altKey) toggleFullscreen();
+});
+document.addEventListener("fullscreenchange", () => {
+  $("fsbtn").textContent = document.fullscreenElement ? "✕" : "⛶";
+  chartDirty = true;
+});
+
 connect();
 setInterval(tickClock, 500);
 setInterval(() => {
