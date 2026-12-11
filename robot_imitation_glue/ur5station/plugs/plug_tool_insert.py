@@ -135,6 +135,7 @@ CLICK_RATIO, CLICK_MIN_RMS = 6.0, 300.0  # mic: 20 ms RMS above this many times 
 # baseline. Either alone is not enough (mic bursts of 3-3.6x while still pushing; the drop is small)
 FUSED_MIN_N, FUSED_DROP_N, FUSED_PEAK_WINDOW_S = 30.0, 2.0, 0.5  # drop below the peak of the last 0.5 s
 FUSED_MIC_RATIO, FUSED_MIC_WINDOW_S = 3.0, 0.4  # a 20 ms mic RMS this many times baseline within the last 0.4 s
+DROP_ONLY_N = 6.0  # fused-snap-only: this force fall above FUSED_MIN_N also means seated (runs 15/16: real pops 9-14 N, rise ripple <= 2.1 N)
 EXTRA_PUSH_SPEED, EXTRA_PUSH_MAX_N = 0.001, 60.0  # --extra-push: slow, well below the UR protective stop (~69 N)
 GRACE_M = 0.003  # force stops only count after the TCP has moved this far (start-of-motion spike, 2026-12-09)
 FORCE_SAMPLES = 3  # and only after this many samples in a row
@@ -299,8 +300,9 @@ class FingerRecorder:
 class SeatCues:
     """The push's stop rule beyond the force limit: snap (force drop), plateau (force stops rising), mic click."""
 
-    def __init__(self, recorder):
+    def __init__(self, recorder, fused_only=False):
         self.recorder, self.peak, self.baseline = recorder, 0.0, None
+        self.fused_only = fused_only  # the pop AND the force drop must come together; the other cues stay off
         self.history: list[tuple[float, float]] = []  # (depth, |F|)
         self.plateau_on = True
         self.forces: list[tuple[float, float]] = []  # (t, |F|)
@@ -319,14 +321,20 @@ class SeatCues:
         self.forces.append((t, snap_f))
         if f < PUSH_TOUCH_N:
             self.quiet()
-        if snap_f >= FUSED_MIN_N and self.baseline is not None:
+        if snap_f >= FUSED_MIN_N or len(self.forces) > 1:
             recent_peak = max(g for u, g in self.forces if u >= t - FUSED_PEAK_WINDOW_S)
-            mic, i = 0.0, len(rec.rms_times) - 1
-            while i >= 0 and rec.rms_times[i] >= t - FUSED_MIC_WINDOW_S:
-                mic, i = max(mic, rec.rms_history[i]), i - 1
-            if recent_peak - snap_f >= drop_n and mic >= FUSED_MIC_RATIO * self.baseline:
-                return (f"snap: force {recent_peak:.1f} -> {snap_f:.1f} N with a mic burst {mic:.0f} "
-                        f"({mic / self.baseline:.1f}x baseline)")  # fmt: skip
+            # the gate is the 0.5 s peak, not the sample: the pop's own fall below 30 N may not disarm the cue
+            if recent_peak >= FUSED_MIN_N and self.baseline is not None:
+                mic, i = 0.0, len(rec.rms_times) - 1
+                while i >= 0 and rec.rms_times[i] >= t - FUSED_MIC_WINDOW_S:
+                    mic, i = max(mic, rec.rms_history[i]), i - 1
+                if recent_peak - snap_f >= drop_n and mic >= FUSED_MIC_RATIO * self.baseline:
+                    return (f"snap: force {recent_peak:.1f} -> {snap_f:.1f} N with a mic burst {mic:.0f} "
+                            f"({mic / self.baseline:.1f}x baseline)")  # fmt: skip
+                if self.fused_only and recent_peak - snap_f >= DROP_ONLY_N:
+                    return f"drop: force {recent_peak:.1f} -> {snap_f:.1f} N (seated without an audible pop)"
+        if self.fused_only:
+            return None
         if self.peak >= SNAP_MIN_N and f < self.peak - SNAP_DROP_N:
             return f"snap: force dropped {self.peak:.1f} -> {f:.1f} N"
         if f >= PLATEAU_MIN_N and self.plateau_on:
@@ -1136,7 +1144,7 @@ def finish_script(hole_pose, rib_axis):
 
 def push_plug(ur_left, hole_pose, seat_force, reader, out_dir, log, q_ref, rib_axis=None, cues=True, wiggle=None,
               edges=False, sides=False, manual=False, camera=None, align=False, plug=None, finish=False, extra=0.0,
-              tilt=None):
+              tilt=None, fused_only=False):
     dashboard.phase("seat", "tool above the hole")
     tip_offset = TOOL_TIP_BELOW_FINGERTIPS_M
     aim = hole_pose
@@ -1189,11 +1197,13 @@ def push_plug(ur_left, hole_pose, seat_force, reader, out_dir, log, q_ref, rib_a
     # force-limited; the position limit is only a backstop (the soft fingertips give way under the load)
     end = tcp.flange(along_normal(start, hole_pose, -PUSH_MAX_TRAVEL_M))
     trace = []
-    dashboard.phase("seat", f"push the plug's centre at {PUSH_SPEED * 1000:.0f} mm/s until {seat_force:.0f} N, a snap, "
-                    "a force plateau or a click")  # fmt: skip
+    cue_txt = "a seating force drop (6 N, or 2 N together with a mic pop)" if (cues and fused_only) else (
+        "a snap, a force plateau or a click" if cues else "nothing but the force limit")  # fmt: skip
+    dashboard.phase("seat", f"push the plug's centre at {PUSH_SPEED * 1000:.0f} mm/s until {seat_force:.0f} N or "
+                    f"{cue_txt}")  # fmt: skip
     with FingerRecorder(reader) as recorder:
         time.sleep(1.0)  # mic baseline before the motion
-        seat = SeatCues(recorder) if cues else None
+        seat = SeatCues(recorder, fused_only=fused_only) if cues else None
         if wiggle and rib_axis is not None:  # big oval: one continuous motion to the hold (Raman 2026-12-10: rib clicks
             seat = None  # and one-sided snaps stopped it early); ends at the force limit or after WIGGLE_HOLD_S held
         if wiggle:  # (cone half-angle deg, period s)
@@ -1272,6 +1282,9 @@ def main():
                         help="push until this wrist force (N; default per plug type, SEAT_FORCE_BY_TYPE)")
     parser.add_argument("--seat-cues", action=argparse.BooleanOptionalAction, default=True,
                         help="stop at a snap, plateau or click (--no-seat-cues: only at --seat-force, for labelling)")
+    parser.add_argument("--fused-snap-only", action="store_true",
+                        help="seat cues = the fused snap only (drop >=2 N with a mic pop >=3x baseline) or a clear "
+                             "drop >=6 N alone above 30 N: the seated plug; no snap/plateau/click")  # fmt: skip
     parser.add_argument("--wiggle", type=float, nargs=2, default=None, metavar=("DEG", "PERIOD_S"),
                         help="push with the stick's axis circling a cone of DEG around the hole normal, once per PERIOD_S")
     parser.add_argument("--extra-push", type=float, default=0.0, metavar="MM",
@@ -1354,7 +1367,8 @@ def main():
     gripper = gripper_module.make_gripper()
     tcp_to_camera = setup["tcp_to_camera"]
     out_dir.mkdir(parents=True, exist_ok=True)
-    log: dict = {"stamp": stamp, "seat_force_n": args.seat_force, "seat_cues": args.seat_cues, "resumed_from": args.resume}
+    log: dict = {"stamp": stamp, "seat_force_n": args.seat_force, "seat_cues": args.seat_cues,
+                 "fused_snap_only": args.fused_snap_only, "resumed_from": args.resume}  # fmt: skip
     if args.dashboard:
         from robot_imitation_glue.ur5station.plugs import hold_fusion
 
@@ -1434,7 +1448,7 @@ def main():
                   wiggle=args.wiggle, edges=args.edge_push,
                   sides=args.side_push, manual=args.manual_push, camera=camera, align=args.align_push, plug=plug,
                   finish=args.finish_sides, extra=args.extra_push / 1000,
-                  tilt=args.finish_tilt)  # fmt: skip
+                  tilt=args.finish_tilt, fused_only=args.fused_snap_only)  # fmt: skip
         dashboard.phase("seat", "camera straight above the hole")
         look_down(ur_left, camera, tcp_to_camera, hole_pose[:3, 3], CHECK_VIEW_HEIGHT_M, "after_push", out_dir, q_hole)
         go_home(ur_left)
