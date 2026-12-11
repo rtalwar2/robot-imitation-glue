@@ -1,0 +1,95 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Robotic plug insertion — live</title>
+<link rel="stylesheet" href="/static/style.css">
+</head>
+<body class="standby">
+
+<header>
+  <img class="logo" src="/static/ugent_white.png" alt="Ghent University">
+  <div class="headtext">
+    <h1>Robotic plug insertion</h1>
+    <div class="sub">Ghent University &ndash; AIRO &middot; imec &nbsp;|&nbsp; live: what the robot <b>sees</b>, <b>touches</b> and <b>hears</b></div>
+  </div>
+  <div class="headright">
+    <div id="runpill" class="pill">Standby</div>
+    <div id="runmeta" class="meta"></div>
+    <div id="clock" class="clock"></div>
+  </div>
+  <img class="logo" src="/static/imec_white.png" alt="imec">
+</header>
+
+<nav id="steps"></nav>
+<div id="action"><span id="actiontext">Waiting for the demo — the fingertip sensors below are already live.</span></div>
+
+<main>
+  <section id="col-left">
+    <figure class="panel hero" id="fig-robot_wrist">
+      <figcaption>Wrist camera <span class="hint">the robot's eye, live</span><span class="stale">no signal</span></figcaption>
+      <div class="imgbox"><img id="img-robot_wrist" alt=""><span class="ph">waiting for the demo</span></div>
+    </figure>
+    <div id="frames">
+      <figure class="panel frame" data-name="robot_plan"><figcaption><b>Grasp plan</b> &middot; where to pick the plug</figcaption><div class="imgbox"><img alt=""><span class="ph">not shown yet</span></div></figure>
+      <figure class="panel frame" data-name="robot_after_grasp"><figcaption><b>Hold check</b> &middot; is the plug really in the gripper?</figcaption><div class="imgbox"><img alt=""><span class="ph">not shown yet</span></div></figure>
+      <figure class="panel frame" data-name="step_hole_check"><figcaption><b>Hole view</b> &middot; looking straight down at the car frame</figcaption><div class="imgbox"><img alt=""><span class="ph">not shown yet</span></div></figure>
+      <figure class="panel frame" data-name="step_hole_check_found"><figcaption><b>Hole found</b> &middot; the detected hole (red) vs predicted</figcaption><div class="imgbox"><img alt=""><span class="ph">not shown yet</span></div></figure>
+      <figure class="panel frame" data-name="step_tool_view"><figcaption><b>Tool holder</b> &middot; finding the push stick</figcaption><div class="imgbox"><img alt=""><span class="ph">not shown yet</span></div></figure>
+      <figure class="panel frame" data-name="step_after_push"><figcaption><b>After the push</b> &middot; is the plug seated?</figcaption><div class="imgbox"><img alt=""><span class="ph">not shown yet</span></div></figure>
+    </div>
+  </section>
+
+  <section id="col-mid">
+    <figure class="panel" id="fig-pressure">
+      <figcaption>Touch <span class="hint">16 taxels at 4 sensitivity ranges (base)</span><span class="stale">no signal</span></figcaption>
+      <div class="imgbox"><img id="img-pressure" alt=""><span class="ph">waiting for the fingertip</span></div>
+      <div class="readout" id="taxel-readout">mean ADC per base: —</div>
+    </figure>
+    <div class="row2">
+      <figure class="panel" id="fig-tof">
+        <figcaption>Distance <span class="hint">ToF, 8&times;8</span><span class="stale">no signal</span></figcaption>
+        <div class="imgbox"><img id="img-tof" alt=""><span class="ph">waiting</span></div>
+        <div class="readout" id="tof-readout">centre: —</div>
+      </figure>
+      <figure class="panel" id="fig-finger_cam">
+        <figcaption>Fingertip camera <span class="hint">in the gripper</span><span class="stale">no signal</span></figcaption>
+        <div class="imgbox"><img id="img-finger_cam" alt=""><span class="ph">waiting</span></div>
+      </figure>
+    </div>
+  </section>
+
+  <section id="col-right">
+    <figure class="panel" id="fig-spec">
+      <figcaption>Hearing <span class="hint">two microphones, last 1 s, low &rarr; high pitch</span><span class="stale">no signal</span></figcaption>
+      <div class="specline"><label>left mic</label><div class="imgbox"><img id="img-spec_left" alt=""><span class="ph">waiting</span></div></div>
+      <div class="specline"><label>right mic</label><div class="imgbox"><img id="img-spec_right" alt=""><span class="ph">waiting</span></div></div>
+      <div class="readout" id="sound-readout">loudness: —</div>
+    </figure>
+  </section>
+</main>
+
+<footer>
+  <div class="panel" id="votes">
+    <h3>Decision &middot; is the plug held?</h3>
+    <div id="vote-banner" class="vote-banner idle">no grasp checked yet</div>
+    <div id="vote-tiles"></div>
+    <div id="vote-note" class="vote-note hidden"></div>
+  </div>
+  <div class="panel" id="seat">
+    <h3>Decision &middot; when is the plug in?</h3>
+    <div class="chartbox"><canvas id="forceChart"></canvas><div class="chartlabel">push force at the wrist (N) &middot; last 60 s</div></div>
+    <div class="chartbox"><canvas id="soundChart"></canvas><div class="chartlabel">sound of the fingertip mics &middot; last 60 s</div></div>
+    <div class="thresholds" id="thresholds">waiting for a run…</div>
+  </div>
+  <div class="panel" id="ticker">
+    <h3>What just happened</h3>
+    <ol id="logevents"></ol>
+  </div>
+</footer>
+
+<div id="feederror" class="hidden"></div>
+<script src="/static/app.js"></script>
+</body>
+</html>

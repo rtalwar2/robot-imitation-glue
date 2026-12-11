@@ -99,6 +99,9 @@ def _at(t=None):
 
 
 phase_listeners = []  # f(t, name, detail), called on every phase (also without Rerun)
+image_listeners = []  # f(entity, bgr), called on every dashboard.image (also without Rerun)
+vote_listeners = []  # f(held, votes, taxel_change, mic_rms, crop, taxel_thr, mic_thr), on every hold vote
+state_listeners = []  # f(t, tcp_xyz, force_xyz), on every follow_robot sample (also without Rerun)
 
 
 def phase(name, detail=""):
@@ -112,6 +115,8 @@ def phase(name, detail=""):
 
 
 def image(entity, bgr, t=None):
+    for listener in image_listeners:
+        listener(entity, bgr)
     if _rr is None:
         return
     small = cv2.resize(bgr, (IMAGE_LOG_WIDTH, round(bgr.shape[0] * IMAGE_LOG_WIDTH / bgr.shape[1])))
@@ -121,14 +126,18 @@ def image(entity, bgr, t=None):
 
 def hold_vote(held, votes, taxel_change=None, mic_rms=None, camera_bgr=None, roi=None):
     """The hold-vote card (vote_card.card); held=None shows "checking". roi: (x0, y0, x1, y1) crop of camera_bgr."""
-    if _rr is None:
-        return
-    from robot_imitation_glue.ur5station.plugs import hold_fusion, vote_card
+    from robot_imitation_glue.ur5station.plugs import hold_fusion
 
     crop = None
     if camera_bgr is not None:
         x0, y0, x1, y1 = roi if roi is not None else (0, 0, camera_bgr.shape[1], camera_bgr.shape[0])
         crop = camera_bgr[y0:y1, x0:x1]
+    for listener in vote_listeners:
+        listener(held, votes, taxel_change, mic_rms, crop, hold_fusion.TAXEL_HELD, hold_fusion.MIC_HELD)
+    if _rr is None:
+        return
+    from robot_imitation_glue.ur5station.plugs import vote_card
+
     card = vote_card.card(held, votes, taxel_change, mic_rms, crop, hold_fusion.TAXEL_HELD, hold_fusion.MIC_HELD)
     _at()
     _rr.log("robot/hold_vote", _rr.Image(cv2.cvtColor(card, cv2.COLOR_BGR2RGB)))
@@ -147,7 +156,7 @@ def follow_robot(ur_left, stop):
     """Thread: TCP position (m) and wrist force (N) at ROBOT_LOG_HZ until `stop` is set."""
 
     rr = _rr
-    if rr is None:
+    if rr is None and not state_listeners:
         return None
 
     def run():
@@ -155,9 +164,12 @@ def follow_robot(ur_left, stop):
             t = time.time()
             tcp = ur_left.rtde_receive.getActualTCPPose()
             force = ur_left.rtde_receive.getActualTCPForce()
-            _at(t)
-            rr.log("robot/tcp_xyz", rr.Scalars(np.array(tcp[:3])))
-            rr.log("robot/force", rr.Scalars(np.array([*force[:3], np.linalg.norm(force[:3])])))
+            for listener in state_listeners:
+                listener(t, np.asarray(tcp[:3], float), np.asarray(force[:3], float))
+            if rr is not None:
+                _at(t)
+                rr.log("robot/tcp_xyz", rr.Scalars(np.array(tcp[:3])))
+                rr.log("robot/force", rr.Scalars(np.array([*force[:3], np.linalg.norm(force[:3])])))
             stop.wait(1 / ROBOT_LOG_HZ)
 
     thread = threading.Thread(target=run, name="rerun robot state", daemon=True)

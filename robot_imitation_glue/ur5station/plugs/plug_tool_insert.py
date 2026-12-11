@@ -42,6 +42,7 @@ from robot_imitation_glue.ur5station.plugs import (
     pick_lube_hover,
     register_holes,
     sheet_holes,
+    status_bus,
     tcp,
 )
 
@@ -471,6 +472,7 @@ def look_down(ur_left, camera, tcp_to_camera, point, height, name, out_dir, q_re
     image = camera.get_bgr()
     cv2.imwrite(str(out_dir / f"{name}.png"), image)
     dashboard.image("robot/wrist", image)
+    dashboard.image(f"step/{name}", image)  # the kiosk dashboard keeps the step frames side by side
     return image, ur_left.get_tcp_pose() @ tcp_to_camera
 
 
@@ -678,6 +680,7 @@ def verify_hole(ur_left, camera, tcp_to_camera, hole_pose, height, out_dir, log,
     corrected, offset, vis, major_axis = check_hole(image, camera_pose, camera.intrinsics_matrix(), hole_pose, oval,
                                                      hole_radius)
     cv2.imwrite(str(out_dir / "hole_check_found.png"), vis)
+    dashboard.image("step/hole_check_found", vis)
     log["hole_check"] = {"offset_m": offset.tolist(), "corrected_hole_pose_in_base": corrected.tolist(),
                          "major_axis": None if major_axis is None else major_axis.tolist()}  # fmt: skip
     dashboard.phase("hole check", f"hole found {np.linalg.norm(offset) * 1000:.1f} mm from the tag's prediction "
@@ -1283,6 +1286,9 @@ def main():
     parser.add_argument("--finish-tilt", type=float, default=None, metavar="DEG",
                         help="after the align push: push the plug centre with the tool tilted DEG about the plug's long "
                              "axis, to both sides (capped at 60 N)")
+    parser.add_argument("--dashboard", action="store_true", help="public web dashboard: POST this run to the "
+                        "demo_dashboard server on localhost (spawns it); open http://localhost:8088 in kiosk mode")
+    parser.add_argument("--dashboard-port", type=int, default=8088)
     parser.add_argument("--finish-sides", action="store_true",
                         help="after the push, press both ends of the short axis with a cone (finish_script)")
     parser.add_argument("--look-plug", action="store_true",
@@ -1334,6 +1340,8 @@ def main():
         setattr(grasp_plug, "pick", already_held)
     if args.rerun:
         dashboard.start()
+    if args.dashboard:
+        status_bus.attach(port=args.dashboard_port)
     stamp = time.strftime("%Y%m%d_%H%M%S")
     out_dir = Path(LOG_DIR) / stamp
     # the whole wrist stream goes to the run folder (frame times in wrist.mkv.times.txt, unix time like the sensors)
@@ -1347,6 +1355,32 @@ def main():
     tcp_to_camera = setup["tcp_to_camera"]
     out_dir.mkdir(parents=True, exist_ok=True)
     log: dict = {"stamp": stamp, "seat_force_n": args.seat_force, "seat_cues": args.seat_cues, "resumed_from": args.resume}
+    if args.dashboard:
+        from robot_imitation_glue.ur5station.plugs import hold_fusion
+
+        status_bus.emit(
+            {
+                "kind": "meta",
+                "stamp": stamp,
+                "plug_type": args.type,
+                "hole": setup["hole"]["index"],
+                "seat_force_n": float(args.seat_force),
+                "seat_cues": bool(args.seat_cues),
+                "manual": bool(args.manual_push),
+                "thresholds": {
+                    "taxel_held": float(hold_fusion.TAXEL_HELD),
+                    "mic_held": float(hold_fusion.MIC_HELD),
+                    "fused_min_n": FUSED_MIN_N,
+                    "fused_drop_n": FUSED_DROP_N,
+                    "fused_mic_ratio": FUSED_MIC_RATIO,
+                    "snap_min_n": SNAP_MIN_N,
+                    "snap_drop_n": SNAP_DROP_N,
+                    "plateau_min_n": PLATEAU_MIN_N,
+                    "click_ratio": CLICK_RATIO,
+                    "push_touch_n": PUSH_TOUCH_N,
+                },
+            }
+        )
     plug = None
     try:
         if args.resume:
@@ -1409,6 +1443,7 @@ def main():
         dashboard.phase("done", "plug pushed, tool back in its holder")
     finally:
         stop_follow.set()
+        status_bus.finish()
         close_camera()
         with open(out_dir / "log.json", "w") as f:
             json.dump(log, f, indent=2)
