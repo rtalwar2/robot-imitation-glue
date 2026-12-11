@@ -47,6 +47,7 @@ REGISTRY_PATH = "outputs/plugs/sheet_holes.json"
 LOG_DIR = "outputs/plugs/runs"
 PLUG_TYPE = "big_round_black"  # plug to pick; --type overrides (--number picks a specific segmented plug)
 LUBRICATE = False  # dip the plug after the pick (--lubricate); off: the plugs are pre-dipped
+GRASP_RETRIES = 3  # pick attempts in total: an unconfirmed hold vote re-grasps from the plate view
 TARGET_HOLE = None  # needed only when the type fits several holes (see hover_hole --list); --hole overrides
 
 # ur_left's home: the big tag in view (66 cm), 2026-12-08
@@ -203,13 +204,25 @@ def run_to_hover(ur_left, camera, gripper, setup, args, log, at_home=None, confi
     hole, hole_index, tcp_to_camera = setup["hole"], setup["hole"]["index"], setup["tcp_to_camera"]
     log.update({"plug_type": args.type, "target_hole": hole_index, "hover_height_m": args.height})
 
-    # 1. pick (the plan window's Enter is this phase's confirmation)
+    # 1. pick (the plan window's Enter is this phase's confirmation); an unconfirmed hold re-grasps: the 2F-85
+    # closed on nothing or squeezed the plug out (2026-12-11: twice on 31 mm plugs, "camera no, taxels no")
     if confirm_phases:
         wait_enter("phase 1/4: pick the plug (plate view, then the plan window)")
-    held = grasp_plug.pick(
-        ur_left, camera, gripper, tcp_to_camera, setup["plate_view_joints"], args.type, args.number,
-        args.lift_black, args.lift_white, require_type=True, auto=not confirm_phases, finger=finger,
-    )  # fmt: skip
+    held = None
+    for pick_try in range(1, GRASP_RETRIES + 1):
+        if pick_try > 1:
+            print(f"[pick] grasp {pick_try - 1} left nothing held: picking again "
+                  f"(attempt {pick_try}/{GRASP_RETRIES})")  # fmt: skip
+            dashboard.phase("plan", f"grasp attempt {pick_try - 1} not held: trying again")
+            if confirm_phases:
+                wait_enter(f"pick retry {pick_try}/{GRASP_RETRIES} (plate view, then the plan window)")
+        held = grasp_plug.pick(
+            ur_left, camera, gripper, tcp_to_camera, setup["plate_view_joints"], args.type, args.number,
+            args.lift_black, args.lift_white, require_type=True, auto=not confirm_phases, finger=finger,
+        )  # fmt: skip
+        log["pick_attempts"] = pick_try
+        if held is not False:
+            break
     log["held_confirmed"] = held
     if held is None:
         print("aborted, not moving")
