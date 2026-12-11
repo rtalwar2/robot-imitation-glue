@@ -115,7 +115,7 @@ def _jpeg(bgr, quality=82):
 BASES = ("100k", "10k", "1k", "100")  # taxel ranges, same order as finger_ipc.BASES
 
 
-def pressure_row(matrix, low, high, tile=128):
+def pressure_row(matrix, low, high, tile=128, gap=8):
     """The four bases side by side in ONE row (the kiosk panel is wide; Rerun keeps its 2x2 grid).
 
     Tile maths identical to finger_ipc.pressure_grid, only the layout differs."""
@@ -125,7 +125,8 @@ def pressure_row(matrix, low, high, tile=128):
         img = cv2.applyColorMap(cv2.resize(scaled, (tile, tile), interpolation=cv2.INTER_NEAREST), cv2.COLORMAP_VIRIDIS)
         cv2.putText(img, base, (4, 16), cv2.FONT_HERSHEY_SIMPLEX, 0.5, (255, 255, 255), 1)
         tiles.append(img)
-    return np.hstack(tiles)
+    sep = np.full((tile, gap, 3), (34, 25, 23), np.uint8)  # panel-coloured divider between the bases
+    return np.hstack([t for tile_img in tiles for t in (tile_img, sep)][:-1])
 
 
 def tof_image(tof_mm):
