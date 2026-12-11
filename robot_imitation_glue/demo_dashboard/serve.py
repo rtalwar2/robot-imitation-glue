@@ -112,6 +112,22 @@ def _jpeg(bgr, quality=82):
     return cv2.imencode(".jpg", bgr, [cv2.IMWRITE_JPEG_QUALITY, quality])[1].tobytes()
 
 
+BASES = ("100k", "10k", "1k", "100")  # taxel ranges, same order as finger_ipc.BASES
+
+
+def pressure_row(matrix, low, high, tile=128):
+    """The four bases side by side in ONE row (the kiosk panel is wide; Rerun keeps its 2x2 grid).
+
+    Tile maths identical to finger_ipc.pressure_grid, only the layout differs."""
+    tiles = []
+    for base, values, lo, hi in zip(BASES, matrix, low, high):
+        scaled = np.clip((values.astype(np.float32) - lo) / max(hi - lo, 1.0) * 255, 0, 255).astype(np.uint8)
+        img = cv2.applyColorMap(cv2.resize(scaled, (tile, tile), interpolation=cv2.INTER_NEAREST), cv2.COLORMAP_VIRIDIS)
+        cv2.putText(img, base, (4, 16), cv2.FONT_HERSHEY_SIMPLEX, 0.5, (255, 255, 255), 1)
+        tiles.append(img)
+    return np.hstack(tiles)
+
+
 def tof_image(tof_mm):
     """The 8x8 depth grid as a fixed-scale colour image (invalid pixels stay dark)."""
     d = np.where(np.isfinite(tof_mm), tof_mm, 0.0).astype(np.float32)
@@ -146,7 +162,7 @@ class FingerFeed(threading.Thread):
             reader = mock.MockFinger()
         else:
             reader = finger_ipc.FingerReader()  # blocks until the publisher's first frame
-        mic_since, pressure_grid = finger_ipc.mic_since, finger_ipc.pressure_grid
+        mic_since = finger_ipc.mic_since
         to_rgb = finger_ipc.debayer()  # None with older finger tools: the camera tile stays grayscale
         ring_n = finger_ipc.MIC_RING
         low, high = np.full(len(finger_ipc.BASES), np.inf), np.full(len(finger_ipc.BASES), -np.inf)
@@ -174,7 +190,7 @@ class FingerFeed(threading.Thread):
                 seen["matrix"] = frame.matrix_time.copy()
                 low = np.minimum(low, frame.matrix.reshape(len(low), -1).min(1))
                 high = np.maximum(high, frame.matrix.reshape(len(high), -1).max(1))  # same running scale as finger_ipc rerun
-                self.store.image("pressure", _jpeg(pressure_grid(frame.matrix, low, high)))  # fmt: skip
+                self.store.image("pressure", _jpeg(pressure_row(frame.matrix, low, high)))  # fmt: skip
                 last["render"] = now
             if frame.tof_time[0] > seen["tof"]:
                 seen["tof"] = float(frame.tof_time[0])
