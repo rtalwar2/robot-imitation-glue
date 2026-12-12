@@ -322,6 +322,9 @@ def run_to_hover(ur_left, camera, gripper, setup, args, log, at_home=None, confi
                     settle=ASK_LOOK_S if tray_asks and not confirm_phases else 0.0,
                 )  # fmt: skip
             except grasp_plug.TrayProblem as tray:
+                if getattr(args, "demo", False) and tray.problem.startswith("no usable plug"):
+                    # demo_loop chose this type from its own look: no 3 min of asking, it looks again
+                    raise SystemExit(f"{tray.problem}: back to the demo for a new look") from None
                 if not tray_asks or tray_asks[-1] != tray.problem:
                     print(f"[pick] {tray.problem}")
                     dashboard.phase("attention", f"{tray.problem[0].upper()}{tray.problem[1:]}. {tray.request}; "

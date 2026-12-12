@@ -17,6 +17,7 @@ import subprocess
 import sys
 import threading
 import time
+from collections import Counter
 from pathlib import Path
 
 import numpy as np
@@ -44,6 +45,7 @@ WATCHDOG_S = 300.0  # a run that prints nothing for this long hangs: SIGTERM (it
 TERM_GRACE_S = 30.0
 FAILS_BEFORE_PAUSE, PAUSE_S = 3, 120.0
 TRAY_LOOK_S = 10.0
+TRAY_PHOTOS = 3  # the type is the one seen (sure) in most of these; one photo called a big oval round (plug 3, 2026-12-12)
 
 FINGER_GLOB = "/dev/serial/by-id/usb-Espressif*"  # stable across re-plugs (ttyACM0 may come back as ttyACM1)
 FINGER_RESTART_S = 20.0  # a publisher without fresh frames this long after its start is restarted
@@ -355,22 +357,27 @@ def look_at_tray(robot):
     try:
         say("plate view", "looking at the tray")
         to_camera = camera_in_tcp()
-        image, depth, camera_pose = grasp_plug.capture(camera, ur, to_camera)
-        try:
-            plugs, best, _ = grasp_plug.plan(image, depth, camera.intrinsics_matrix(), camera_pose,
-                                             ur.get_tcp_pose()[:3, :3], grasp_plug.ANY_TYPE, None)  # fmt: skip
-        except grasp_plug.TrayProblem as tray:
-            if tray.problem.startswith("no usable plug"):
+        looks, problem = [], None
+        for _ in range(TRAY_PHOTOS):
+            image, depth, camera_pose = grasp_plug.capture(camera, ur, to_camera)
+            try:
+                plugs, _, _ = grasp_plug.plan(image, depth, camera.intrinsics_matrix(), camera_pose,
+                                              ur.get_tcp_pose()[:3, :3], grasp_plug.ANY_TYPE, None)  # fmt: skip
+                looks.append(plugs)
+            except grasp_plug.TrayProblem as tray:
+                problem = tray
+        if len(looks) * 2 <= TRAY_PHOTOS and problem is not None:
+            if problem.problem.startswith("no usable plug"):
                 say("attention", "The tray is empty: put a plug on the tray (big round, big oval or white)")
             else:
-                say("attention", f"{tray.problem[0].upper()}{tray.problem[1:]}. {tray.request}")
+                say("attention", f"{problem.problem[0].upper()}{problem.problem[1:]}. {problem.request}")
             return None
-        ours = [q for q in plugs if q.get("type") in RECIPES and "geometry" in q]
-        sure = [q for q in ours if q.get("type_sure", True)]
-        if best in sure:
-            return best["type"]
-        if sure:
-            return sure[0]["type"]
+        votes = Counter(t for plugs in looks for t in {q["type"] for q in plugs if q.get("type") in RECIPES
+                                                       and "geometry" in q and q.get("type_sure", True)})  # fmt: skip
+        print(f"[demo] tray types over {len(looks)} photos: {dict(votes)}")
+        if votes and votes.most_common(1)[0][1] * 2 > len(looks):
+            return votes.most_common(1)[0][0]
+        plugs = looks[-1]  # no type in most photos: a closer look at each plug
         for plug in [q for q in plugs if "geometry" in q and not q.get("type_sure", True)]:
             seen = grasp_plug.close_look_type(ur, camera, to_camera, plug, plate_view_joints())
             if seen in RECIPES:
