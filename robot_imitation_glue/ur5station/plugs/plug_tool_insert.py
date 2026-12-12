@@ -1432,7 +1432,7 @@ def main():
     parser.add_argument("--side-push", action="store_true",
                         help="after the centre push, the same wiggle push at both ends of the rubber bar (big oval)")
     parser.add_argument("--rerun", action=argparse.BooleanOptionalAction, default=True)
-    parser.add_argument("--bar-check", action=argparse.BooleanOptionalAction, default=True,
+    parser.add_argument("--bar-check", action=argparse.BooleanOptionalAction, default=False,  # off: Raman 2026-12-12
                         help="big oval: after the drop, find the rubber bar from above and turn the slot onto it")
     parser.add_argument("--dashboard", action="store_true", help="public web dashboard: POST this run to the "
                         "demo_dashboard server on localhost (spawns it); open http://localhost:8088 in kiosk mode")
