@@ -64,7 +64,7 @@ LOW_TIPS_Z = 0.10  # fingertips below this: retract along the tool axis before a
 HOLDER_NEAR_M = 0.06
 PUT_DOWN_TIPS_Z = p.TABLE_Z + 0.035  # a plug put back on the tray drops ~2 cm
 
-STOP, STOP_NOW = threading.Event(), threading.Event()
+STOP, STOP_NOW, IN_RUN = threading.Event(), threading.Event(), threading.Event()
 _said = {"phase": None}
 
 
@@ -395,7 +395,8 @@ def run_recipe(plug_type, number):
     print(f"[demo] plug {number}: {plug_type} -> {' '.join(cmd[3:])}  (log {out_path})")
     proc = subprocess.Popen(cmd, cwd=REPO, stdout=subprocess.PIPE, stderr=subprocess.STDOUT, stdin=subprocess.DEVNULL,
                             text=True, bufsize=1, start_new_session=True, env=env)  # fmt: skip
-    state: dict = {"last": time.time(), "log": None, "tail": ""}
+    state = {"last": time.time(), "tail": ""}
+    logs: list[str] = []  # the run's "log: <dir>/log.json" line
 
     def pump():
         with open(out_path, "w") as out:
@@ -404,11 +405,12 @@ def run_recipe(plug_type, number):
                 out.flush()
                 state["last"] = time.time()
                 if line.startswith("log: "):
-                    state["log"] = line[5:].strip()
+                    logs.append(line[5:].strip())
                 elif line.strip():
                     state["tail"] = line.strip()
 
     threading.Thread(target=pump, daemon=True).start()
+    IN_RUN.set()
     why = None
     while proc.poll() is None:
         if STOP_NOW.is_set() and why is None:
@@ -424,11 +426,12 @@ def run_recipe(plug_type, number):
             break
         time.sleep(0.5)
     proc.wait()
+    IN_RUN.clear()
     time.sleep(0.5)  # the pump's last lines
     log = None
-    if state["log"]:
+    if logs:
         try:
-            log = json.load(open(REPO / state["log"]))
+            log = json.load(open(REPO / logs[-1]))
         except (OSError, json.JSONDecodeError):
             log = None
     ok = proc.returncode == 0 and why is None and log is not None and "push" in log and "tool_back" in log
@@ -437,6 +440,8 @@ def run_recipe(plug_type, number):
 
 def main():
     def on_sigint(*_):
+        if STOP_NOW.is_set() or (STOP.is_set() and not IN_RUN.is_set()):
+            raise KeyboardInterrupt  # no run to stop cleanly (or asked three times): out now
         if STOP.is_set():
             STOP_NOW.set()
             print("\n[demo] stopping now")
@@ -493,4 +498,7 @@ def main():
 
 
 if __name__ == "__main__":
-    main()
+    try:
+        main()
+    except KeyboardInterrupt:
+        print("\n[demo] stopped (Ctrl-C)")

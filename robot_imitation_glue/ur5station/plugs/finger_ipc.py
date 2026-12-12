@@ -136,23 +136,37 @@ def publish(source="/dev/ttyACM0", rate_hz=PUBLISH_HZ, stop=None, **kwargs):
 class FingerReader:
     """Latest FingerFrame from a running publisher (None before its first frame). A restarted publisher (fingertip
     re-plugged) is never seen by the old subscription, so a stream that stops advancing for REATTACH_S subscribes
-    again (tested 2026-12-12)."""
+    again (tested 2026-12-12). SMReader() blocks until a publisher exists, so it is made in a thread: latest() is None
+    until then and never blocks."""
 
     REATTACH_S = 3.0
 
     def __init__(self):
         self._participant = DomainParticipant()
         self._lock = threading.Lock()
+        self._reader, self._attaching = None, False
+        self._newest, self._advanced = 0.0, time.time()
         self._attach()
 
     def _attach(self):
-        self._reader = SMReader(self._participant, TOPIC, FingerFrame.empty())
-        self._newest, self._advanced = 0.0, time.time()
+        if self._attaching:
+            return
+        self._reader, self._attaching = None, True
+
+        def make():
+            reader = SMReader(self._participant, TOPIC, FingerFrame.empty())
+            with self._lock:
+                self._reader, self._attaching = reader, False
+                self._newest, self._advanced = 0.0, time.time()
+
+        threading.Thread(target=make, daemon=True, name="finger subscribe").start()
 
     def latest(self):
         with self._lock:
+            if self._reader is None:
+                return None
             try:
-                frame = FingerFrame.copy(self._reader())  # ty: ignore[invalid-argument-type]
+                frame = FingerFrame.copy(self._reader())
             except WaitingForFirstMessageException:
                 frame = None
             now = time.time()

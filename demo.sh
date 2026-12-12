@@ -18,10 +18,10 @@ if pgrep -f "plugs\.plug_tool_insert" > /dev/null; then
 fi
 
 # fresh services: demo_loop starts them again within seconds
-pkill -f "plugs\.finger_ipc publish"
-pkill -f "demo_dashboard\.serve"
-pkill -f "firefox --kiosk --no-remote --profile"
-sleep 2
+PATTERNS=("plugs\.finger_ipc publish" "demo_dashboard\.serve" "firefox --kiosk --no-remote --profile")
+for p in "${PATTERNS[@]}"; do pkill -f "$p"; done
+sleep 3
+for p in "${PATTERNS[@]}"; do pkill -9 -f "$p"; done  # the dashboard server waits for the kiosk's open stream
 
 # the screen stays on during the demo (no blanking, lock or banners)
 RUN=/run/user/$(id -u)
