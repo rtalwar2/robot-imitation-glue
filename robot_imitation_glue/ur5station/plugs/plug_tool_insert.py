@@ -1586,6 +1586,7 @@ def main():
                     "fused_mic_ratio": FUSED_MIC_RATIO,
                     "drop_only_n": DROP_ONLY_N,
                     "fused_snap_only": bool(args.fused_snap_only),
+                    "mic_snap": args.type not in NO_MIC_SNAP_TYPES,  # big oval: the 6 N drop only, the pop skips sides
                     "seat_drop": None if not args.fused_snap_only or args.type not in SEAT_DROP_BY_TYPE else {
                         "fall_n": SEAT_DROP_BY_TYPE[args.type][0], "min_peak_n": SEAT_DROP_BY_TYPE[args.type][1],
                         "travel_mm": SEAT_DROP_BY_TYPE[args.type][2] * 1000},  # fmt: skip

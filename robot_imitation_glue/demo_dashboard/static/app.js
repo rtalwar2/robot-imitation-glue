@@ -247,7 +247,9 @@ function drawCharts() {
     window: 60,
     hlines: b && th
       ? [
-          { v: b * th.fused_mic_ratio, color: "#4cc9f0", label: `${th.fused_mic_ratio}× quiet = snap needs this` },
+          { v: b * th.fused_mic_ratio, color: "#4cc9f0", label: th.mic_snap === false
+            ? `${th.fused_mic_ratio}× quiet = a pop at the drop (skips the side pushes)`
+            : `${th.fused_mic_ratio}× quiet = snap needs this` },
           th.fused_snap_only ? null : { v: b * th.click_ratio, color: "#ff5d5d", dash: [2, 4], label: `${th.click_ratio}× quiet = a click` },
         ].filter(Boolean)
       : [],
@@ -372,7 +374,9 @@ function thText() {
   if (t.fused_snap_only) {
     const sd = t.seat_drop;
     return `${stop}
-  <span class="k">seated</span> = ${sd ? `force drops ${sd.fall_n} N once ${sd.travel_mm} mm past the touch (from ${sd.min_peak_n} N), or ` : ""}drops ${t.drop_only_n} N past ${t.fused_min_n} N, or ${t.fused_drop_n} N while the sound is ${t.fused_mic_ratio}× the quiet level &nbsp;·&nbsp;
+  <span class="k">seated</span> = ${sd ? `force drops ${sd.fall_n} N once ${sd.travel_mm} mm past the touch (from ${sd.min_peak_n} N), or ` : ""}drops ${t.drop_only_n} N past ${t.fused_min_n} N${t.mic_snap === false
+    ? ` (no sound snap for this plug; a pop ${t.fused_mic_ratio}× quiet at the drop skips the side pushes)`
+    : `, or ${t.fused_drop_n} N while the sound is ${t.fused_mic_ratio}× the quiet level`} &nbsp;·&nbsp;
   ${vote}`;
   }
   return `${stop}
