@@ -134,17 +134,39 @@ def publish(source="/dev/ttyACM0", rate_hz=PUBLISH_HZ, stop=None, **kwargs):
 
 
 class FingerReader:
-    """Latest FingerFrame from a running publisher (the constructor waits for it)."""
+    """Latest FingerFrame from a running publisher (None before its first frame). A restarted publisher (fingertip
+    re-plugged) is never seen by the old subscription, so a stream that stops advancing for REATTACH_S subscribes
+    again (tested 2026-12-12)."""
+
+    REATTACH_S = 3.0
 
     def __init__(self):
-        self._reader = SMReader(DomainParticipant(), TOPIC, FingerFrame.empty())
+        self._participant = DomainParticipant()
+        self._lock = threading.Lock()
+        self._attach()
+
+    def _attach(self):
+        self._reader = SMReader(self._participant, TOPIC, FingerFrame.empty())
+        self._newest, self._advanced = 0.0, time.time()
 
     def latest(self):
-        try:
-            frame = self._reader()
-        except WaitingForFirstMessageException:
-            return None
-        return FingerFrame.copy(frame)  # ty: ignore[invalid-argument-type]
+        with self._lock:
+            try:
+                frame = FingerFrame.copy(self._reader())  # ty: ignore[invalid-argument-type]
+            except WaitingForFirstMessageException:
+                frame = None
+            now = time.time()
+            if frame is not None and float(frame.time[0]) > self._newest:
+                self._newest, self._advanced = float(frame.time[0]), now
+            elif now - self._advanced > self.REATTACH_S:
+                self._attach()
+                return None
+            return frame
+
+    def fresh(self, max_age_s=1.0):
+        """True when the newest frame is younger than max_age_s (the fingertip streams)."""
+        frame = self.latest()
+        return frame is not None and time.time() - float(frame.time[0]) < max_age_s
 
 
 def pressure_grid(matrix, low, high, tile=96):

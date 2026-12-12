@@ -62,7 +62,8 @@ MAX_TCP_MOTION_M = 0.001  # arm must stand still during a capture
 MAX_POSITION_STD_MM = 1.5
 MAX_ROTATION_SPREAD_DEG = 3.0
 
-CAMERA_RECONNECT_TIMEOUT_S = 60
+CAMERA_RECONNECT_TIMEOUT_S: float = 60  # the demo (plug_tool_insert --demo) waits without a limit
+camera_lost_listeners = []  # f(message): the camera is lost / back (the demo's dashboard)
 LOCK_EXPOSURE = False  # see configure_exposure: a locked exposure flickers under the lab lights
 POWER_LINE_HZ = 50
 POWER_LINE_OPTION = {50: 1, 60: 2}  # librealsense's power_line_frequency values
@@ -154,16 +155,24 @@ class WristCamera:
             self.camera.pipeline.stop()
         except RuntimeError:
             pass
+        for listener in camera_lost_listeners:
+            listener(f"{self.name} lost: check its USB cable; I wait here and go on once it is back")
         deadline = time.monotonic() + CAMERA_RECONNECT_TIMEOUT_S
+        said = time.monotonic()
         while True:
             time.sleep(1.0)
             try:
                 self._open()
                 print(f"[{self.name}] reconnected")
+                for listener in camera_lost_listeners:
+                    listener(f"{self.name} back")
                 return self._grab()
-            except RuntimeError:
+            except Exception:  # noqa: BLE001  a missing camera also raises ValueError/IndexError in airo's Realsense
                 if time.monotonic() > deadline:
                     raise
+                if time.monotonic() - said > 30:  # a heartbeat for demo_loop's no-progress watchdog
+                    said = time.monotonic()
+                    print(f"[{self.name}] still waiting for the camera")
 
 
 def is_inverted_marker(gray_image, marker_corners):
@@ -283,7 +292,7 @@ class RecordedCamera:
     each frame, as unix time, is in `<path>.times.txt`, one line per frame). get_bgr() returns the next frame that thread grabs after the call, get_depth() the
     depth of that same frame. close() ends the video."""
 
-    FRAME_TIMEOUT_S = 60.0  # > WristCamera's reconnect timeout: a lost camera raises there first
+    FRAME_TIMEOUT_S: float | None = 60.0  # > WristCamera's reconnect timeout: a lost camera raises there first
 
     def __init__(self, camera, path=None, on_frame=None):
         import subprocess

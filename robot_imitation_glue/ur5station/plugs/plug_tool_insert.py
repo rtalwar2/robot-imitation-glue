@@ -391,6 +391,34 @@ class SeatCues:
         return None
 
 
+def wait_finger(reader, before):
+    """--demo: hold at this safe point until the fingertip streams (never push without it); the publisher is
+    restarted by demo_loop once the board is back."""
+    if reader.fresh():
+        return
+    dashboard.phase("attention", f"no fingertip data: plug the fingertip back in; I wait here before {before}")
+    said = time.time()
+    while not reader.fresh():
+        time.sleep(0.5)
+        if time.time() - said > 30:  # a heartbeat for demo_loop's no-progress watchdog
+            said = time.time()
+            print(f"[finger] still waiting for the fingertip before {before}")
+    dashboard.phase("resume", f"fingertip back: {before}")
+
+
+def demo_mode():
+    """--demo (demo_loop): no OpenCV windows over the kiosk, and the wrist camera waits for a re-plug without a limit
+    (at the next photo, where the arm stands still) with the reason on the dashboard."""
+    for name in ("imshow", "namedWindow", "destroyWindow", "destroyAllWindows"):
+        setattr(cv2, name, lambda *a, **k: None)
+    setattr(cv2, "waitKey", lambda delay=0: (time.sleep(max(delay, 1) / 1000), -1)[1])
+    register_holes.CAMERA_RECONNECT_TIMEOUT_S = float("inf")
+    register_holes.RecordedCamera.FRAME_TIMEOUT_S = None  # Condition.wait_for: no limit (inf overflows)
+    register_holes.camera_lost_listeners.append(
+        lambda msg: dashboard.phase("resume" if msg.endswith("back") else "attention", msg)
+    )
+
+
 def taxel_mean(reader, timeout_s=FINGER_TIMEOUT_S):
     """Base-0 taxel mean of the latest fingertip frame; raises if the publisher sends nothing."""
     end = time.time() + timeout_s
@@ -1504,6 +1532,8 @@ def main():
     parser.add_argument("--align-push", action="store_true", help="push following the plug's axis (align_push)")
     parser.add_argument("--manual-push", action="store_true", help="agent in the loop: push step by step (manual_push)")
     parser.add_argument("--holding", action="store_true", help="the plug is already in the gripper: skip the pick")
+    parser.add_argument("--demo", action="store_true",
+                        help="demo_loop: no windows; wait for an unplugged camera or fingertip instead of stopping")
     parser.add_argument("--resume", default=None, metavar="LOG",
                         help="log.json of a run whose plug lies on the checked hole: start at the tool")  # fmt: skip
     args = parser.parse_args()
@@ -1525,7 +1555,11 @@ def main():
     from robot_imitation_glue.ur5station.plugs.finger_ipc import FingerReader
 
     reader = FingerReader()
-    taxel_mean(reader)  # fail early without the fingertip stream
+    if args.demo:
+        demo_mode()
+        wait_finger(reader, "the run starts")
+    else:
+        taxel_mean(reader)  # fail early without the fingertip stream
     grasp_plug.load_detector()
     ur_left = URrtde(ip_address=args.robot_ip)
     guard_joint_moves(ur_left)
@@ -1643,6 +1677,8 @@ def main():
             plug = look_plug(ur_left, camera, tcp_to_camera, hole_pose, q_hole, out_dir, log, args.type,
                              log.get("hole_check", {}).get("major_axis"))  # fmt: skip
         go_home(ur_left)
+        if args.demo:
+            wait_finger(reader, "the stick grasp")
         flap_z, xy, deg = grasp_tool(ur_left, gripper, reader, camera, tcp_to_camera, out_dir, log)
         go_home(ur_left)
         rib = None
@@ -1657,6 +1693,8 @@ def main():
                 log["bar"]["deg_from_hole_minor_axis"] = off
                 dashboard.phase("seat", f"bar check: the bar is {off:.0f} deg from the hole's minor axis; slot onto the bar")
                 rib = bar
+        if args.demo:
+            wait_finger(reader, "the push")
         push_plug(ur_left, hole_pose, args.seat_force, reader, out_dir, log, q_hole, rib_axis=rib, cues=args.seat_cues,
                   wiggle=args.wiggle, edges=args.edge_push,
                   sides=args.side_push, manual=args.manual_push, camera=camera, align=args.align_push, plug=plug,

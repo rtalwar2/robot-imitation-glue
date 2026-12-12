@@ -76,6 +76,8 @@ class Store:
         now = time.time()
         with self.lock:
             self.last_bus = now
+            if kind == "heartbeat":  # demo_loop between runs: alive, nothing to show
+                return
             if kind == "state":  # 4 Hz force samples are chart fodder, not demo history
                 self.states.append(ev)
             else:
