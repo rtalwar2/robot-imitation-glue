@@ -184,3 +184,15 @@ def test_panel_never_found_stops_with_the_plug_held(monkeypatch):
     ok, phases, arm, _ = _hover_run(monkeypatch, [(None, "panel not found")] * (pick_lube_hover.SHEET_ASKS + 1))
     assert not ok and not arm.moves
     assert phases[-1][0] == "stopped"
+
+
+def test_ik_near_wraps_joint_angles():
+    ur5e = pytest.importorskip("ur_analytic_ik").ur5e
+    from robot_imitation_glue.ur5station.plugs import plug_tool_insert as pti
+
+    q = np.array([-3.2, -1.19, -2.24, -1.28, 1.76, -1.58])  # base past -pi, as Q_HOLDER
+    target = np.asarray(ur5e.forward_kinematics(*q), float)
+    assert pti.ik_near(target, q)
+    far = q.copy()
+    far[1] += 1.5
+    assert not pti.ik_near(target, far)

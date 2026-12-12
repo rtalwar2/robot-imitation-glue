@@ -410,7 +410,9 @@ def ik_near(target, q_ref):
     from ur_analytic_ik import ur5e  # ty: ignore[missing-module-member]
 
     solutions = ur5e.inverse_kinematics(np.asarray(target, float))
-    return any(np.abs(np.asarray(q)[:5] - np.asarray(q_ref)[:5]).max() <= MAX_JOINT_DEV_RAD for q in solutions)
+    ref = np.asarray(q_ref, float)[:5]
+    # the solver returns angles in [-pi, pi]; a reference may lie past them (Q_HOLDER's base -3.2 rad, 2026-12-12)
+    return any(np.abs(np.angle(np.exp(1j * (np.asarray(q)[:5] - ref)))).max() <= MAX_JOINT_DEV_RAD for q in solutions)
 
 
 def reference_for(point, hole_index, tcp_to_camera):
