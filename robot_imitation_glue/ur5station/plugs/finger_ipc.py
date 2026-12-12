@@ -154,7 +154,10 @@ class FingerReader:
         self._reader, self._attaching = None, True
 
         def make():
-            reader = SMReader(self._participant, TOPIC, FingerFrame.empty())
+            try:
+                reader = SMReader(self._participant, TOPIC, FingerFrame.empty())
+            except Exception:  # noqa: BLE001  a publisher restarting under us (its shared memory gone): later again
+                reader = None
             with self._lock:
                 self._reader, self._attaching = reader, False
                 self._newest, self._advanced = 0.0, time.time()
@@ -164,10 +167,14 @@ class FingerReader:
     def latest(self):
         with self._lock:
             if self._reader is None:
+                if not self._attaching and time.time() - self._advanced > self.REATTACH_S:
+                    self._attach()
                 return None
             try:
                 frame = FingerFrame.copy(self._reader())
             except WaitingForFirstMessageException:
+                frame = None
+            except Exception:  # noqa: BLE001  shared memory of a dead publisher: no data, subscribe again below
                 frame = None
             now = time.time()
             if frame is not None and float(frame.time[0]) > self._newest:
