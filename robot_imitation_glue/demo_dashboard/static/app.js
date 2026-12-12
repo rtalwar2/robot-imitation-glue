@@ -74,7 +74,7 @@ function onPhase(ev) {
   S.currentStep = stepOf(ev.name);
   renderSteps();
   const st = STEPS[S.currentStep] || { name: ev.name };
-  setStatus("running", `Step ${S.currentStep + 1}/9 · ${st.name} — ${ev.detail || st.sub}`);
+  setStatus("running", `Step ${S.currentStep + 1}/9 · ${st.name}: ${ev.detail || st.sub}`);
   const cue = ev.name === "seat" && /snap|plateau|click|drop:/i.test(ev.detail || "");
   if (cue) S.marks.push({ t: ev.t, label: (ev.detail.match(/snap|plateau|click|drop/i) || ["?"])[0] });
   addLog(ev, cue ? "cue" : ev.name === "done" ? "good" : "");
@@ -123,15 +123,15 @@ function renderVotes() {
     banner.textContent = "CHECKING THE GRASP…";
   } else if (v.held) {
     banner.className = "vote-banner held";
-    banner.textContent = `PLUG HELD — ${yes} of ${vals.length} sensors say yes`;
+    banner.textContent = `PLUG HELD: ${yes} of ${vals.length} sensors say yes`;
   } else {
     banner.className = "vote-banner notheld";
-    banner.textContent = `NO PLUG — ${vals.length - yes} of ${vals.length} sensors say so`;
+    banner.textContent = `NO PLUG: ${vals.length - yes} of ${vals.length} sensors say so`;
   }
   const disagree = vals.length > 1 && yes > 0 && yes < vals.length;
   const note = $("vote-note");
   note.classList.toggle("hidden", !(disagree && v.held !== null && v.held !== undefined));
-  note.textContent = "Sensors disagree — the weighted majority decides (the camera counts twice).";
+  note.textContent = "Sensors disagree, so the weighted majority decides (the camera counts twice).";
   const tthr = v.taxel_threshold ?? (v.taxel_thr || 500);
   const mthr = v.mic_threshold ?? (v.mic_thr || 5500);
   tiles.innerHTML = `
@@ -172,7 +172,7 @@ function drawChart(canvas, series, opts) {
   const W = rect.width, H = rect.height, padR = 46, now = Date.now() / 1000, win = opts.window || 60;
   ctx.clearRect(0, 0, W, H);
   let ymax = 1e-9;
-  for (const s of series) for (const p of s.pts) ymax = Math.max(ymax, p[1]);
+  for (const s of series) for (const p of s.pts) if (now - p[0] <= win) ymax = Math.max(ymax, p[1]);
   for (const h of opts.hlines || []) ymax = Math.max(ymax, h.v);
   ymax *= 1.15;
   const x = (t) => ((t - (now - win)) / win) * (W - padR);
@@ -221,12 +221,19 @@ function drawChart(canvas, series, opts) {
   }
 }
 
+function watchLine(t) {
+  if (!t) return null;
+  const sd = t.seat_drop;  // big round: the seating drop is watched from a lower force, past a travel
+  const v = sd ? sd.min_peak_n : t.fused_min_n;
+  return { v, color: "#4cc9f0", dash: [2, 4], label: sd ? `watch for the seating drop from ${Math.round(v)} N` : `watch for a snap from ${Math.round(v)} N` };
+}
+
 function drawCharts() {
   drawChart($("forceChart"), [{ pts: S.force, color: "#3dd68c", width: 2.5 }], {
     window: 60,
     hlines: [
       S.run.seat_force_n ? { v: S.run.seat_force_n, color: "#ff5d5d", label: `stop at ${Math.round(S.run.seat_force_n)} N` } : null,
-      S.thresholds ? { v: S.thresholds.fused_min_n, color: "#4cc9f0", dash: [2, 4], label: `watch for a snap from ${Math.round(S.thresholds.fused_min_n)} N` } : null,
+      watchLine(S.thresholds),
     ].filter(Boolean),
     marks: S.marks,
   });
@@ -234,14 +241,14 @@ function drawCharts() {
   const th = S.thresholds;
   drawChart($("soundChart"), [
     { pts: S.sound, color: "#ff9f43", width: 2 },
-    { pts: S.baseline, color: "#3dd68c", width: 1, dashnote: true },
+    { pts: S.baseline, color: "#3dd68c", width: 1 },
   ], {
     window: 60,
     hlines: b && th
       ? [
           { v: b * th.fused_mic_ratio, color: "#4cc9f0", label: `${th.fused_mic_ratio}× quiet = snap needs this` },
-          { v: b * th.click_ratio, color: "#ff5d5d", dash: [2, 4], label: `${th.click_ratio}× quiet = a click` },
-        ]
+          th.fused_snap_only ? null : { v: b * th.click_ratio, color: "#ff5d5d", dash: [2, 4], label: `${th.click_ratio}× quiet = a click` },
+        ].filter(Boolean)
       : [],
     marks: S.marks,
   });
@@ -298,11 +305,11 @@ function onSensor(s) {
   trim(S.sound);
   trim(S.baseline);
   $("taxel-readout").textContent = "mean ADC per base: " + (s.taxel_mean || []).map((m) => Math.round(m).toLocaleString()).join(" · ");
-  $("tof-readout").textContent = "centre: " + (s.tof_mm === null ? "—" : s.tof_mm + " mm");
+  $("tof-readout").textContent = "centre: " + (s.tof_mm === null ? "–" : s.tof_mm + " mm");
   const r = s.mic_ratio;
   $("sound-readout").innerHTML =
-    `loudness <b>${Math.round(s.mic_rms).toLocaleString()}</b> · quiet ${s.mic_baseline === null ? "—" : Math.round(s.mic_baseline).toLocaleString()}` +
-    (r >= 3 ? ` · <b>${r.toFixed(1)}× burst!</b>` : ` · ${r === null ? "—" : r.toFixed(1) + "×"}`);
+    `loudness <b>${Math.round(s.mic_rms).toLocaleString()}</b> · quiet ${s.mic_baseline === null ? "–" : Math.round(s.mic_baseline).toLocaleString()}` +
+    (r >= 3 ? ` · <b>${r.toFixed(1)}× burst!</b>` : ` · ${r === null ? "–" : r.toFixed(1) + "×"}`);
   chartDirty = true;
 }
 
@@ -320,7 +327,7 @@ function onBus(ev) {
     S.currentStep = -1;
     S.force = []; S.sound = []; S.baseline = []; S.marks = []; S.log = [];
     setStatus("running");
-    $("runmeta").textContent = `${PLUG_LABEL[ev.plug_type] || ev.plug_type} → hole ${ev.hole}${ev.manual ? " · manual steps" : ""}${ev.seat_cues ? "" : " · no cues"}`;
+    $("runmeta").textContent = runMeta(ev);
     $("thresholds").innerHTML = thText();
     renderSteps();
     return;
@@ -341,21 +348,32 @@ function onBus(ev) {
     return;
   }
   if (ev.kind === "run_end") {
-    setStatus(ev.ok ? "done" : "stopped", ev.ok ? "Done — the plug is seated and the tool is back in its holder." : "The run stopped before finishing.");
+    setStatus(ev.ok ? "done" : "stopped", ev.ok ? "Done. The plug is seated and the tool is back in its holder." : "The run stopped before finishing.");
     addLog({ t: ev.t, name: ev.ok ? "run finished" : "run stopped", detail: "" }, ev.ok ? "good" : "bad");
     return;
   }
   if (ev.kind === "run_lost") {
-    setStatus("stopped", "The demo stopped reporting — is the run still alive?");
+    setStatus("stopped", "The demo stopped reporting. Is the run still alive?");
   }
 }
+
+const runMeta = (r) =>
+  `${PLUG_LABEL[r.plug_type] || r.plug_type} → hole ${r.hole}${r.manual ? " · manual steps" : ""}${r.seat_cues === false ? " · no cues" : ""}`;
 
 const yn = (v) => (v === true ? "yes" : v === false ? "no" : "–");
 
 function thText() {
   const t = S.thresholds;
   if (!t) return "waiting for a run…";
-  return `<span class="k">stop pushing</span> at ${Math.round(S.run.seat_force_n || 0)} N &nbsp;·&nbsp;
+  const stop = `<span class="k">stop pushing</span> at ${Math.round(S.run.seat_force_n || 0)} N &nbsp;·&nbsp;`;
+  const vote = `<span class="k">hold vote</span> = touch ${t.taxel_held} ADC / sound ${t.mic_held} RMS, camera counts twice`;
+  if (t.fused_snap_only) {
+    const sd = t.seat_drop;
+    return `${stop}
+  <span class="k">seated</span> = ${sd ? `force drops ${sd.fall_n} N once ${sd.travel_mm} mm past the touch (from ${sd.min_peak_n} N), or ` : ""}drops ${t.drop_only_n} N past ${t.fused_min_n} N, or ${t.fused_drop_n} N while the sound is ${t.fused_mic_ratio}× the quiet level &nbsp;·&nbsp;
+  ${vote}`;
+  }
+  return `${stop}
   <span class="k">snap</span> = force drops ${t.fused_drop_n} N below its peak past ${t.fused_min_n} N while the sound is ${t.fused_mic_ratio}× the quiet level &nbsp;·&nbsp;
   <span class="k">click</span> = sound ${t.click_ratio}× quiet &nbsp;·&nbsp;
   <span class="k">plateau</span> = force rises &lt;1 N over 1.5 mm past ${t.plateau_min_n} N &nbsp;·&nbsp;
@@ -370,15 +388,13 @@ function applySnapshot(st) {
   S.thresholds = (st.run && st.run.thresholds) || null;
   S.imgts = st.images || {};
   setStatus(S.run.status || "standby");
-  if (S.run.plug_type) $("runmeta").textContent = `${PLUG_LABEL[S.run.plug_type] || S.run.plug_type} → hole ${S.run.hole}`;
+  if (S.run.plug_type) $("runmeta").textContent = runMeta(S.run);
   S.log = [];
   if ($("logevents")) $("logevents").innerHTML = "";
   S.currentStep = -1;
-  for (const ev of st.log || []) {
-    if (ev.kind === "phase" || ev.kind === "state" || ev.kind === "votes") onBus(ev);
-    else if (ev.kind === "meta") onBus(ev), (S.log = []);
-    else if (ev.kind === "run_end") onBus(ev);
-  }
+  for (const ev of st.log || []) if (["meta", "phase", "votes", "run_end"].includes(ev.kind)) onBus(ev);
+  const since = S.run.since || 0;
+  for (const ev of st.states || []) if (ev.t >= since) onBus(ev);
   renderVotes();
   renderSteps();
   $("thresholds").innerHTML = thText();
@@ -401,7 +417,7 @@ function connect() {
     }
   };
   es.onerror = () => {
-    $("feederror").textContent = "Lost the dashboard server — retrying…";
+    $("feederror").textContent = "Lost the dashboard server, retrying…";
     $("feederror").classList.remove("hidden");
   };
   es.onopen = () => $("feederror").classList.add("hidden");

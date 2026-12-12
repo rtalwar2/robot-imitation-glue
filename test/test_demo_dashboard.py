@@ -42,6 +42,7 @@ def test_store_run_state_machine():
     assert snap["votes"]["held"] is True
     kinds = [ev["kind"] for ev in snap["log"]]
     assert "state" not in kinds and kinds.count("phase") == 1 and kinds[-1] == "run_end"  # force samples skip the log
+    assert [ev["t"] for ev in snap["states"]] == [102.0]  # ... but stay for the chart after a page reload
     assert snap["images"] == {}
 
 

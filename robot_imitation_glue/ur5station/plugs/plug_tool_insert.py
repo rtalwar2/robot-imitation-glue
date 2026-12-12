@@ -1249,13 +1249,17 @@ def push_plug(ur_left, hole_pose, seat_force, reader, out_dir, log, q_ref, rib_a
     # force-limited; the position limit is only a backstop (the soft fingertips give way under the load)
     end = tcp.flange(along_normal(start, hole_pose, -PUSH_MAX_TRAVEL_M))
     trace = []
+    seat_drop = SEAT_DROP_BY_TYPE.get(plug_type) if fused_only else None
     cue_txt = "a seating force drop (6 N, or 2 N together with a mic pop)" if (cues and fused_only) else (
         "a snap, a force plateau or a click" if cues else "nothing but the force limit")  # fmt: skip
+    if cues and seat_drop is not None:
+        cue_txt = (f"a seating force drop ({seat_drop[0]:.0f} N once {seat_drop[2] * 1000:.0f} mm past the touch, "
+                   f"6 N, or 2 N together with a mic pop)")  # fmt: skip
     dashboard.phase("seat", f"push the plug's centre at {PUSH_SPEED * 1000:.0f} mm/s until {seat_force:.0f} N or "
                     f"{cue_txt}")  # fmt: skip
     with FingerRecorder(reader) as recorder:
         time.sleep(1.0)  # mic baseline before the motion
-        seat = SeatCues(recorder, fused_only=fused_only, seat_drop=SEAT_DROP_BY_TYPE.get(plug_type)) if cues else None
+        seat = SeatCues(recorder, fused_only=fused_only, seat_drop=seat_drop) if cues else None
         if wiggle and rib_axis is not None:  # big oval: one continuous motion to the hold (Raman 2026-12-10: rib clicks
             seat = None  # and one-sided snaps stopped it early); ends at the force limit or after WIGGLE_HOLD_S held
         if wiggle:  # (cone half-angle deg, period s)
@@ -1438,6 +1442,10 @@ def main():
                     "fused_drop_n": FUSED_DROP_N,
                     "fused_mic_ratio": FUSED_MIC_RATIO,
                     "drop_only_n": DROP_ONLY_N,
+                    "fused_snap_only": bool(args.fused_snap_only),
+                    "seat_drop": None if not args.fused_snap_only or args.type not in SEAT_DROP_BY_TYPE else {
+                        "fall_n": SEAT_DROP_BY_TYPE[args.type][0], "min_peak_n": SEAT_DROP_BY_TYPE[args.type][1],
+                        "travel_mm": SEAT_DROP_BY_TYPE[args.type][2] * 1000},  # fmt: skip
                     "snap_min_n": SNAP_MIN_N,
                     "snap_drop_n": SNAP_DROP_N,
                     "plateau_min_n": PLATEAU_MIN_N,

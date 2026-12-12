@@ -33,6 +33,8 @@ SPEC_WIN = 1.0  # seconds of audio in a spectrogram strip
 TOF_FULL_SCALE_M = 0.30  # fixed depth colour scale so the 8x8 grid does not flicker
 STALE_S = 1.0  # older than this and a panel says "no signal" (same rule as hold_fusion)
 RUN_LOST_S = 20.0  # a "running" demo that stopped posting state events for this long is gone
+POLL_S = 0.005  # the feed loop's nap: without it the thread spins a whole core on an unchanged frame
+REATTACH_S = 3.0  # no new fingertip frame for this long: subscribe again (a restarted publisher is a new segment)
 
 
 class Store:
@@ -42,6 +44,7 @@ class Store:
         self.lock = threading.Lock()
         self.images: dict[str, tuple[bytes, float]] = {}
         self.log: deque[dict] = deque(maxlen=400)
+        self.states: deque[dict] = deque(maxlen=300)  # the last ~75 s of 4 Hz force samples: the chart after a reload
         self.run = {"status": "standby"}
         self.votes = None
         self.sensors = {"alive": False}
@@ -73,7 +76,9 @@ class Store:
         now = time.time()
         with self.lock:
             self.last_bus = now
-            if kind != "state":  # 4 Hz force samples are chart fodder, not demo history
+            if kind == "state":  # 4 Hz force samples are chart fodder, not demo history
+                self.states.append(ev)
+            else:
                 self.log.append(ev)
             if kind == "meta":
                 self.run = {"status": "running", "since": ev.get("t", now), **{k: v for k, v in ev.items() if k != "kind"}}
@@ -102,6 +107,7 @@ class Store:
                 "sensors": self.sensors,
                 "images": {name: round(ts, 1) for name, (_, ts) in self.images.items()},
                 "log": list(self.log)[-80:],
+                "states": list(self.states),
             }
 
 
@@ -162,7 +168,7 @@ class FingerFeed(threading.Thread):
 
             reader = mock.MockFinger()
         else:
-            reader = finger_ipc.FingerReader()  # blocks until the publisher's first frame
+            reader = finger_ipc.FingerReader()  # latest() is None until the publisher's first frame
         mic_since = finger_ipc.mic_since
         to_rgb = finger_ipc.debayer()  # None with older finger tools: the camera tile stays grayscale
         ring_n = finger_ipc.MIC_RING
@@ -173,12 +179,24 @@ class FingerFeed(threading.Thread):
         cap = spectrogram.Rolling(decay=0.35)
         rms_hist: deque[tuple[float, float]] = deque(maxlen=125)  # 5 s of ~25 Hz renders: the mic "quiet" baseline
         last = {"render": 0.0, "spec": 0.0, "tick": 0.0}
+        newest, fresh = 0.0, time.time()  # the newest frame stamp and when it last advanced
         while True:
+            time.sleep(POLL_S)
+            self.store.watch()
             frame = reader.latest()
-            if frame is None:
-                time.sleep(0.1)
-                continue
             now = time.time()
+            if frame is not None and float(frame.time[0]) > newest:
+                newest, fresh = float(frame.time[0]), now
+            elif not mock_mode and now - fresh > REATTACH_S:
+                # the publisher died or was restarted (fingertip re-plugged): the old subscription never sees the new
+                # one, so say "no signal" and subscribe again; the audio count restarts with it
+                self.store.sensors = {**self.store.sensors, "alive": False, "t": now}
+                self.store.publish({"kind": "sensor", "s": self.store.sensors})
+                reader, count, fresh = finger_ipc.FingerReader(), None, now
+                seen = {"matrix": np.zeros(len(finger_ipc.BASES)), "tof": 0.0, "camera": 0.0}
+                continue
+            if frame is None:
+                continue
             # newest audio -> the float ring (mic_since never loses samples: ring + running count, as in finger_ipc)
             if count is None:
                 count = max(0, int(frame.mic_count[0]) - ring_n)
@@ -236,7 +254,6 @@ class FingerFeed(threading.Thread):
                     "mock": mock_mode,
                 }
                 self.store.publish({"kind": "sensor", "s": self.store.sensors})
-            self.store.watch()
 
 
 @asynccontextmanager
