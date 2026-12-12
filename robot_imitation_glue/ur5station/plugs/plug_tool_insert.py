@@ -1557,6 +1557,8 @@ def main():
     reader = FingerReader()
     if args.demo:
         demo_mode()
+        if args.dashboard:  # before the wait: its reason must reach the kiosk (attach is idempotent)
+            status_bus.attach(port=args.dashboard_port)
         wait_finger(reader, "the run starts")
     else:
         taxel_mean(reader)  # fail early without the fingertip stream
