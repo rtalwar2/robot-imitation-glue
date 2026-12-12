@@ -322,3 +322,27 @@ def test_flapping_panel_search_still_goes_on(monkeypatch):
     miss = (None, "panel not found")
     ok, phases, arm, log = _hover_run(monkeypatch, [miss, found, miss, found])
     assert ok and len(arm.moves) == 1
+
+
+def test_oval_hole_split_by_a_cable():
+    """Run 48: a cable across hole 1 split it in two masks; one half must not pass, the merged pair must."""
+    import cv2
+
+    from robot_imitation_glue.ur5station.plugs import plug_tool_insert as pti
+
+    mm_per_px = 0.25
+    big = np.zeros((400, 400), np.uint8)
+    cv2.ellipse(big, (200, 200), (int(24.3 / 2 / mm_per_px), int(20.4 / 2 / mm_per_px)), 30, 0, 360, (255,), -1)
+    cable = big.copy()
+    cv2.line(cable, (150, 120), (230, 290), (0,), 8)  # a dark line across the opening
+    n, labels = cv2.connectedComponents(cable)
+    halves = [cv2.findContours((labels == k).astype(np.uint8), cv2.RETR_EXTERNAL, cv2.CHAIN_APPROX_NONE)[0][0]
+              for k in range(1, n)]  # fmt: skip
+    expected = pti.OVAL_HOLE_MM["big_oval_black"]
+    predicted = np.array([205.0, 198.0])
+    assert len(halves) == 2
+    assert not pti.oval_fits(halves, predicted, mm_per_px, expected)  # neither half is the hole
+    centre, (minor, major), _ = pti.pick_oval(halves, predicted, mm_per_px, expected)
+    assert np.hypot(*(centre - [200, 200])) < 3 and abs(minor - 20.4) < 1.5 and abs(major - 24.3) < 1.5
+    whole = cv2.findContours(big, cv2.RETR_EXTERNAL, cv2.CHAIN_APPROX_NONE)[0]
+    assert pti.pick_oval(whole, predicted, mm_per_px, expected) is not None  # the usual, unsplit hole

@@ -115,6 +115,9 @@ RIB_TYPES = ("big_oval_black",)  # rubber bar across the opening along the minor
 HOLE_PROMPT, HOLE_MIN_SCORE = "hole", 0.5  # SAM 3; screw holes and the raised rings scored <= 0.43 (2026-12-10)
 OVAL_AREA_MM2 = (90.0, 600.0)  # small oval hole: 12.6 x 16.1 mm, 164 mm2 (hole3_view); big (hole 1): 20.9 x 24.4
 OVAL_MIN_ASPECT, OVAL_MAX_ASPECT = 1.1, 1.6
+# measured (minor, major) mm: big oval hole 1 20.2-20.7 x 24.0-24.6 over runs 33-47; small oval hole 3 (hole3_view)
+OVAL_HOLE_MM = {"big_oval_black": (20.4, 24.3), "small_oval_black": (12.6, 16.1)}
+OVAL_SIZE_TOL = 0.10  # each axis; run 48's half hole (a cable across it) was 16.1 x 23.9
 ROUND_AREA_RATIO, ROUND_MAX_ASPECT = (0.5, 1.6), 1.25  # SAM 3 round holes, area vs the nominal circle
 # push
 PUSH_START_M = 0.04  # tool tip above the sheet before the push
@@ -615,17 +618,9 @@ def locate_tool(image, camera_pose, intrinsics):
     return np.array(TOOL_XY), deg
 
 
-def find_oval(image, predicted, mm_per_px):
-    """(centre px, (minor, major) mm, major-axis angle deg in the image) of the oval hole nearest `predicted`: SAM 3
-    "hole" masks (0.95 on holes 1 and 3; no colour or brightness thresholds: hole 1 shows the bright floor, hole 3 is
-    dark), filtered by size and shape."""
-    from robot_imitation_glue.ur5station.plugs import plug_sam3
-
-    contours = []
-    for mask, _ in plug_sam3.masks(image, HOLE_PROMPT, HOLE_MIN_SCORE):
-        cs, _ = cv2.findContours((mask > 0).astype(np.uint8), cv2.RETR_EXTERNAL, cv2.CHAIN_APPROX_NONE)
-        if cs:
-            contours.append(max(cs, key=cv2.contourArea))
+def oval_fits(contours, predicted, mm_per_px, expected=None):
+    """[(centre px, (minor, major) mm, major-axis angle deg)] of the contours that look like the oval hole: size,
+    shape, within HOLE_SEARCH_PX of `predicted`, and each axis within OVAL_SIZE_TOL of `expected` (minor, major) mm."""
     found = []
     for contour in contours:
         area = cv2.contourArea(contour) * mm_per_px**2
@@ -635,9 +630,38 @@ def find_oval(image, predicted, mm_per_px):
         minor, major = sorted((w * mm_per_px, h * mm_per_px))
         if not OVAL_MIN_ASPECT <= major / minor <= OVAL_MAX_ASPECT:
             continue
+        if expected is not None and any(abs(m / e - 1) > OVAL_SIZE_TOL for m, e in zip((minor, major), expected)):
+            continue
+        if np.hypot(cx - predicted[0], cy - predicted[1]) >= HOLE_SEARCH_PX:
+            continue
         major_angle = angle + 90.0 if h > w else angle  # fitEllipse: `angle` is the direction of the w axis
         found.append((np.array([cx, cy]), (minor, major), major_angle))
-    found = [f for f in found if np.hypot(*(f[0] - predicted)) < HOLE_SEARCH_PX]
+    return found
+
+
+def find_oval(image, predicted, mm_per_px, expected=None):
+    """(centre px, (minor, major) mm, major-axis angle deg in the image) of the oval hole nearest `predicted`: SAM 3
+    "hole" masks (0.95 on holes 1 and 3; no colour or brightness thresholds: hole 1 shows the bright floor, hole 3 is
+    dark), filtered by size and shape (oval_fits). No single mask fits: the masks near the prediction merged (their
+    convex hull), for a hole that something below it splits in two (run 48: a cable across hole 1)."""
+    from robot_imitation_glue.ur5station.plugs import plug_sam3
+
+    contours = []
+    for mask, _ in plug_sam3.masks(image, HOLE_PROMPT, HOLE_MIN_SCORE):
+        cs, _ = cv2.findContours((mask > 0).astype(np.uint8), cv2.RETR_EXTERNAL, cv2.CHAIN_APPROX_NONE)
+        if cs:
+            contours.append(max(cs, key=cv2.contourArea))
+    return pick_oval(contours, predicted, mm_per_px, expected)
+
+
+def pick_oval(contours, predicted, mm_per_px, expected=None):
+    """find_oval's choice among the contours (see there)."""
+    found = oval_fits(contours, predicted, mm_per_px, expected)
+    if not found and len(contours) > 1:
+        near = [c for c in contours if np.hypot(*(c.reshape(-1, 2).mean(0) - predicted)) < HOLE_SEARCH_PX]
+        for i in range(len(near)):
+            for j in range(i + 1, len(near)):
+                found += oval_fits([cv2.convexHull(np.vstack([near[i], near[j]]))], predicted, mm_per_px, expected)
     return min(found, key=lambda f: float(np.hypot(*(f[0] - predicted)))) if found else None
 
 
@@ -665,7 +689,7 @@ def find_round(image, predicted, mm_per_px, hole_radius):
     return min(found, key=lambda f: float(np.hypot(*(f - predicted)))) if found else None
 
 
-def check_hole(image, camera_pose, intrinsics, hole_pose, oval=False, hole_radius=HOLE_RADIUS_M):
+def check_hole(image, camera_pose, intrinsics, hole_pose, oval=False, hole_radius=HOLE_RADIUS_M, oval_mm=None):
     """The hole's pose moved to the hole found nearest to the predicted one (round: 20 mm circle; oval: dark ellipse);
     SystemExit if not found or further than HOLE_MAX_CORRECTION_M. Returns (corrected pose, offset in base, vis,
     major axis in base or None)."""
@@ -678,9 +702,10 @@ def check_hole(image, camera_pose, intrinsics, hole_pose, oval=False, hole_radiu
     major_axis = None
     if oval:
         mm_per_px = in_camera[2] / intrinsics[0, 0] * 1000.0
-        hit = find_oval(image, predicted, mm_per_px)
+        hit = find_oval(image, predicted, mm_per_px, oval_mm)
         if hit is None:
-            raise SystemExit("hole check: no oval hole near the predicted hole; stopped")
+            size = f" of {oval_mm[0]:.0f} x {oval_mm[1]:.0f} mm" if oval_mm else ""
+            raise SystemExit(f"hole check: no oval hole{size} near the predicted hole; stopped with the plug held")
         px, (minor, major), angle = hit
         a = np.radians(angle)
         tip = px + 30.0 * np.array([np.cos(a), np.sin(a)])
@@ -783,7 +808,7 @@ def verify_hole(ur_left, camera, tcp_to_camera, hole_pose, height, out_dir, log,
     if plug_type is not None and not still_held(image, plug_type):
         raise PlugLost("the plug is no longer between the fingertips (hole check photo)")
     corrected, offset, vis, major_axis = check_hole(image, camera_pose, camera.intrinsics_matrix(), hole_pose, oval,
-                                                     hole_radius)
+                                                     hole_radius, OVAL_HOLE_MM.get(plug_type))  # fmt: skip
     cv2.imwrite(str(out_dir / "hole_check_found.png"), vis)
     dashboard.image("step/hole_check_found", vis)
     log["hole_check"] = {"offset_m": offset.tolist(), "corrected_hole_pose_in_base": corrected.tolist(),
