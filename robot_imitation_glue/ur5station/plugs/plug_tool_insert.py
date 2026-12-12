@@ -1669,6 +1669,8 @@ def main():
                     dashboard.phase("attention", f"{lost}: back to the tray for another plug")
                     gripper_to(gripper, DROP_OPEN_M)
                     go_home(ur_left)
+                    if args.demo and attempt + 1 >= pick_lube_hover.DEMO_TRIES:
+                        raise SystemExit(f"{lost}: lost {attempt + 1} plugs of this type: {pick_lube_hover.DEMO_OTHER_TYPE}")
         log["hole_pose_used"] = hole_pose.tolist()
         bar = None
         if args.type in RIB_TYPES and args.bar_check:  # the slot onto the measured bar, not the hole's fitted axis

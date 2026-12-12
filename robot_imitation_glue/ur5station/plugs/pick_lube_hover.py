@@ -50,6 +50,8 @@ REGISTRY_PATH = "outputs/plugs/sheet_holes.json"
 LOG_DIR = "outputs/plugs/runs"
 PLUG_TYPE = "big_round_black"  # plug to pick; --type overrides (--number picks a specific segmented plug)
 LUBRICATE = False  # dip the plug after the pick (--lubricate); off: the plugs are pre-dipped
+DEMO_TRIES = 3  # --demo: grasps (and lost plugs, plug_tool_insert) per run before demo_loop tries another type
+DEMO_OTHER_TYPE = "the demo tries another plug type"
 GRASP_RETRIES = 0  # pick attempts in total (0: no limit, Raman 2026-12-12): an unconfirmed hold re-grasps
 TARGET_HOLE = None  # needed only when the type fits several holes (see hover_hole --list); --hole overrides
 
@@ -350,6 +352,9 @@ def run_to_hover(ur_left, camera, gripper, setup, args, log, at_home=None, confi
         log["pick_attempts"] = pick_try
         if held is not False or (GRASP_RETRIES and pick_try >= GRASP_RETRIES):
             break
+        if getattr(args, "demo", False) and pick_try >= DEMO_TRIES:  # demo_loop goes on with another type
+            raise SystemExit(f"the {args.type.replace('_', ' ')} plug was not held after {pick_try} grasps: "
+                             f"{DEMO_OTHER_TYPE}")  # fmt: skip
     log["held_confirmed"] = held
     if held is None:
         print("aborted, not moving")

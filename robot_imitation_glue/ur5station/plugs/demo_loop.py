@@ -350,7 +350,7 @@ def close_camera(camera):
         pass
 
 
-def look_at_tray(robot):
+def look_at_tray(robot, avoid=None):
     """The type of a plug to insert next, or None (the reason is on the dashboard)."""
     ur, gripper = robot.ur, robot.gripper
     ur.move_to_joint_configuration(plate_view_joints(), joint_speed=grasp_plug.JOINT_SPEED).wait()
@@ -379,8 +379,9 @@ def look_at_tray(robot):
         votes = Counter(t for plugs in looks for t in {q["type"] for q in plugs if q.get("type") in RECIPES
                                                        and "geometry" in q and q.get("type_sure", True)})  # fmt: skip
         print(f"[demo] tray types over {len(looks)} photos: {dict(votes)}")
-        if votes and votes.most_common(1)[0][1] * 2 > len(looks):
-            return votes.most_common(1)[0][0]
+        seen = [t for t, n in votes.most_common() if n * 2 > len(looks)]
+        if seen:  # another type than the last one when the tray has one (variety; a stubborn plug does not trap us)
+            return next((t for t in seen if t != avoid), seen[0])
         plugs = looks[-1]  # no type in most photos: a closer look at each plug
         for plug in [q for q in plugs if "geometry" in q and not q.get("type_sure", True)]:
             seen = grasp_plug.close_look_type(ur, camera, to_camera, plug, plate_view_joints())
@@ -466,7 +467,7 @@ def main():
     Services().start()
     print("[demo] loading SAM 3")
     grasp_plug.load_detector()
-    hint, done, fails, last_reason, relooks = None, 0, 0, "", 0
+    hint, done, fails, last_reason, relooks, last_type = None, 0, 0, "", 0, None
     while not STOP.is_set():
         if fails >= FAILS_BEFORE_PAUSE:
             say("attention", f"{fails} plugs in a row did not finish (last: {last_reason}); trying again in "
@@ -482,10 +483,11 @@ def main():
                 hint = None
                 if STOP.is_set():
                     break
-                plug_type = look_at_tray(robot)  # the run starts where this leaves the arm: at the plate view
+                plug_type = look_at_tray(robot, avoid=last_type)  # the run starts where this leaves the arm: at the plate view
             if plug_type is None:
                 pause(TRAY_LOOK_S)
                 continue
+            last_type = plug_type
             ok, reason, hint = run_recipe(plug_type, done + 1)
             if hint and "drop" in hint and "push" not in hint:
                 reason = f"{reason}; the plug lies unpushed on hole {hint.get('target_hole')}: put it back on the tray"
@@ -498,6 +500,10 @@ def main():
             say("plate view", "the plug on the tray changed: looking again")
             continue
         relooks = 0
+        if not ok and p.pick_lube_hover.DEMO_OTHER_TYPE in (reason or ""):
+            say("attention", f"{reason.split(':')[0]}; trying another plug type (a slippery plug: dry its edges)")
+            pause(3.0)
+            continue
         if ok:
             done, fails = done + 1, 0
             say("done", f"plug {done} in, stick back; next plug")
