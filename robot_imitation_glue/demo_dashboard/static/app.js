@@ -76,7 +76,7 @@ function onPhase(ev) {
   const st = STEPS[S.currentStep] || { name: ev.name };
   setStatus("running", `Step ${S.currentStep + 1}/9 · ${st.name}: ${ev.detail || st.sub}`);
   // only the stop lines ("snap: ...", "plateau: ...", "drop: ..."), not the push announcement that names them (white run 30)
-  const stop = ev.name === "seat" ? (ev.detail || "").match(/^(snap|plateau|click|drop)/i) : null;
+  const stop = ev.name === "seat" ? (ev.detail || "").match(/^(snap|plateau|click|drop)/i) : null;
   if (stop) S.marks.push({ t: ev.t, label: stop[1] });
   addLog(ev, cue ? "cue" : ev.name === "done" ? "good" : "");
   chartDirty = true;
