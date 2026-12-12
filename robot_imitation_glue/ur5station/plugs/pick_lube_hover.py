@@ -68,6 +68,7 @@ HOVER_HEIGHT_M = hover_hole.HOVER_HEIGHT_M
 SETTLE_S = 0.5  # wait after arriving at a viewpoint before looking for the tag
 # panel not found from its holes or its hole out of reach: a dashboard request to move the panel, then look again
 SHEET_WAIT_S, SHEET_ASKS = 15.0, 8  # (~2 min, then the run stops with the plug still in the gripper)
+TRAY_WAIT_S, TRAY_ASKS = 15.0, 8  # tray not pickable (grasp_plug.TrayProblem): ask, wait, look again; nothing held
 # tag search probes (run 32, 2026-12-11: a noisy capture at home aborted the run after in-place retries only):
 # after a rejected capture, retry from a couple of slightly moved/rotated views before the next viewpoint
 TAG_PROBE_YAW_DEG, TAG_PROBE_LOWER_M, TAG_PROBE_SPEED = 15.0, 0.06, 0.05
@@ -296,6 +297,29 @@ def run_to_hover(ur_left, camera, gripper, setup, args, log, at_home=None, confi
     if confirm_phases:
         wait_enter("phase 1/4: pick the plug (plate view, then the plan window)")
     held = None
+    tray_asks = []
+
+    def pick():
+        """grasp_plug.pick; a tray it cannot pick from asks the operator (the arm waits at the plate view, open)."""
+        while True:
+            try:
+                return grasp_plug.pick(
+                    ur_left, camera, gripper, tcp_to_camera, setup["plate_view_joints"], args.type, args.number,
+                    args.lift_black, args.lift_white, require_type=True, auto=not confirm_phases, finger=finger,
+                )  # fmt: skip
+            except grasp_plug.TrayProblem as tray:
+                tray_asks.append(tray.problem)
+                log["tray_asks"] = tray_asks
+                print(f"[pick] {tray.problem}")
+                if len(tray_asks) > TRAY_ASKS:
+                    raise SystemExit(f"{tray.problem}; asked {TRAY_ASKS} times") from None
+                dashboard.phase("attention", f"{tray.problem[0].upper()}{tray.problem[1:]}. {tray.request}; "
+                                f"looking again in {TRAY_WAIT_S:.0f} s")  # fmt: skip
+                if confirm_phases:
+                    wait_enter("tray fixed: look again")
+                else:
+                    time.sleep(TRAY_WAIT_S)
+
     for pick_try in range(1, GRASP_RETRIES + 1):
         if pick_try > 1:
             print(f"[pick] grasp {pick_try - 1} left nothing held: picking again "
@@ -303,10 +327,7 @@ def run_to_hover(ur_left, camera, gripper, setup, args, log, at_home=None, confi
             dashboard.phase("plan", f"grasp attempt {pick_try - 1} not held: trying again")
             if confirm_phases:
                 wait_enter(f"pick retry {pick_try}/{GRASP_RETRIES} (plate view, then the plan window)")
-        held = grasp_plug.pick(
-            ur_left, camera, gripper, tcp_to_camera, setup["plate_view_joints"], args.type, args.number,
-            args.lift_black, args.lift_white, require_type=True, auto=not confirm_phases, finger=finger,
-        )  # fmt: skip
+        held = pick()
         log["pick_attempts"] = pick_try
         if held is not False:
             break

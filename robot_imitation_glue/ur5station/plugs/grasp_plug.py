@@ -47,6 +47,15 @@ FINGER_AXIS = "x"  # ur_left TCP axis the fingers close along -- VERIFY
 FINGER_WIDTH_M = 0.022  # finger footprint across the closing direction, for the clearance check
 FINGER_MARGIN_M = 0.005  # free space between each open finger and the plug
 MIN_CLEARANCE_M = 0.003  # open fingers must stay this far from every other plug
+
+
+class TrayProblem(SystemExit):
+    """The tray needs a hand before any motion (no usable plug of the type, or every one too crowded): run_to_hover
+    asks the operator and looks again; a plain CLI pick still exits with the message. `request`: what to do."""
+
+    def __init__(self, problem, request):
+        super().__init__(problem)
+        self.problem, self.request = problem, request
 GRASP_SQUEEZE_M = 0.005  # close to the plug's measured width minus this (1 mm tighter 2026-12-11: -3 mm lost the big ovals repeatedly; fully closed squeezes it out, 13 mm)
 GRASP_FORCE_N = 25.0  # the 2F-85's minimum (25-220 N)
 GRASP_SPEED = 0.02  # m/s, the 2F-85's minimum
@@ -148,7 +157,9 @@ def plan(image_bgr, depth, intrinsics, camera_pose, current_rotation, plug_type,
         if any(p.get("type_sure", True) for p in candidates):
             candidates = [p for p in candidates if p.get("type_sure", True)]
     if not candidates:
-        raise SystemExit(f"no usable plug {'number ' + str(number) if number is not None else 'of type ' + plug_type}")
+        what = f"plug number {number}" if number is not None else f"{plug_type.replace('_', ' ')} plug"
+        raise TrayProblem(f"no usable plug on the tray (looking for a {what})",  # pick_all: "no usable plug" = done
+                          f"Please put a {what} on the tray, a little apart")  # fmt: skip
     best = None
     for plug in candidates:
         others = [p["points"][:, :2] for p in usable if p is not plug]
@@ -168,11 +179,12 @@ def plan(image_bgr, depth, intrinsics, camera_pose, current_rotation, plug_type,
         if best is None or grasp["clearance"] > best[1]["clearance"]:
             best = (plug, grasp)
     if best is None:
-        raise SystemExit("no plug can be grasped")
+        raise TrayProblem("no plug can be grasped", "Please spread the plugs out a bit")
     if best[1]["clearance"] < MIN_CLEARANCE_M:
-        raise SystemExit(
-            f"best candidate (plug {best[0]['number']}) leaves only {best[1]['clearance'] * 1000:.0f} mm finger "
-            f"clearance (< {MIN_CLEARANCE_M * 1000:.0f} mm): spread the plugs out a bit and rerun"
+        raise TrayProblem(
+            f"the {best[0]['type'].replace('_', ' ')} plug lies too close to another one (finger clearance "
+            f"{best[1]['clearance'] * 1000:.0f} mm, needs {MIN_CLEARANCE_M * 1000:.0f} mm)",
+            "Please spread the plugs out a bit",
         )
     return plugs, best[0], best[1]
 

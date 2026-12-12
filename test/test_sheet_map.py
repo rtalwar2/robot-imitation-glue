@@ -149,14 +149,15 @@ class _Arm:
         return True
 
 
-def _hover_run(monkeypatch, results):
+def _hover_run(monkeypatch, results, pick=lambda *a, **k: True):
     import argparse
 
     from robot_imitation_glue.ur5station.plugs import dashboard, grasp_plug, hover_hole, pick_lube_hover
 
     phases = []
     monkeypatch.setattr(dashboard, "phase", lambda name, detail="": phases.append((name, detail)))
-    monkeypatch.setattr(grasp_plug, "pick", lambda *a, **k: True)
+    monkeypatch.setattr(grasp_plug, "pick", pick)
+    monkeypatch.setattr(pick_lube_hover, "TRAY_WAIT_S", 0.0)
     monkeypatch.setattr(hover_hole, "plan_hover", lambda *a, **k: np.eye(4))
     monkeypatch.setattr(pick_lube_hover, "SHEET_WAIT_S", 0.0)
     calls = iter(results)
@@ -216,3 +217,38 @@ def test_big_round_seat_drop_after_the_travel_only():
     past, why = push(pti.SEAT_DROP_BY_TYPE["big_round_black"])
     assert why and why.startswith("drop") and 10.0 <= past < 10.5
     assert push(None) == (None, None)  # other plug types: peak below 30 N, no cue
+
+
+def test_crowded_tray_asks_on_the_dashboard_and_picks_again(monkeypatch):
+    from robot_imitation_glue.ur5station.plugs import grasp_plug
+
+    tries = iter(
+        [
+            grasp_plug.TrayProblem("the big oval black plug lies too close to another one", "Please spread"),
+            grasp_plug.TrayProblem("no usable plug on the tray (looking for a big oval black plug)", "Please put one"),
+            True,
+        ]
+    )
+
+    def pick(*a, **k):
+        got = next(tries)
+        if isinstance(got, BaseException):  # TrayProblem is a SystemExit
+            raise got
+        return got
+
+    ok, phases, arm, log = _hover_run(monkeypatch, [(np.eye(4), "")], pick=pick)
+    assert ok and len(arm.moves) == 1 and len(log["tray_asks"]) == 2
+    asks = [d for n, d in phases if n == "attention"]
+    assert asks[0].startswith("The big oval black plug lies too close") and "Please spread" in asks[0]
+    assert "rerun" not in " ".join(asks) and asks[1].startswith("No usable plug on the tray")
+    assert str(grasp_plug.TrayProblem("no usable plug on the tray (x)", "")).startswith("no usable plug")  # pick_all
+
+
+def test_tray_never_fixed_stops_with_the_reason(monkeypatch):
+    from robot_imitation_glue.ur5station.plugs import grasp_plug, pick_lube_hover
+
+    def pick(*a, **k):
+        raise grasp_plug.TrayProblem("no plug can be grasped", "Please spread the plugs out a bit")
+
+    with pytest.raises(SystemExit, match=f"asked {pick_lube_hover.TRAY_ASKS} times"):
+        _hover_run(monkeypatch, [], pick=pick)
