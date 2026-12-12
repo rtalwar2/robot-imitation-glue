@@ -50,6 +50,14 @@ MIN_CLEARANCE_M = 0.003  # open fingers must stay this far from every other plug
 STILL_M = 0.003  # pick(settle=...): two plans this close = the tray holds still (the operator's hands are out)
 
 
+class PlugLost(Exception):
+    """The plug is no longer between the fingertips (a still-pose photo). Here, not in plug_tool_insert: that one
+    runs as __main__, so a class defined there exists twice and the retry loop missed it (white run 26)."""
+
+
+LAST_HOLD: HoldSensors | None = None  # the last grasp's sensors (open-in-air taxels), for the still-pose checks
+
+
 class TrayProblem(SystemExit):
     """The tray needs a hand before any motion (no usable plug of the type, or every one too crowded): run_to_hover
     asks the operator and looks again; a plain CLI pick still exits with the message. `request`: what to do."""
@@ -617,7 +625,8 @@ def pick(  # noqa: C901
         if not go:
             print("aborted, not moving")
             return None
-        hold = HoldSensors(finger) if finger is not None else None
+        global LAST_HOLD
+        hold = LAST_HOLD = HoldSensors(finger) if finger is not None else None
         dashboard.hold_vote(None, {})
         execute(ur_left, gripper, plug, grasp, lift, log, hold)
         after = camera.get_bgr()

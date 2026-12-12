@@ -39,6 +39,7 @@ from scipy.spatial.transform import Rotation
 
 from robot_imitation_glue.ur5station.plugs import (
     dashboard,
+    grasp_plug,
     grasp_planning,
     pick_lube_hover,
     register_holes,
@@ -774,8 +775,7 @@ def tool_pose(ur_left, z_tips, xy, long_deg):
     return grasp_planning.tcp_pose(rot, xy, z_tips + tcp.FLANGE_TO_FINGERTIPS_M)
 
 
-class PlugLost(Exception):
-    """The plug is no longer between the fingertips (seen at the hole check)."""
+PlugLost = grasp_plug.PlugLost  # defined there: this module runs as __main__ (white run 26)
 
 
 # a white plug against the sheet: "grommet" (grasp_plug) finds nothing; this scores 0.41-0.56 on held plugs in the
@@ -828,7 +828,7 @@ def still_held(image, plug_type):
         return float((gray < HELD_DARK_GRAY).mean()) >= HELD_DARK_MIN
     if plug_type != "white":
         return True
-    from robot_imitation_glue.ur5station.plugs import grasp_plug, plug_sam3
+    from robot_imitation_glue.ur5station.plugs import plug_sam3
 
     x0, y0, x1, y1 = grasp_plug.HELD_ROI
     for mask, _ in plug_sam3.masks(image[y0:y1, x0:x1], HELD_PROMPT_WHITE, grasp_plug.HELD_SAM3_THRESHOLD):
@@ -838,7 +838,9 @@ def still_held(image, plug_type):
         if np.hypot(xs.mean() + x0 - grasp_plug.HELD_PLUG_PX[0], ys.mean() + y0 - grasp_plug.HELD_PLUG_PX[1]) <= \
                 grasp_plug.HELD_MAX_OFFSET_PX:  # fmt: skip
             return True
-    return False
+    # the camera misses white plugs on the bright panel (white run 26): lost only if the taxels say empty too
+    hold = grasp_plug.LAST_HOLD
+    return hold is None or hold.taxels_held() is not False
 
 
 def verify_hole(ur_left, camera, tcp_to_camera, hole_pose, height, out_dir, log, q_ref, oval=False,
