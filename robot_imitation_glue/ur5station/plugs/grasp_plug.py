@@ -47,6 +47,7 @@ FINGER_AXIS = "x"  # ur_left TCP axis the fingers close along -- VERIFY
 FINGER_WIDTH_M = 0.022  # finger footprint across the closing direction, for the clearance check
 FINGER_MARGIN_M = 0.005  # free space between each open finger and the plug
 MIN_CLEARANCE_M = 0.003  # open fingers must stay this far from every other plug
+STILL_M = 0.003  # pick(settle=...): two plans this close = the tray holds still (the operator's hands are out)
 
 
 class TrayProblem(SystemExit):
@@ -500,7 +501,7 @@ def free_spot(plugs, grasp, spots):
 
 def pick(  # noqa: C901
     ur_left, camera, gripper, tcp_to_camera, plate_view_joints, plug_type, number, lift_black, lift_white,
-    plan_only=False, require_type=False, auto=False, miss=False, miss_spots=None, finger=None,
+    plan_only=False, require_type=False, auto=False, miss=False, miss_spots=None, finger=None, settle=0.0,
 ):  # fmt: skip
     """Plate view -> plan -> (Enter) -> grasp. Returns True/False (held confirmed or not), None if aborted/plan only.
 
@@ -528,6 +529,16 @@ def pick(  # noqa: C901
     current_rotation = ur_left.get_tcp_pose()[:3, :3]
     try:
         plugs, plug, grasp = plan(image_bgr, depth, intrinsics, camera_pose, current_rotation, plug_type, number)
+        while settle:  # after a tray ask: plan again `settle` s later until the chosen plug stays put
+            dashboard.phase("plate view", "checking that the tray holds still")
+            time.sleep(settle)
+            image_bgr, depth, camera_pose = capture(camera, ur_left, tcp_to_camera)
+            was = plug["geometry"]["center"][:2]
+            plugs, plug, grasp = plan(image_bgr, depth, intrinsics, camera_pose, current_rotation, plug_type, number)
+            if np.linalg.norm(plug["geometry"]["center"][:2] - was) <= STILL_M:
+                break
+    except TrayProblem:
+        raise  # the operator is on it (run_to_hover asks); no failed-capture files every few seconds
     except SystemExit:
         save_failed_capture(image_bgr, depth)
         raise

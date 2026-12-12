@@ -67,8 +67,10 @@ LUBE_RETREAT_SPEED = 0.02  # m/s, straight back up to the lubricant pose
 HOVER_HEIGHT_M = hover_hole.HOVER_HEIGHT_M
 SETTLE_S = 0.5  # wait after arriving at a viewpoint before looking for the tag
 # panel not found from its holes or its hole out of reach: a dashboard request to move the panel, then look again
-SHEET_WAIT_S, SHEET_ASKS = 15.0, 8  # (~2 min, then the run stops with the plug still in the gripper)
-TRAY_WAIT_S, TRAY_ASKS = 15.0, 8  # tray not pickable (grasp_plug.TrayProblem): ask, wait, look again; nothing held
+# the operator has to help (panel not found / out of reach, tray not pickable): ask once on the dashboard, look again
+# every ASK_LOOK_S, go once two looks in a row agree (hands out of the scene), stop after ASK_LOOKS (~3 min)
+ASK_LOOK_S, ASK_LOOKS = 3.0, 60
+STILL_M = 0.003  # two hole poses this close = the panel holds still
 # tag search probes (run 32, 2026-12-11: a noisy capture at home aborted the run after in-place retries only):
 # after a rejected capture, retry from a couple of slightly moved/rotated views before the next viewpoint
 TAG_PROBE_YAW_DEG, TAG_PROBE_LOWER_M, TAG_PROBE_SPEED = 15.0, 0.06, 0.05
@@ -287,8 +289,8 @@ def run_to_hover(ur_left, camera, gripper, setup, args, log, at_home=None, confi
     unconfirmed hold, a tag that is not found and an unreachable hover still ask. Returns True when ur_left hovers above the hole holding the plug, False if the
     operator stopped before that (the arm then stays where it is). `finger`: a finger_ipc.FingerReader for the hold vote
     (camera + taxels + mic); without it the camera decides alone. The sheet: from its holes (--sheet-pose map,
-    locate_by_map; not found or out of reach: a dashboard request to move the panel, SHEET_WAIT_S, look again) or
-    the big tag (--sheet-pose tag, find_sheet). `out_dir`: where the sheet images go."""
+    locate_by_map; not found or out of reach: a dashboard request to move the panel, a look every ASK_LOOK_S, on
+    once it holds still) or the big tag (--sheet-pose tag, find_sheet). `out_dir`: where the sheet images go."""
     hole, hole_index, tcp_to_camera = setup["hole"], setup["hole"]["index"], setup["tcp_to_camera"]
     log.update({"plug_type": args.type, "target_hole": hole_index, "hover_height_m": args.height})
 
@@ -300,25 +302,28 @@ def run_to_hover(ur_left, camera, gripper, setup, args, log, at_home=None, confi
     tray_asks = []
 
     def pick():
-        """grasp_plug.pick; a tray it cannot pick from asks the operator (the arm waits at the plate view, open)."""
+        """grasp_plug.pick; a tray it cannot pick from asks the operator (the arm waits at the plate view, open),
+        and after an ask the plan must hold still over two looks (settle) before the arm moves."""
         while True:
             try:
                 return grasp_plug.pick(
                     ur_left, camera, gripper, tcp_to_camera, setup["plate_view_joints"], args.type, args.number,
                     args.lift_black, args.lift_white, require_type=True, auto=not confirm_phases, finger=finger,
+                    settle=ASK_LOOK_S if tray_asks and not confirm_phases else 0.0,
                 )  # fmt: skip
             except grasp_plug.TrayProblem as tray:
+                if not tray_asks or tray_asks[-1] != tray.problem:
+                    print(f"[pick] {tray.problem}")
+                    dashboard.phase("attention", f"{tray.problem[0].upper()}{tray.problem[1:]}. {tray.request}; "
+                                    "I go on once the tray holds still")  # fmt: skip
                 tray_asks.append(tray.problem)
                 log["tray_asks"] = tray_asks
-                print(f"[pick] {tray.problem}")
-                if len(tray_asks) > TRAY_ASKS:
-                    raise SystemExit(f"{tray.problem}; asked {TRAY_ASKS} times") from None
-                dashboard.phase("attention", f"{tray.problem[0].upper()}{tray.problem[1:]}. {tray.request}; "
-                                f"looking again in {TRAY_WAIT_S:.0f} s")  # fmt: skip
+                if len(tray_asks) > ASK_LOOKS:
+                    raise SystemExit(f"{tray.problem}; looked {ASK_LOOKS} times") from None
                 if confirm_phases:
                     wait_enter("tray fixed: look again")
                 else:
-                    time.sleep(TRAY_WAIT_S)
+                    time.sleep(ASK_LOOK_S)
 
     for pick_try in range(1, GRASP_RETRIES + 1):
         if pick_try > 1:
@@ -358,20 +363,24 @@ def run_to_hover(ur_left, camera, gripper, setup, args, log, at_home=None, confi
     by_map = getattr(args, "sheet_pose", "map") == "map"
     asks = []
 
+    last = [None]  # the previous look's hole pose, after an ask
+
     def ask(problem):
-        """The panel has to move: say so on the dashboard, wait (or Enter at a terminal). False: asked too often."""
+        """The panel has to move: say so on the dashboard (once per problem), look again in ASK_LOOK_S (or Enter at a
+        terminal). False: ASK_LOOKS looks without success."""
+        if not asks or asks[-1] != problem:
+            print(f"[sheet] {problem}")
+            dashboard.phase("attention", f"{problem}. Please move the panel a little; I go on once it holds still")
         asks.append(problem)
         log["sheet_asks"] = asks
-        print(f"[sheet] {problem}")
-        if len(asks) > SHEET_ASKS:
-            dashboard.phase("stopped", f"{problem}; asked {SHEET_ASKS} times, the plug stays in the gripper")
+        last[0] = None
+        if len(asks) > ASK_LOOKS:
+            dashboard.phase("stopped", f"{problem}; looked {ASK_LOOKS} times, the plug stays in the gripper")
             return False
-        dashboard.phase("attention", f"{problem}. Please move the panel a little; looking again in "
-                        f"{SHEET_WAIT_S:.0f} s")  # fmt: skip
         if confirm_phases:
             wait_enter("panel moved: look again")
         else:
-            time.sleep(SHEET_WAIT_S)
+            time.sleep(ASK_LOOK_S)
         return True
 
     while True:
@@ -381,6 +390,12 @@ def run_to_hover(ur_left, camera, gripper, setup, args, log, at_home=None, confi
                 if not ask(problem):
                     return False
                 continue
+            if asks and not confirm_phases:  # after an ask: the same pose twice in a row (hands off the panel)
+                prev, last[0] = last[0], hole_pose
+                if prev is None or np.linalg.norm(prev[:3, 3] - hole_pose[:3, 3]) > STILL_M:
+                    dashboard.phase("sheet", "panel found: checking that it holds still")
+                    time.sleep(ASK_LOOK_S)
+                    continue
         else:
             dashboard.phase("tag search", "home, find the big tag")
             big_pose = find_sheet(

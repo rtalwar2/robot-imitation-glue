@@ -157,9 +157,8 @@ def _hover_run(monkeypatch, results, pick=lambda *a, **k: True):
     phases = []
     monkeypatch.setattr(dashboard, "phase", lambda name, detail="": phases.append((name, detail)))
     monkeypatch.setattr(grasp_plug, "pick", pick)
-    monkeypatch.setattr(pick_lube_hover, "TRAY_WAIT_S", 0.0)
     monkeypatch.setattr(hover_hole, "plan_hover", lambda *a, **k: np.eye(4))
-    monkeypatch.setattr(pick_lube_hover, "SHEET_WAIT_S", 0.0)
+    monkeypatch.setattr(pick_lube_hover, "ASK_LOOK_S", 0.0)
     calls = iter(results)
     monkeypatch.setattr(pick_lube_hover, "locate_by_map", lambda *a, **k: next(calls))
     args = argparse.Namespace(type="big_round_black", height=0.1, lubricate=False, sheet_pose="map", number=None,
@@ -171,10 +170,13 @@ def _hover_run(monkeypatch, results, pick=lambda *a, **k: True):
 
 
 def test_panel_not_found_asks_on_the_dashboard_and_looks_again(monkeypatch):
+    moved = np.eye(4)
+    moved[0, 3] = 0.05  # the operator's hand still on the panel: this look differs from the next two
     ok, phases, arm, log = _hover_run(monkeypatch, [(None, "panel not found"), (None, "panel not found"),
-                                                     (np.eye(4), "")])  # fmt: skip
+                                                     (moved, ""), (np.eye(4), ""), (np.eye(4), "")])  # fmt: skip
     assert ok and len(arm.moves) == 1
-    assert [n for n, _ in phases].count("attention") == 2
+    assert [n for n, _ in phases].count("attention") == 1  # asked once, looked twice
+    assert [d for _, d in phases].count("panel found: checking that it holds still") == 2
     assert "move the panel" in dict(phases)["attention"]
     assert len(log["sheet_asks"]) == 2
 
@@ -182,7 +184,7 @@ def test_panel_not_found_asks_on_the_dashboard_and_looks_again(monkeypatch):
 def test_panel_never_found_stops_with_the_plug_held(monkeypatch):
     from robot_imitation_glue.ur5station.plugs import pick_lube_hover
 
-    ok, phases, arm, _ = _hover_run(monkeypatch, [(None, "panel not found")] * (pick_lube_hover.SHEET_ASKS + 1))
+    ok, phases, arm, _ = _hover_run(monkeypatch, [(None, "panel not found")] * (pick_lube_hover.ASK_LOOKS + 1))
     assert not ok and not arm.moves
     assert phases[-1][0] == "stopped"
 
@@ -236,8 +238,15 @@ def test_crowded_tray_asks_on_the_dashboard_and_picks_again(monkeypatch):
             raise got
         return got
 
-    ok, phases, arm, log = _hover_run(monkeypatch, [(np.eye(4), "")], pick=pick)
+    settles = []
+
+    def pick_settle(*a, **k):
+        settles.append(k.get("settle"))
+        return pick(*a, **k)
+
+    ok, phases, arm, log = _hover_run(monkeypatch, [(np.eye(4), "")], pick=pick_settle)
     assert ok and len(arm.moves) == 1 and len(log["tray_asks"]) == 2
+    assert settles[0] == 0.0 and settles[-1] is not None  # after an ask the pick waits for a still tray
     asks = [d for n, d in phases if n == "attention"]
     assert asks[0].startswith("The big oval black plug lies too close") and "Please spread" in asks[0]
     assert "rerun" not in " ".join(asks) and asks[1].startswith("No usable plug on the tray")
@@ -250,5 +259,5 @@ def test_tray_never_fixed_stops_with_the_reason(monkeypatch):
     def pick(*a, **k):
         raise grasp_plug.TrayProblem("no plug can be grasped", "Please spread the plugs out a bit")
 
-    with pytest.raises(SystemExit, match=f"asked {pick_lube_hover.TRAY_ASKS} times"):
+    with pytest.raises(SystemExit, match=f"looked {pick_lube_hover.ASK_LOOKS} times"):
         _hover_run(monkeypatch, [], pick=pick)
