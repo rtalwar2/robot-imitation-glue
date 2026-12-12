@@ -30,6 +30,7 @@ import sys
 import signal
 import threading
 import time
+from collections import deque
 from pathlib import Path
 
 import cv2
@@ -306,7 +307,7 @@ class SeatCues:
         self.fused_only = fused_only  # the pop AND the force drop must come together; the other cues stay off
         self.history: list[tuple[float, float]] = []  # (depth, |F|)
         self.plateau_on = True
-        self.forces: list[tuple[float, float]] = []  # (t, |F|)
+        self.forces: deque[tuple[float, float]] = deque()  # (t, |F|) of the last FUSED_PEAK_WINDOW_S
 
     def quiet(self):
         """Before contact: the mic baseline."""
@@ -320,20 +321,21 @@ class SeatCues:
         self.history.append((depth, f))
         snap_f, drop_n = (f, FUSED_DROP_N) if raw is None else (raw, WIGGLE_SNAP_DROP_N)
         self.forces.append((t, snap_f))
+        while self.forces[0][0] < t - FUSED_PEAK_WINDOW_S:
+            self.forces.popleft()
         if f < PUSH_TOUCH_N:
             self.quiet()
-        if snap_f >= FUSED_MIN_N or len(self.forces) > 1:
-            recent_peak = max(g for u, g in self.forces if u >= t - FUSED_PEAK_WINDOW_S)
-            # the gate is the 0.5 s peak, not the sample: the pop's own fall below 30 N may not disarm the cue
-            if recent_peak >= FUSED_MIN_N and self.baseline is not None:
-                mic, i = 0.0, len(rec.rms_times) - 1
-                while i >= 0 and rec.rms_times[i] >= t - FUSED_MIC_WINDOW_S:
-                    mic, i = max(mic, rec.rms_history[i]), i - 1
-                if recent_peak - snap_f >= drop_n and mic >= FUSED_MIC_RATIO * self.baseline:
-                    return (f"snap: force {recent_peak:.1f} -> {snap_f:.1f} N with a mic burst {mic:.0f} "
-                            f"({mic / self.baseline:.1f}x baseline)")  # fmt: skip
-                if self.fused_only and recent_peak - snap_f >= DROP_ONLY_N:
-                    return f"drop: force {recent_peak:.1f} -> {snap_f:.1f} N (seated without an audible pop)"
+        recent_peak = max(g for _, g in self.forces)
+        # the gate is the 0.5 s peak, not the sample: the pop's own fall below 30 N may not disarm the cue
+        if recent_peak >= FUSED_MIN_N and self.baseline is not None:
+            mic, i = 0.0, len(rec.rms_times) - 1
+            while i >= 0 and rec.rms_times[i] >= t - FUSED_MIC_WINDOW_S:
+                mic, i = max(mic, rec.rms_history[i]), i - 1
+            if recent_peak - snap_f >= drop_n and mic >= FUSED_MIC_RATIO * self.baseline:
+                return (f"snap: force {recent_peak:.1f} -> {snap_f:.1f} N with a mic burst {mic:.0f} "
+                        f"({mic / self.baseline:.1f}x baseline)")  # fmt: skip
+            if self.fused_only and recent_peak - snap_f >= DROP_ONLY_N:
+                return f"drop: force {recent_peak:.1f} -> {snap_f:.1f} N (seated without an audible pop)"
         if self.fused_only:
             return None
         if self.peak >= SNAP_MIN_N and f < self.peak - SNAP_DROP_N:
@@ -399,9 +401,39 @@ def go_home(ur_left):
     ur_left.move_to_joint_configuration(pick_lube_hover.LEFT_HOME_JOINTS, joint_speed=TRANSIT_JOINT_SPEED).wait()
 
 
+REF_OWN_MAX_M = 0.10  # a hole keeps its own reference while that reference's camera is this close to it
+
+
+def ik_near(target, q_ref):
+    """Whether the flange pose `target` has an analytic IK solution within MAX_JOINT_DEV_RAD of q_ref (base..wrist 2).
+    Checked before the controller's IK: on an unreachable pose that stops the RTDE control script (2026-12-10)."""
+    from ur_analytic_ik import ur5e  # ty: ignore[missing-module-member]
+
+    solutions = ur5e.inverse_kinematics(np.asarray(target, float))
+    return any(np.abs(np.asarray(q)[:5] - np.asarray(q_ref)[:5]).max() <= MAX_JOINT_DEV_RAD for q in solutions)
+
+
+def reference_for(point, hole_index, tcp_to_camera):
+    """(name, joints) of the recorded look-down configuration to move near for a hole at `point` (base): the hole's own
+    Q_HOLES entry while its camera stays within REF_OWN_MAX_M, else the entry whose camera is nearest. The panel can
+    move or turn (2026-12-12, turned end for end: hole 4 lay where hole 1 was recorded)."""
+    from ur_analytic_ik import ur5e  # ty: ignore[missing-module-member]
+
+    def camera_xy(q):
+        return (np.asarray(ur5e.forward_kinematics(*[float(v) for v in q]), float) @ tcp_to_camera)[:2, 3]
+
+    point = np.asarray(point, float)[:2]
+    if hole_index in Q_HOLES and np.linalg.norm(camera_xy(Q_HOLES[hole_index]) - point) <= REF_OWN_MAX_M:
+        return hole_index, Q_HOLES[hole_index]
+    name = min(Q_HOLES, key=lambda k: float(np.linalg.norm(camera_xy(Q_HOLES[k]) - point)))
+    return name, Q_HOLES[name]
+
+
 def move_near(ur_left, target, q_ref):
     """Joint move to the IK solution of `target` closest to the reference configuration `q_ref`; refused (SystemExit)
     if base..wrist 2 would be more than MAX_JOINT_DEV_RAD from it."""
+    if not ik_near(target, q_ref):
+        raise SystemExit(f"no IK solution near the reference configuration {np.round(q_ref, 2).tolist()}: not moving")
     q = np.asarray(ur_left.inverse_kinematics(target, [float(v) for v in q_ref]), float)
     # wrist 3 (same pose every 360 deg): the equivalent nearest to where it is now, so the cable does not wind up
     now = float(ur_left.get_joint_configuration()[5])
@@ -464,18 +496,23 @@ def approach(ur_left, target, q_ref, clearance=0.08):
     ur_left.move_linear_to_tcp_pose(target, linear_speed=LINEAR_SPEED).wait()
 
 
-def look_down(ur_left, camera, tcp_to_camera, point, height, name, out_dir, q_ref):
-    """Joint move so the wrist camera looks straight down at `point` from `height` above it (camera heading kept);
-    returns (image, camera pose in base). The image is saved and logged."""
-    cam = ur_left.get_tcp_pose() @ tcp_to_camera
-    heading = cam[:3, 0].copy()
+def look_down_pose(cam_pose, tcp_to_camera, point, height):
+    """The flange pose with the wrist camera straight down at `point` from `height` above it, keeping the heading of
+    the camera at `cam_pose`."""
+    heading = cam_pose[:3, 0].copy()
     heading[2] = 0.0
     heading /= np.linalg.norm(heading)
     down = np.array([0.0, 0.0, -1.0])
     target_cam = np.eye(4)
     target_cam[:3, :3] = np.column_stack([heading, np.cross(down, heading), down])
     target_cam[:3, 3] = np.asarray(point, float) + [0.0, 0.0, height]
-    target = target_cam @ np.linalg.inv(tcp_to_camera)
+    return target_cam @ np.linalg.inv(tcp_to_camera)
+
+
+def look_down(ur_left, camera, tcp_to_camera, point, height, name, out_dir, q_ref):
+    """Joint move so the wrist camera looks straight down at `point` from `height` above it (camera heading kept);
+    returns (image, camera pose in base). The image is saved and logged."""
+    target = look_down_pose(ur_left.get_tcp_pose() @ tcp_to_camera, tcp_to_camera, point, height)
     move_near(ur_left, target, q_ref)
     time.sleep(0.5)
     image = camera.get_bgr()
@@ -953,45 +990,6 @@ def push_sides(ur_left, hole_pose, start, rib_axis, log, seat_force, wiggle, off
     move_direct(ur_left, tcp.flange(start))
 
 
-FINISH_TILT_N = 60.0  # --finish-tilt: stop force of each tilted push (below the UR protective stop, ~69 N)
-FINISH_TILT_BACK_M = 0.030  # each tilted push starts with the tip this far back along the tool from the plug centre
-
-
-def push_tilted(ur_left, hole_pose, start, rib_axis, log, deg, max_n=FINISH_TILT_N):
-    """After the centre push: two straight pushes aimed at the plug centre with the tool tilted by `deg` about the
-    plug's long axis (leaning along the short axis = the rubber bar), one to each side (Raman 2026-12-11)."""
-    normal = hole_pose[:3, 2] / np.linalg.norm(hole_pose[:3, 2])
-    short = rib_axis - (rib_axis @ normal) * normal
-    short /= np.linalg.norm(short)
-    long_axis = np.cross(normal, short)
-    lever = np.array([*TOOL_TIP_OFFSET_XY_M, TOOL_TIP_BELOW_FINGERTIPS_M])  # fingertips -> tip
-    centre = hole_pose[:3, 3]
-    log["tilted"] = []
-    for name, sign in (("tilt +", 1.0), ("tilt -", -1.0)):
-        rot = Rotation.from_rotvec(long_axis * np.radians(deg) * sign).as_matrix() @ start[:3, :3]
-        axis = rot[:, 2]  # along the stick, toward its tip
-
-        def tips_at(tip, rot=rot):
-            pose = np.eye(4)
-            pose[:3, :3], pose[:3, 3] = rot, tip - rot @ lever
-            return pose
-
-        high, low = tips_at(centre - axis * PUSH_START_M), tips_at(centre - axis * FINISH_TILT_BACK_M)
-        move_direct(ur_left, tcp.flange(high))
-        move_direct(ur_left, tcp.flange(low))
-        dashboard.phase("seat", f"{name}: push at {deg:.0f} deg toward the plug centre until {max_n:.0f} N")
-        trace = []
-        why, peak = guarded_linear(ur_left, tcp.flange(tips_at(centre + axis * 0.010)), PUSH_SPEED, max_n, trace=trace)
-        tips = tcp.fingertips(ur_left.get_tcp_pose())
-        tip = sheet_holes.height_above_hole(hole_pose, tips[:3, 3] + tips[:3, :3] @ lever)
-        dashboard.phase("seat", f"{name}: {why or 'travel limit'}, tip at {tip * 1000:.1f} mm, peak {peak:.1f} N")
-        log["tilted"].append({"side": name, "deg": deg, "stop": why, "peak_n": peak, "tip_above_sheet_m": tip,
-                              "trace_t_f_xyz_wrench": trace})  # fmt: skip
-        move_direct(ur_left, tcp.flange(low))
-        move_direct(ur_left, tcp.flange(high))
-    move_direct(ur_left, tcp.flange(start))
-
-
 BAR_PROMPT, BAR_MIN_SCORE, BAR_CROP_PX, BAR_ZOOM = "opening", 0.4, 70, 3
 BAR_HALF_SEPARATION_M = (0.005, 0.014)  # centres of the two half-openings either side of the bar (~8-10 mm apart)
 BAR_MAX_CENTRE_OFFSET_M = 0.008  # their midpoint from the hole centre
@@ -1175,7 +1173,7 @@ def finish_script(hole_pose, rib_axis):
 
 def push_plug(ur_left, hole_pose, seat_force, reader, out_dir, log, q_ref, rib_axis=None, cues=True, wiggle=None,
               edges=False, sides=False, manual=False, camera=None, align=False, plug=None, finish=False, extra=0.0,
-              tilt=None, fused_only=False):
+              fused_only=False):
     dashboard.phase("seat", "tool above the hole")
     tip_offset = TOOL_TIP_BELOW_FINGERTIPS_M
     aim = hole_pose
@@ -1195,7 +1193,7 @@ def push_plug(ur_left, hole_pose, seat_force, reader, out_dir, log, q_ref, rib_a
     approach(ur_left, tcp.flange(start), q_ref)
     if align:
         align_push(ur_left, hole_pose, start, seat_force, reader, out_dir, log, aim=aim, wiggle=wiggle,
-                   then_manual=manual or finish or bool(tilt))  # fmt: skip
+                   then_manual=manual or finish)  # fmt: skip
         if finish:  # both ends of the short axis: the wiggle push, level, at the central push's speed
             side_start = sheet_holes.hover_pose(hole_pose, start, PUSH_START_M + tip_offset)
             side_start[:3, 3] = hole_pose[:3, 3] + hole_pose[:3, 2] / np.linalg.norm(hole_pose[:3, 2]) * (
@@ -1207,9 +1205,6 @@ def push_plug(ur_left, hole_pose, seat_force, reader, out_dir, log, q_ref, rib_a
             push_sides(ur_left, hole_pose, side_start, rib_axis if rib_axis is not None else hole_pose[:3, 0], log,
                        FINISH_FINAL_N, (FINISH_CONE_DEG, period), offset=FINISH_SIDE_MM / 1000,
                        from_n=FINISH_CONE_FROM_N)  # fmt: skip
-            return
-        if tilt:  # the tilted pushes at the plug centre, one toward each end of the rubber bar
-            push_tilted(ur_left, hole_pose, start, rib_axis if rib_axis is not None else hole_pose[:3, 0], log, tilt)
             return
         if not manual:
             return
@@ -1327,9 +1322,6 @@ def main():
     parser.add_argument("--rerun", action=argparse.BooleanOptionalAction, default=True)
     parser.add_argument("--bar-check", action=argparse.BooleanOptionalAction, default=True,
                         help="big oval: after the drop, find the rubber bar from above and turn the slot onto it")
-    parser.add_argument("--finish-tilt", type=float, default=None, metavar="DEG",
-                        help="after the align push: push the plug centre with the tool tilted DEG about the plug's long "
-                             "axis, to both sides (capped at 60 N)")
     parser.add_argument("--dashboard", action="store_true", help="public web dashboard: POST this run to the "
                         "demo_dashboard server on localhost (spawns it); open http://localhost:8088 in kiosk mode")
     parser.add_argument("--dashboard-port", type=int, default=8088)
@@ -1411,6 +1403,7 @@ def main():
                 "hole": setup["hole"]["index"],
                 "seat_force_n": float(args.seat_force),
                 "seat_cues": bool(args.seat_cues),
+                "fused_snap_only": bool(args.fused_snap_only),
                 "manual": bool(args.manual_push),
                 "thresholds": {
                     "taxel_held": float(hold_fusion.TAXEL_HELD),
@@ -1418,6 +1411,7 @@ def main():
                     "fused_min_n": FUSED_MIN_N,
                     "fused_drop_n": FUSED_DROP_N,
                     "fused_mic_ratio": FUSED_MIC_RATIO,
+                    "drop_only_n": DROP_ONLY_N,
                     "snap_min_n": SNAP_MIN_N,
                     "snap_drop_n": SNAP_DROP_N,
                     "plateau_min_n": PLATEAU_MIN_N,
@@ -1433,12 +1427,15 @@ def main():
                 check = json.load(f)["hole_check"]
             hole_pose = np.array(check["corrected_hole_pose_in_base"])
             log["hole_check"] = check
+            log["reference"], q_hole = reference_for(hole_pose[:3, 3], setup["hole"]["index"], tcp_to_camera)
             dashboard.phase("resume", f"plug on the checked hole from {args.resume}")
         else:
             for attempt in range(LOST_PLUG_RETRIES + 1):
                 if not pick_lube_hover.run_to_hover(ur_left, camera, gripper, setup, args, log, confirm_phases=False,
-                                                    finger=reader):
+                                                    finger=reader, out_dir=out_dir):  # fmt: skip
                     return
+                log["reference"], q_hole = reference_for(np.array(log["hole_pose_in_base"])[:3, 3],
+                                                         setup["hole"]["index"], tcp_to_camera)  # fmt: skip
                 try:
                     hole_pose = verify_hole(ur_left, camera, tcp_to_camera, np.array(log["hole_pose_in_base"]),
                                             args.height, out_dir, log, q_hole, oval=args.type in OVAL_TYPES,
@@ -1479,7 +1476,7 @@ def main():
                   wiggle=args.wiggle, edges=args.edge_push,
                   sides=args.side_push, manual=args.manual_push, camera=camera, align=args.align_push, plug=plug,
                   finish=args.finish_sides, extra=args.extra_push / 1000,
-                  tilt=args.finish_tilt, fused_only=args.fused_snap_only)  # fmt: skip
+                  fused_only=args.fused_snap_only)  # fmt: skip
         dashboard.phase("seat", "camera straight above the hole")
         look_down(ur_left, camera, tcp_to_camera, hole_pose[:3, 3], CHECK_VIEW_HEIGHT_M, "after_push", out_dir, q_hole)
         go_home(ur_left)

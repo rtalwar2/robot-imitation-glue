@@ -20,10 +20,11 @@ Phases, each waiting for Enter (q aborts) before the arm moves:
    (contact.descend_until_contact, as for the grasp, at most LUBE_MAX_DESCENT_M below the lubricant pose in
    total), hold LUBE_DWELL_S, go straight back up to the lubricant pose. A contact
    deeper than LUBE_MAX_DESCENT_M below the start stops the script there (after going back up).
-3. Find the sheet: joint move to LEFT_HOME_JOINTS, look for the big tag (N frames, as in register_holes); a
-   rejected capture is first retried from probed poses (tag_probe_poses: yaw about the tool z, lower toward the
-   sheet), then the recorded viewpoints (save_pose.py viewpoint) are visited in order until it is found. If none
-   works,
+3. Find the sheet: joint move to LEFT_HOME_JOINTS, find the panel from its holes (sheet_map, --sheet-pose map;
+   a pose from the wide search is checked from 0.40 m first). If that fails, look for the big tag (N frames, as in
+   register_holes); a rejected capture is first retried from probed poses (tag_probe_poses: yaw about the tool z,
+   lower toward the sheet), then the recorded viewpoints (save_pose.py viewpoint) are visited in order until it is
+   found. If none works,
    the hover_hole localisation window opens (g freedrive, b capture). The holes are drawn where they now are, the
    target in yellow: Enter accepts.
 4. Hover: HOVER_HEIGHT_M above the target hole along its normal, keeping the gripper's yaw (hover_hole.plan_hover:
@@ -157,6 +158,8 @@ def find_sheet(ur_left, camera, registry, tcp_to_camera, viewpoints, target_inde
                     big_pose = pose
                     break
                 print(f"[search] {where}: {info}")
+            if big_pose is not None:
+                break
     finally:
         cv2.destroyWindow(window_name)
     if big_pose is not None and accept_found:
@@ -190,6 +193,10 @@ def add_arguments(parser, plug_type=PLUG_TYPE, target_hole=TARGET_HOLE, lubricat
         "--lubricate", action=argparse.BooleanOptionalAction, default=lubricate,
         help="dip the plug in the lubricant after the pick (--no-lubricate: the plug is already lubricated)",
     )  # fmt: skip
+    parser.add_argument(
+        "--sheet-pose", choices=("map", "tag"), default="map",
+        help="map: the panel from its holes (sheet_map), the big tag search only if that fails; tag: the tag only",
+    )  # fmt: skip
 
 
 def load_setup(args):
@@ -220,14 +227,65 @@ def load_setup(args):
     }
 
 
-def run_to_hover(ur_left, camera, gripper, setup, args, log, at_home=None, confirm_phases=True, finger=None):  # noqa: C901
+def locate_by_map(ur_left, camera, setup, log, out_dir, at_home=None):
+    """Phase 3 without the tag: at home, the panel's pose from its holes (sheet_map). A pose from the wide search (the
+    panel moved far or turned) is first checked from 0.40 m above the target hole. Returns the target hole's base pose,
+    or None (the tag search then runs)."""
+    from robot_imitation_glue.ur5station.plugs import plug_tool_insert, sheet_map
+
+    hole, tcp_to_camera = setup["hole"], setup["tcp_to_camera"]
+    dashboard.phase("sheet", "home, find the panel from its holes")
+    ur_left.move_to_joint_configuration(LEFT_HOME_JOINTS, joint_speed=TRANSIT_JOINT_SPEED).wait()
+    time.sleep(SETTLE_S)
+    if at_home is not None:
+        at_home()
+    cam_pose = ur_left.get_tcp_pose() @ tcp_to_camera
+    frame = camera.get_bgr()
+    K = np.asarray(camera.intrinsics_matrix())
+    sheet = sheet_map.load_map()
+    found = sheet_map.locate(frame, cam_pose, K, sheet)
+    vis = sheet_map.overlay(frame, found.dets, found.pose, cam_pose, K, sheet)
+    out_dir.mkdir(parents=True, exist_ok=True)
+    cv2.imwrite(str(out_dir / "sheet_map_home.png"), vis)
+    dashboard.image("step/sheet_map", vis)
+    entry = {"ok": found.ok, "detections": found.detections, "inliers": found.inliers, "rms_px": found.rms_px,
+             "wide": found.wide, "seconds": found.seconds, "reason": found.reason}  # fmt: skip
+    log["sheet_map"] = entry
+    if not found.ok:
+        dashboard.phase("sheet", f"not found from the holes ({found.reason}): the big tag instead")
+        return None
+    hole_pose, corrected = sheet_map.hole_pose(found.pose, hole, sheet)
+    entry.update({"base_from_sheet": found.pose.tolist(), "corrected": corrected,
+                  "turn_deg": sheet_map.turn_deg(found.pose, sheet["nominal"])})  # fmt: skip
+    dashboard.phase("sheet", f"panel found from {found.inliers} holes ({found.seconds:.1f} s, turned "
+                    f"{entry['turn_deg']:.0f} deg); hole {hole['index']} at "
+                    f"{np.round(hole_pose[:3, 3] * 100, 1).tolist()} cm")  # fmt: skip
+    if found.wide:
+        _, q_ref = plug_tool_insert.reference_for(hole_pose[:3, 3], hole["index"], tcp_to_camera)
+        image, view_pose = plug_tool_insert.look_down(
+            ur_left, camera, tcp_to_camera, hole_pose[:3, 3], sheet_map.VERIFY_HEIGHT_M, "sheet_map_verify", out_dir,
+            q_ref,
+        )  # fmt: skip
+        ok, text, vis = sheet_map.verify_view(image, view_pose, K, found.pose, sheet)
+        cv2.imwrite(str(out_dir / "sheet_map_verify_found.png"), vis)
+        entry["verify"] = {"ok": ok, "text": text}
+        dashboard.phase("sheet", f"closer look: {text}" + ("" if ok else ": not trusted, the big tag instead"))
+        ur_left.move_to_joint_configuration(LEFT_HOME_JOINTS, joint_speed=TRANSIT_JOINT_SPEED).wait()
+        if not ok:
+            return None
+    return hole_pose
+
+
+def run_to_hover(ur_left, camera, gripper, setup, args, log, at_home=None, confirm_phases=True, finger=None,
+                 out_dir=None):  # noqa: C901  # fmt: skip
     """Phases 1-4: pick a plug of args.type, lubricate it, find the sheet, hover above the target hole.
 
     Each phase waits for Enter; with confirm_phases=False (the caller confirmed the whole cycle) none does, the grasp
     plan goes ahead after a short look, a steadily found tag is accepted and the hover move is not asked for. An
     unconfirmed hold, a tag that is not found and an unreachable hover still ask. Returns True when ur_left hovers above the hole holding the plug, False if the
     operator stopped before that (the arm then stays where it is). `finger`: a finger_ipc.FingerReader for the hold vote
-    (camera + taxels + mic); without it the camera decides alone."""
+    (camera + taxels + mic); without it the camera decides alone. The sheet: from its holes (--sheet-pose map,
+    locate_by_map), else the big tag (find_sheet). `out_dir`: where the sheet images go."""
     hole, hole_index, tcp_to_camera = setup["hole"], setup["hole"]["index"], setup["tcp_to_camera"]
     log.update({"plug_type": args.type, "target_hole": hole_index, "hover_height_m": args.height})
 
@@ -273,18 +331,23 @@ def run_to_hover(ur_left, camera, gripper, setup, args, log, at_home=None, confi
     if confirm_phases:
         wait_enter("phase 3/4: go home and look for the big tag")
     log["unreachable_attempts"] = []
+    out_dir = Path(out_dir) if out_dir is not None else Path(LOG_DIR) / time.strftime("%Y%m%d_%H%M%S")
     while True:
-        dashboard.phase("tag search", "home, find the big tag")
-        big_pose = find_sheet(
-            ur_left, camera, setup["registry"], tcp_to_camera, setup["viewpoints"], hole_index, at_home=at_home,
-            accept_found=not confirm_phases,
-        )  # fmt: skip
-        if big_pose is None:
-            print("aborted, not moving")
-            return False
-        log["big_marker_pose_in_base"] = big_pose.tolist()
-        hole_pose = sheet_holes.hole_pose_from_sheet(big_pose, hole)
-        dashboard.phase("tag search", f"hole {hole_index} at {np.round(hole_pose[:3, 3] * 100, 1).tolist()} cm")
+        hole_pose = None
+        if getattr(args, "sheet_pose", "map") == "map":
+            hole_pose = locate_by_map(ur_left, camera, setup, log, out_dir, at_home=at_home)
+        if hole_pose is None:
+            dashboard.phase("tag search", "home, find the big tag")
+            big_pose = find_sheet(
+                ur_left, camera, setup["registry"], tcp_to_camera, setup["viewpoints"], hole_index, at_home=at_home,
+                accept_found=not confirm_phases,
+            )  # fmt: skip
+            if big_pose is None:
+                print("aborted, not moving")
+                return False
+            log["big_marker_pose_in_base"] = big_pose.tolist()
+            hole_pose = sheet_holes.hole_pose_from_sheet(big_pose, hole)
+            dashboard.phase("tag search", f"hole {hole_index} at {np.round(hole_pose[:3, 3] * 100, 1).tolist()} cm")
 
         # 4. hover, if the robot can get there; otherwise the operator moves the sheet and the tag is found again
         try:
@@ -292,13 +355,13 @@ def run_to_hover(ur_left, camera, gripper, setup, args, log, at_home=None, confi
             break
         except hover_hole.HoverUnreachable as error:
             reach = float(np.linalg.norm(hole_pose[:2, 3]))
-            log["unreachable_attempts"].append({"big_marker_pose_in_base": big_pose.tolist(), "reason": str(error)})
+            log["unreachable_attempts"].append({"hole_pose_in_base": hole_pose.tolist(), "reason": str(error)})
             print(
                 f"\n[hover] hole {hole_index} cannot be reached: {error}. It is {reach * 100:.0f} cm from the "
                 f"robot base horizontally (a UR5e reaches ~85 cm, less for a hover above it). Move the metal "
                 "sheet so the hole is closer to ur_left (the arm stays where it is, holding the plug)."
             )
-            wait_enter("sheet moved: go home and look for the big tag again")
+            wait_enter("sheet moved: go home and find it again")
 
     if confirm_phases and not grasp_plug.confirm("phase 4/4: move ur_left to the hover pose?"):
         print("not moving")

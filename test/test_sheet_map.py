@@ -1,0 +1,134 @@
+"""sheet_map on synthetic detections, the hole reference by position and the seat cue window."""
+
+import numpy as np
+import pytest
+
+from robot_imitation_glue.ur5station.plugs import sheet_map
+
+torch = pytest.importorskip("torch")
+
+K = np.array([[931.0, 0.0, 640.0], [0.0, 931.0, 360.0], [0.0, 0.0, 1.0]])
+SHEET = sheet_map.load_map()
+
+
+def _yaw(deg, about):
+    T = np.eye(4)
+    c, s = np.cos(np.radians(deg)), np.sin(np.radians(deg))
+    T[:2, :2] = [[c, -s], [s, c]]
+    T[:3, 3] = about - T[:3, :3] @ about
+    return T
+
+
+def _camera_over(point, height=0.66):
+    cam = np.eye(4)
+    cam[:3, :3] = [[1.0, 0.0, 0.0], [0.0, -1.0, 0.0], [0.0, 0.0, -1.0]]  # looking straight down
+    cam[:3, 3] = point + [0.0, 0.0, height]
+    return cam
+
+
+def _detections(base_sheet, cam, rng, noise_px=0.7, outliers=5):
+    uv, z = sheet_map.project(np.linalg.inv(cam) @ base_sheet, SHEET["holes"], K)
+    inside = (z > 0) & (uv[:, 0] >= 0) & (uv[:, 0] < 1280) & (uv[:, 1] >= 0) & (uv[:, 1] < 720)
+    dets = uv[inside] + rng.normal(0, noise_px, (inside.sum(), 2))
+    return np.vstack([dets, rng.uniform([0, 0], [1280, 720], (outliers, 2))])
+
+
+def _error_mm(a, b):
+    return float(
+        np.max(
+            np.linalg.norm(
+                (
+                    a @ np.c_[SHEET["holes"], np.ones(len(SHEET["holes"]))].T
+                    - b @ np.c_[SHEET["holes"], np.ones(len(SHEET["holes"]))].T
+                )[:3],
+                axis=0,
+            )
+        )
+        * 1000
+    )
+
+
+def _locate(base_sheet, cam, params):
+    rng = np.random.default_rng(0)
+    dets = _detections(base_sheet, cam, rng)
+    best = (None, 0, None)
+    for candidate, _ in sheet_map.search(dets, SHEET["holes"], SHEET["nominal"], cam, K, params):
+        pose, n, rms = sheet_map.refine(dets, SHEET["holes"], candidate, cam, K)
+        if pose is not None and n > best[1]:
+            best = (pose, n, rms)
+    return best
+
+
+def test_normal_search_finds_a_moved_panel():
+    nominal = SHEET["nominal"]
+    truth = _yaw(8.0, nominal[:3, 3]) @ nominal
+    truth[:2, 3] += [0.07, -0.05]
+    pose, inliers, rms = _locate(truth, _camera_over(nominal[:3, 3]), sheet_map.NORMAL)
+    assert sheet_map.trusted(pose, inliers, rms)
+    assert _error_mm(pose, truth) < 3.0
+
+
+def test_wide_search_finds_a_panel_turned_end_for_end():
+    nominal = SHEET["nominal"]
+    truth = _yaw(175.0, nominal[:3, 3]) @ nominal
+    truth[:2, 3] += [-0.12, 0.10]
+    pose, inliers, rms = _locate(truth, _camera_over(truth[:3, 3]), sheet_map.WIDE)
+    assert sheet_map.trusted(pose, inliers, rms)
+    assert _error_mm(pose, truth) < 3.0
+
+
+def test_corrections_only_near_the_usual_orientation():
+    nominal = SHEET["nominal"]
+    hole = {"index": 4, "pose_in_sheet": np.eye(4).tolist()}
+    pose, corrected = sheet_map.hole_pose(nominal, hole, SHEET)
+    assert corrected
+    assert np.allclose(pose[:3, 3], (nominal @ np.append(SHEET["corrections"][4], 1))[:3])
+    turned = _yaw(175.0, nominal[:3, 3]) @ nominal
+    pose, corrected = sheet_map.hole_pose(turned, hole, SHEET)
+    assert not corrected
+    assert np.allclose(pose[:3, 3], (turned @ np.append(SHEET["holes"][SHEET["registry_to_map"][4]], 1))[:3])
+    assert sheet_map.turn_deg(turned, nominal) == pytest.approx(175.0)
+
+
+def test_too_few_detections_is_not_trusted():
+    assert not sheet_map.trusted(np.eye(4), sheet_map.MIN_INLIERS - 1, 1.0)
+    assert not sheet_map.trusted(np.eye(4), 20, sheet_map.MAX_RMS_PX + 0.1)
+    assert not sheet_map.trusted(None, 20, 1.0)
+
+
+def test_reference_by_position():
+    ur5e = pytest.importorskip("ur_analytic_ik").ur5e
+    from robot_imitation_glue.ur5station.plugs import plug_tool_insert as pti
+
+    tcp_to_camera = np.eye(4)
+    tcp_to_camera[:3, 3] = [0.0, 0.05, 0.05]
+
+    def camera_xy(q):
+        return (np.asarray(ur5e.forward_kinematics(*[float(v) for v in q])) @ tcp_to_camera)[:2, 3]
+
+    for k, q in pti.Q_HOLES.items():  # at its own camera: its own reference
+        assert pti.reference_for(np.append(camera_xy(q), 0.0), k, tcp_to_camera)[0] == k
+    far, near = 1, 4  # hole 1 asked where hole 4's reference looks: hole 4's reference
+    assert np.linalg.norm(camera_xy(pti.Q_HOLES[far]) - camera_xy(pti.Q_HOLES[near])) > pti.REF_OWN_MAX_M
+    assert pti.reference_for(np.append(camera_xy(pti.Q_HOLES[near]), 0.0), far, tcp_to_camera)[0] == near
+
+
+class _Recorder:
+    rms = 0.0
+
+    def __init__(self):
+        self.rms_history, self.rms_times = [100.0] * 30, [0.0] * 30
+
+
+def test_drop_cue_window_is_bounded_and_fires_on_the_drop():
+    from robot_imitation_glue.ur5station.plugs import plug_tool_insert as pti
+
+    cues = pti.SeatCues(_Recorder(), fused_only=True)
+    t, why = 0.0, None
+    for i in range(3000):  # 30 s rising to 40 N at 100 Hz: no cue, the window keeps only the last 0.5 s
+        t = i * 0.01
+        why = cues(t, min(40.0, i * 0.02), i * 1e-5)
+        assert why is None
+    assert len(cues.forces) <= int(pti.FUSED_PEAK_WINDOW_S / 0.01) + 2
+    why = cues(t + 0.01, 40.0 - pti.DROP_ONLY_N - 0.5, 0.03)
+    assert why is not None and why.startswith("drop")
