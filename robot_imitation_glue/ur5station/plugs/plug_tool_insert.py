@@ -781,6 +781,35 @@ class PlugLost(Exception):
 # a white plug against the sheet: "grommet" (grasp_plug) finds nothing; this scores 0.41-0.56 on held plugs in the
 # hole-check photos and nothing on the empty one (2026-12-10, 8 runs)
 HELD_PROMPT_WHITE = "white round cap"
+GRIPPER_LOG_HZ = 10.0  # gripper width + object flag through the run (gripper_log.npz), for a later drop watcher
+
+
+def log_gripper(gripper, stop):
+    """Thread: (t, width m, URCap OBJ 0-3) at GRIPPER_LOG_HZ until `stop` is set, plus every phase with its time.
+    Returns (samples, phases), filled while it runs. OBJ: 1/2 = stopped on an object, 3 = at the target, no object."""
+    samples: list[tuple[float, float, int]] = []
+    phases: list[tuple[float, str]] = []
+    dashboard.phase_listeners.append(lambda t, name, detail: phases.append((t, f"{name}: {detail}")))
+
+    def run():
+        while not stop.is_set():
+            try:
+                obj = int(gripper._communicate("GET OBJ").split()[1])
+                samples.append((time.time(), float(gripper.get_current_width()), obj))
+            except Exception:  # a missed sample must never stop the run
+                pass
+            stop.wait(1 / GRIPPER_LOG_HZ)
+
+    threading.Thread(target=run, name="gripper width log", daemon=True).start()
+    return samples, phases
+
+
+def save_gripper_log(path, samples, phases):
+    arr = np.array(samples, float).reshape(-1, 3)
+    np.savez(path, t=arr[:, 0], width_m=arr[:, 1], obj=arr[:, 2].astype(int),
+             phase_t=np.array([t for t, _ in phases], float), phase=np.array([x for _, x in phases], str))  # fmt: skip
+
+
 LOST_PLUG_RETRIES = 2  # a lost plug: back to the tray for another this many times
 
 
@@ -1510,6 +1539,7 @@ def main():
     stop_follow = threading.Event()
     dashboard.follow_robot(ur_left, stop_follow)
     gripper = gripper_module.make_gripper()
+    gripper_samples, gripper_phases = log_gripper(gripper, stop_follow)
     tcp_to_camera = setup["tcp_to_camera"]
     out_dir.mkdir(parents=True, exist_ok=True)
     log: dict = {"stamp": stamp, "seat_force_n": args.seat_force, "seat_cues": args.seat_cues,
@@ -1612,6 +1642,7 @@ def main():
         dashboard.phase("done", "plug pushed, tool back in its holder")
     finally:
         stop_follow.set()
+        save_gripper_log(out_dir / "gripper_log.npz", gripper_samples, gripper_phases)
         status_bus.finish()
         close_camera()
         with open(out_dir / "log.json", "w") as f:

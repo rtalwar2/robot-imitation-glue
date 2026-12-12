@@ -370,3 +370,29 @@ def test_black_plug_still_held():
     assert not pti.still_held(image, "big_oval_black")
     image[540:720, 540:720] = 20
     assert pti.still_held(image, "big_oval_black") and pti.still_held(image, "big_round_black")
+
+
+def test_gripper_log(tmp_path):
+    import threading
+    import time
+
+    from robot_imitation_glue.ur5station.plugs import dashboard
+    from robot_imitation_glue.ur5station.plugs import plug_tool_insert as pti
+
+    class Fake:
+        def _communicate(self, cmd):
+            return "OBJ 2"
+
+        def get_current_width(self):
+            return 0.0277
+
+    stop = threading.Event()
+    samples, phases = pti.log_gripper(Fake(), stop)
+    dashboard.phase("hover", "move above hole 1")
+    time.sleep(0.25)
+    stop.set()
+    dashboard.phase_listeners.clear()
+    pti.save_gripper_log(tmp_path / "g.npz", samples, phases)
+    data = np.load(tmp_path / "g.npz")
+    assert len(data["t"]) >= 2 and data["width_m"][0] == 0.0277 and data["obj"][0] == 2
+    assert data["phase"][0] == "hover: move above hole 1"
