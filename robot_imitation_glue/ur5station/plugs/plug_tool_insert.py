@@ -406,9 +406,14 @@ def wait_finger(reader, before):
     dashboard.phase("resume", f"fingertip back: {before}")
 
 
+DEMO = False  # --demo (demo_mode)
+
+
 def demo_mode():
     """--demo (demo_loop): no OpenCV windows over the kiosk, and the wrist camera waits for a re-plug without a limit
     (at the next photo, where the arm stands still) with the reason on the dashboard."""
+    global DEMO
+    DEMO = True
     for name in ("imshow", "namedWindow", "destroyWindow", "destroyAllWindows"):
         setattr(cv2, name, lambda *a, **k: None)
     setattr(cv2, "waitKey", lambda delay=0: (time.sleep(max(delay, 1) / 1000), -1)[1])
@@ -430,6 +435,8 @@ def taxel_mean(reader, timeout_s=FINGER_TIMEOUT_S):
 
 
 def taxel_average(reader, n=10):
+    if DEMO:  # a frozen stream (fingertip unplugged) read as "no grip" and stopped the run (demo 2026-12-12)
+        wait_finger(reader, "the taxel check")
     values = []
     for _ in range(n):
         values.append(taxel_mean(reader))

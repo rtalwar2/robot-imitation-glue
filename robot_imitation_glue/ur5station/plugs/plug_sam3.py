@@ -22,6 +22,9 @@ from robot_imitation_glue.ur5station.plugs import plug_segmentation as classical
 MODEL_ID = "facebook/sam3"
 PROMPT = "grommet"  # "black rubber plug" missed plugs under warm light and never found the white one
 SCORE_THRESHOLD = 0.4
+# a single plug on the tray in dim light: "grommet" 0.24-0.43, this 0.74-0.79 (2026-12-12 demo); its masks are added
+# (black plugs only; duplicates of a plug are dropped in segment_plugs)
+DARK_PROMPT = "black rubber grommet"
 TRAY_PROMPT = "tray"  # "wooden tray" sometimes takes in the whole table
 MASK_THRESHOLD = 0.5
 # white: the plug's darkest quarter is this much brighter than the wood around it (glare on a black plug only lights
@@ -73,7 +76,7 @@ def segment_plugs(image_bgr):
         return []
     v = hsv[..., 2]
     plugs = []
-    for mask, score in sorted(masks(image_bgr), key=lambda m: -m[1]):
+    for mask, score in sorted(masks(image_bgr) + masks(image_bgr, prompt=DARK_PROMPT), key=lambda m: -m[1]):
         contours, _ = cv2.findContours(mask, cv2.RETR_EXTERNAL, cv2.CHAIN_APPROX_NONE)
         if not contours:
             continue

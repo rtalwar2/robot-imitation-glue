@@ -464,7 +464,8 @@ def main():
     signal.signal(signal.SIGINT, on_sigint)
     signal.signal(signal.SIGTERM, lambda *_: (STOP.set(), STOP_NOW.set()))
     os.chdir(REPO)
-    Services().start()
+    services = Services()
+    services.start()
     print("[demo] loading SAM 3")
     grasp_plug.load_detector()
     hint, done, fails, last_reason, relooks, last_type = None, 0, 0, "", 0, None
@@ -480,6 +481,10 @@ def main():
                 break
             with Robot() as robot:
                 make_safe(robot, hint)
+                if not services.reader.fresh(2.0):  # waits where make_safe left the arm, the reason on the kiosk
+                    say("attention", "No fingertip data: plug the fingertip back in; I go on by myself after that")
+                    while not services.reader.fresh(2.0) and not STOP.is_set():
+                        pause(1.0)
                 hint = None
                 if STOP.is_set():
                     break
