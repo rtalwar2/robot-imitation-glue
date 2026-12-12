@@ -261,3 +261,27 @@ def test_tray_never_fixed_stops_with_the_reason(monkeypatch):
 
     with pytest.raises(SystemExit, match=f"looked {pick_lube_hover.ASK_LOOKS} times"):
         _hover_run(monkeypatch, [], pick=pick)
+
+
+def test_closer_look_refines_a_pose_13mm_off():
+    """Run 45 (panel turned 177 deg): the home pose was ~13 mm off, every hole ~30 px from its detection at 0.40 m."""
+    pytest.importorskip("torch")
+    from robot_imitation_glue.ur5station.plugs import sheet_map
+
+    sheet = sheet_map.load_map()
+    true = sheet["nominal"].copy()
+    hole = (true @ np.append(sheet["holes"][sheet["registry_to_map"][1]], 1.0))[:3]
+    cam = np.eye(4)
+    cam[:3, :3] = np.diag([1.0, -1.0, -1.0])  # looking straight down
+    cam[:3, 3] = hole + [0.0, 0.0, sheet_map.VERIFY_HEIGHT_M]
+    K = np.array([[900.0, 0, 640], [0, 900.0, 360], [0, 0, 1]])
+    uv, z = sheet_map.project(np.linalg.inv(cam) @ true, sheet["holes"], K)
+    dets = uv[(z > 0.05) & (uv[:, 0] >= 0) & (uv[:, 0] < 1280) & (uv[:, 1] >= 0) & (uv[:, 1] < 720)]
+    off = true.copy()
+    off[:3, 3] += [0.0, 0.013, 0.0]
+    image = np.zeros((720, 1280, 3), np.uint8)
+    ok, text, _, pose = sheet_map.verify_view(image, cam, K, off, sheet, dets=dets)
+    assert ok and "refined" in text, text
+    got = (pose @ np.append(sheet["holes"][sheet["registry_to_map"][1]], 1.0))[:3]
+    assert np.linalg.norm(got - hole) < 0.001  # hole 1 where it really is
+    assert not sheet_map.verify_view(image, cam, K, off, sheet, dets=dets[:3])[0]  # too few holes: no match

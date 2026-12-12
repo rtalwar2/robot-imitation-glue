@@ -46,6 +46,8 @@ class Search:
 NORMAL = Search(0.15, 20.0, 0.01, 1.0, 1, GATE_PX)
 # the panel moved further or turned (placement D: ~175 deg, 17 cm): the true pose can lie between 2 cm / 3 deg cells
 WIDE = Search(0.35, 180.0, 0.02, 3.0, 30, 30.0)
+# the closer look: around the home pose (run 45: 13 mm off when turned end for end, no corrections, 10-12 inliers)
+CLOSE = Search(0.03, 4.0, 0.005, 0.5, 3, 30.0)
 
 
 def load_map(path=MAP_PATH):
@@ -258,12 +260,23 @@ def overlay(frame, dets, base_sheet, cam_pose, K, sheet=None):
 VERIFY_HEIGHT_M, VERIFY_GATE_PX, VERIFY_MIN_MATCHED = 0.40, 15.0, 4
 
 
-def verify_view(image, cam_pose, K, base_sheet, sheet=None):
-    """A closer look (camera VERIFY_HEIGHT_M above a hole): the SAM 3 holes must lie on projected map holes, at least
-    VERIFY_MIN_MATCHED and half of the smaller set. Returns (ok, text, overlay image)."""
+def verify_view(image, cam_pose, K, base_sheet, sheet=None, dets=None):
+    """A closer look (camera VERIFY_HEIGHT_M above a hole): first the pose refined on these holes (CLOSE search around
+    `base_sheet`, then PnP), then the SAM 3 holes must lie on the projected map holes, at least VERIFY_MIN_MATCHED
+    and half of the smaller set. Returns (ok, text, overlay image, pose: the refined one if it is better)."""
     sheet = sheet or load_map()
-    dets = detect(image)
-    uv, z = project(np.linalg.inv(cam_pose) @ base_sheet, sheet["holes"], K)
+    dets = detect(image) if dets is None else np.asarray(dets, float)
+    pose, note = base_sheet, ""
+    if len(dets) >= MIN_PAIRS:
+        best = (None, 0, None)
+        for candidate, _ in search(dets, sheet["holes"], base_sheet, cam_pose, K, CLOSE):
+            result = refine(dets, sheet["holes"], candidate, cam_pose, K)
+            if better(result, best):
+                best = result
+        if best[0] is not None and best[2] <= MAX_RMS_PX:
+            shift = np.linalg.norm((best[0] - base_sheet)[:3, 3])
+            pose, note = best[0], f"; pose refined by {shift * 1000:.0f} mm"
+    uv, z = project(np.linalg.inv(cam_pose) @ pose, sheet["holes"], K)
     uv = uv[(z > 0.05) & (uv[:, 0] >= 0) & (uv[:, 0] < image.shape[1]) & (uv[:, 1] >= 0) & (uv[:, 1] < image.shape[0])]
     vis = image.copy()
     for x, y in uv:
@@ -271,10 +284,10 @@ def verify_view(image, cam_pose, K, base_sheet, sheet=None):
     for x, y in dets:
         cv2.drawMarker(vis, (int(x), int(y)), (0, 255, 0), cv2.MARKER_CROSS, 14, 2)
     if len(dets) == 0 or len(uv) == 0:
-        return False, f"{len(dets)} detections, {len(uv)} map holes in view", vis
+        return False, f"{len(dets)} detections, {len(uv)} map holes in view", vis, base_sheet
     matched = int((np.linalg.norm(dets[:, None] - uv[None], axis=2).min(1) < VERIFY_GATE_PX).sum())
     ok = matched >= VERIFY_MIN_MATCHED and matched >= 0.5 * min(len(dets), len(uv))
-    return ok, f"{matched} of {len(dets)} detections on a map hole ({len(uv)} map holes in view)", vis
+    return ok, f"{matched} of {len(dets)} detections on a map hole ({len(uv)} map holes in view){note}", vis, pose
 
 
 def main():

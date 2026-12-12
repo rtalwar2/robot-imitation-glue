@@ -270,13 +270,14 @@ def locate_by_map(ur_left, camera, setup, log, out_dir, at_home=None):
             ur_left, camera, tcp_to_camera, hole_pose[:3, 3], sheet_map.VERIFY_HEIGHT_M, "sheet_map_verify", out_dir,
             q_ref,
         )  # fmt: skip
-        ok, text, vis = sheet_map.verify_view(image, view_pose, K, found.pose, sheet)
+        ok, text, vis, refined = sheet_map.verify_view(image, view_pose, K, found.pose, sheet)
         cv2.imwrite(str(out_dir / "sheet_map_verify_found.png"), vis)
-        entry["verify"] = {"ok": ok, "text": text}
+        entry["verify"] = {"ok": ok, "text": text, "base_from_sheet": refined.tolist()}
         dashboard.phase("sheet", f"closer look: {text}")
         ur_left.move_to_joint_configuration(LEFT_HOME_JOINTS, joint_speed=TRANSIT_JOINT_SPEED).wait()
         if not ok:
             return None, f"the closer look did not match the panel ({text})"
+        hole_pose, _ = sheet_map.hole_pose(refined, hole, sheet)  # the closer look's pose is the better one
     return hole_pose, ""
 
 
