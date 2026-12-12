@@ -114,6 +114,7 @@ RIB_TYPES = ("big_oval_black",)  # rubber bar across the opening along the minor
 HOLE_PROMPT, HOLE_MIN_SCORE = "hole", 0.5  # SAM 3; screw holes and the raised rings scored <= 0.43 (2026-12-10)
 OVAL_AREA_MM2 = (90.0, 600.0)  # small oval hole: 12.6 x 16.1 mm, 164 mm2 (hole3_view); big (hole 1): 20.9 x 24.4
 OVAL_MIN_ASPECT, OVAL_MAX_ASPECT = 1.1, 1.6
+ROUND_AREA_RATIO, ROUND_MAX_ASPECT = (0.5, 1.6), 1.25  # SAM 3 round holes, area vs the nominal circle
 # push
 PUSH_START_M = 0.04  # tool tip above the sheet before the push
 PUSH_SPEED = 0.003
@@ -574,6 +575,30 @@ def find_oval(image, predicted, mm_per_px):
     return min(found, key=lambda f: float(np.hypot(*(f[0] - predicted)))) if found else None
 
 
+def find_round(image, predicted, mm_per_px, hole_radius):
+    """Centre px of the round hole nearest `predicted`: SAM 3 "hole" masks of about the hole's area, nearly round.
+    The circle fit missed a dirty hole 4 under a bare bulb and twice took a ring edge 8-9 mm off; on 53 saved checks
+    SAM 3 found 53, within 0.25 mm (median) of the circle fit where both agreed (2026-12-12)."""
+    from robot_imitation_glue.ur5station.plugs import plug_sam3
+
+    nominal = np.pi * (hole_radius * 1000.0) ** 2
+    found = []
+    for mask, _ in plug_sam3.masks(image, HOLE_PROMPT, HOLE_MIN_SCORE):
+        cs, _ = cv2.findContours((mask > 0).astype(np.uint8), cv2.RETR_EXTERNAL, cv2.CHAIN_APPROX_NONE)
+        if not cs:
+            continue
+        contour = max(cs, key=cv2.contourArea)
+        if len(contour) < 5:
+            continue
+        area = cv2.contourArea(contour) * mm_per_px**2
+        (cx, cy), (w, h), _ = cv2.fitEllipse(contour)
+        round_enough = max(w, h) / min(w, h) <= ROUND_MAX_ASPECT
+        if ROUND_AREA_RATIO[0] * nominal < area < ROUND_AREA_RATIO[1] * nominal and round_enough:
+            found.append(np.array([cx, cy]))
+    found = [f for f in found if np.hypot(*(f - predicted)) < HOLE_SEARCH_PX]
+    return min(found, key=lambda f: float(np.hypot(*(f - predicted)))) if found else None
+
+
 def check_hole(image, camera_pose, intrinsics, hole_pose, oval=False, hole_radius=HOLE_RADIUS_M):
     """The hole's pose moved to the hole found nearest to the predicted one (round: 20 mm circle; oval: dark ellipse);
     SystemExit if not found or further than HOLE_MAX_CORRECTION_M. Returns (corrected pose, offset in base, vis,
@@ -600,20 +625,26 @@ def check_hole(image, camera_pose, intrinsics, hole_pose, oval=False, hole_radiu
         print(f"[hole check] oval {minor:.1f} x {major:.1f} mm")
     else:
         radius = hole_radius * intrinsics[0, 0] / in_camera[2]
-        blurred = cv2.medianBlur(gray, 5)
-        half = int(HOLE_SEARCH_PX + 1.5 * radius)
-        x0, y0 = max(0, int(predicted[0]) - half), max(0, int(predicted[1]) - half)
-        roi = blurred[y0 : int(predicted[1]) + half, x0 : int(predicted[0]) + half]
-        circles = cv2.HoughCircles(roi, cv2.HOUGH_GRADIENT, dp=1, minDist=radius, param1=80, param2=20,
-                                   minRadius=int(radius * 0.8), maxRadius=int(radius * 1.25))  # fmt: skip
-        if circles is None:
-            raise SystemExit(f"hole check: no {2 * hole_radius * 1000:.0f} mm circle near the predicted hole; stopped")
-        circles = circles[0] + [x0, y0, 0]
-        best = min(circles, key=lambda c: float(np.hypot(*(c[:2] - predicted))))
-        if np.hypot(*(best[:2] - predicted)) > HOLE_SEARCH_PX:
-            raise SystemExit(f"hole check: no {2 * hole_radius * 1000:.0f} mm circle near the predicted hole; stopped")
-        px = best[:2]
-        cv2.circle(vis, (int(best[0]), int(best[1])), int(best[2]), (0, 0, 255), 2)
+        mm_per_px = in_camera[2] / intrinsics[0, 0] * 1000.0
+        px = find_round(image, predicted, mm_per_px, hole_radius)
+        if px is not None:
+            cv2.circle(vis, (int(px[0]), int(px[1])), int(radius), (0, 0, 255), 2)
+        else:  # SAM 3 found nothing: the old circle fit
+            blurred = cv2.medianBlur(gray, 5)
+            half = int(HOLE_SEARCH_PX + 1.5 * radius)
+            x0, y0 = max(0, int(predicted[0]) - half), max(0, int(predicted[1]) - half)
+            roi = blurred[y0 : int(predicted[1]) + half, x0 : int(predicted[0]) + half]
+            circles = cv2.HoughCircles(roi, cv2.HOUGH_GRADIENT, dp=1, minDist=radius, param1=80, param2=20,
+                                       minRadius=int(radius * 0.8), maxRadius=int(radius * 1.25))  # fmt: skip
+            if circles is None:
+                raise SystemExit(f"hole check: no {2 * hole_radius * 1000:.0f} mm hole near the predicted hole; stopped")
+            circles = circles[0] + [x0, y0, 0]
+            best = min(circles, key=lambda c: float(np.hypot(*(c[:2] - predicted))))
+            if np.hypot(*(best[:2] - predicted)) > HOLE_SEARCH_PX:
+                raise SystemExit(f"hole check: no {2 * hole_radius * 1000:.0f} mm hole near the predicted hole; stopped")
+            px = best[:2]
+            cv2.circle(vis, (int(best[0]), int(best[1])), int(best[2]), (255, 0, 0), 2)
+            print("[hole check] SAM 3 found no round hole; circle fit used")
     found = back_project(camera_pose, intrinsics, px, centre, normal)
     offset = found - centre
     dashboard.image("robot/wrist", vis)
