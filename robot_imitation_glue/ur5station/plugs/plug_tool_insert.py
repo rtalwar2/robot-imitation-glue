@@ -868,6 +868,25 @@ def verify_hole(ur_left, camera, tcp_to_camera, hole_pose, height, out_dir, log,
     return corrected
 
 
+AFTER_DROP_TYPES = ("white",)  # the black recipes are locked (Raman 2026-12-12)
+AFTER_DROP_HOLE_MM = 4.0  # an empty hole found this close to where it should be: the plug is not on it
+
+
+def hole_still_empty(ur_left, camera, tcp_to_camera, hole_pose, q_ref, out_dir, log, hole_radius):
+    """After the drop: the camera straight above the hole; True if the empty round hole is still visible there."""
+    dashboard.phase("drop", "camera straight above the hole: is the plug on it?")
+    image, camera_pose = look_down(ur_left, camera, tcp_to_camera, hole_pose[:3, 3], CHECK_VIEW_HEIGHT_M, "after_drop",
+                                   out_dir, q_ref)  # fmt: skip
+    intrinsics = np.asarray(camera.intrinsics_matrix())
+    in_camera = np.linalg.inv(camera_pose) @ np.r_[hole_pose[:3, 3], 1.0]
+    predicted = (intrinsics @ in_camera[:3])[:2] / in_camera[2]
+    mm_per_px = in_camera[2] / intrinsics[0, 0] * 1000.0
+    hit = find_round(image, predicted, mm_per_px, hole_radius)
+    off_mm = None if hit is None else float(np.hypot(*(hit - predicted)) * mm_per_px)
+    log["after_drop"] = {"empty_hole_mm": off_mm}
+    return off_mm is not None and off_mm <= AFTER_DROP_HOLE_MM
+
+
 def drop_plug(ur_left, gripper, hole_pose, log):
     dashboard.phase("drop", f"down to {DROP_HEIGHT_M * 1000:.0f} mm above the sheet")
     hover = ur_left.get_tcp_pose()
@@ -1599,6 +1618,12 @@ def main():
                                             args.height, out_dir, log, q_hole, oval=args.type in OVAL_TYPES,
                                             hole_radius=HOLE_RADIUS_BY_TYPE.get(args.type, HOLE_RADIUS_M),
                                             plug_type=args.type)  # fmt: skip
+                    drop_plug(ur_left, gripper, hole_pose, log)
+                    if args.type in AFTER_DROP_TYPES and hole_still_empty(
+                        ur_left, camera, tcp_to_camera, hole_pose, q_hole, out_dir, log,
+                        HOLE_RADIUS_BY_TYPE.get(args.type, HOLE_RADIUS_M),
+                    ):  # fmt: skip
+                        raise PlugLost("the hole is still empty after the drop (the plug fell on the way)")
                     break
                 except PlugLost as lost:
                     log.setdefault("plugs_lost", []).append(str(lost))
@@ -1607,7 +1632,6 @@ def main():
                     dashboard.phase("attention", f"{lost}: back to the tray for another plug")
                     gripper_to(gripper, DROP_OPEN_M)
                     go_home(ur_left)
-            drop_plug(ur_left, gripper, hole_pose, log)
         log["hole_pose_used"] = hole_pose.tolist()
         bar = None
         if args.type in RIB_TYPES and args.bar_check:  # the slot onto the measured bar, not the hole's fitted axis
