@@ -302,3 +302,15 @@ def test_pop_ratio_after_the_drop():
     late = [1460.0 if 11.0 <= t < 11.05 else 100.0 for t in times]
     assert pti.pop_ratio(SimpleNamespace(rms_times=times, rms_history=late), trace) == 1.0  # too late: not this push
     assert pti.pop_ratio(SimpleNamespace(rms_times=[], rms_history=[]), trace) is None
+
+
+def test_few_holes_go_to_the_closer_look(monkeypatch):
+    from robot_imitation_glue.ur5station.plugs import sheet_map
+
+    sheet = sheet_map.load_map()
+    monkeypatch.setattr(sheet_map, "detect", lambda frame: np.zeros((30, 2)))
+    monkeypatch.setattr(sheet_map, "search", lambda *a, **k: [(sheet["nominal"], 1.0)])
+    for inliers, ok, wide in [(8, True, True), (6, False, True), (12, True, False)]:
+        monkeypatch.setattr(sheet_map, "refine", lambda *a, n=inliers: (sheet["nominal"], n, 2.2))
+        found = sheet_map.locate(None, np.eye(4), np.eye(3), sheet)
+        assert (found.pose is not None, found.wide) == (ok, wide), inliers

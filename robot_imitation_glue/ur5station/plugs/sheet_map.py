@@ -30,6 +30,8 @@ GATE_PX = 8.0  # soft-match gate of the fine search
 REFINE_GATES_PX = (8.0, 5.0, 4.0)  # PnP passes on mutual nearest pairs
 MIN_PAIRS = 6  # PnP needs at least this many pairs per pass
 MIN_INLIERS, MAX_RMS_PX = 10, 3.0  # trusted pose (a wrong one had 4-5 inliers, the right ones 15-29, 2026-12-12)
+# fewer holes: only with the closer look's check (panel turned 180 deg: the home view holds 8-13 map holes, run 45-47)
+CHECK_MIN_INLIERS = 7
 CORRECT_MAX_TURN_DEG = 45.0  # the corrections were measured in the usual orientation; turned end for end they hurt
 
 
@@ -213,6 +215,9 @@ def locate(frame, cam_pose, K, sheet=None, wide=True):
                 best = result
         if trusted(*best):
             return SheetPose(best[0], best[1], best[2], len(dets), is_wide, time.time() - t0, dets=dets)
+    if wide and best[0] is not None and best[1] >= CHECK_MIN_INLIERS and best[2] <= MAX_RMS_PX:
+        # wide=True: locate_by_map checks it from close by before anything relies on it
+        return SheetPose(best[0], best[1], best[2], len(dets), True, time.time() - t0, "few holes: check", dets)
     reason = f"{len(dets)} detections, best {best[1]} inliers" + (f", rms {best[2]:.1f} px" if best[2] else "")
     return SheetPose(None, best[1], best[2], len(dets), wide, time.time() - t0, reason, dets)
 
