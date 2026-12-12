@@ -294,8 +294,22 @@ def show_plan_briefly(vis, window_name, seconds):
         cv2.destroyWindow(window_name)
 
 
+WHITE_BOX = (570, 560, 680, 700)  # x0, y0, x1, y1 px between the fingertips
+WHITE_MAX_S, WHITE_MIN_V, WHITE_MIN_SHARE = 110, 110, 0.3  # held white 0.46-0.67 (12-10..12), empty <= 0.18
+
+
+def white_between_fingers(image_bgr):
+    """True if pale pixels fill the box between the fingertips: a white plug (SAM 3 misses it, white run 27)."""
+    x0, y0, x1, y1 = WHITE_BOX
+    hsv = cv2.cvtColor(image_bgr[y0:y1, x0:x1], cv2.COLOR_BGR2HSV)
+    return float(((hsv[..., 1] < WHITE_MAX_S) & (hsv[..., 2] > WHITE_MIN_V)).mean()) >= WHITE_MIN_SHARE
+
+
 def plug_in_gripper(image_bgr, color):
-    """True if a plug fills the space between the fingertips in the wrist image (SAM 3, else by colour)."""
+    """True if a plug fills the space between the fingertips in the wrist image (SAM 3, else by colour; white also
+    by its pale pixels)."""
+    if color == "white" and white_between_fingers(image_bgr):
+        return True
     detector = load_detector()
     if detector is None:
         return plug_in_gripper_by_colour(image_bgr, color)

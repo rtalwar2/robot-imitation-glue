@@ -403,3 +403,14 @@ def test_plug_lost_is_one_class():
     from robot_imitation_glue.ur5station.plugs import plug_tool_insert as pti
 
     assert pti.PlugLost is grasp_plug.PlugLost
+
+
+def test_white_between_fingers():
+    from robot_imitation_glue.ur5station.plugs import grasp_plug
+
+    wood = np.zeros((720, 1280, 3), np.uint8)
+    wood[:] = (40, 80, 140)  # BGR brown
+    assert not grasp_plug.white_between_fingers(wood)
+    held = wood.copy()
+    held[560:700, 570:680] = (215, 220, 225)
+    assert grasp_plug.white_between_fingers(held)

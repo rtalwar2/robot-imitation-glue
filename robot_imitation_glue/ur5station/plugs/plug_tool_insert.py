@@ -828,6 +828,8 @@ def still_held(image, plug_type):
         return float((gray < HELD_DARK_GRAY).mean()) >= HELD_DARK_MIN
     if plug_type != "white":
         return True
+    if grasp_plug.white_between_fingers(image):
+        return True
     from robot_imitation_glue.ur5station.plugs import plug_sam3
 
     x0, y0, x1, y1 = grasp_plug.HELD_ROI

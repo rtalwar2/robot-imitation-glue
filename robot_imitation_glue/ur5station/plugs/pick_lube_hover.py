@@ -50,7 +50,7 @@ REGISTRY_PATH = "outputs/plugs/sheet_holes.json"
 LOG_DIR = "outputs/plugs/runs"
 PLUG_TYPE = "big_round_black"  # plug to pick; --type overrides (--number picks a specific segmented plug)
 LUBRICATE = False  # dip the plug after the pick (--lubricate); off: the plugs are pre-dipped
-GRASP_RETRIES = 3  # pick attempts in total: an unconfirmed hold vote re-grasps from the plate view
+GRASP_RETRIES = 0  # pick attempts in total (0: no limit, Raman 2026-12-12): an unconfirmed hold re-grasps
 TARGET_HOLE = None  # needed only when the type fits several holes (see hover_hole --list); --hole overrides
 
 # ur_left's home: the big tag in view (66 cm), 2026-12-08
@@ -335,16 +335,17 @@ def run_to_hover(ur_left, camera, gripper, setup, args, log, at_home=None, confi
                 else:
                     time.sleep(ASK_LOOK_S)
 
-    for pick_try in range(1, GRASP_RETRIES + 1):
+    pick_try = 0
+    while True:
+        pick_try += 1
         if pick_try > 1:
-            print(f"[pick] grasp {pick_try - 1} left nothing held: picking again "
-                  f"(attempt {pick_try}/{GRASP_RETRIES})")  # fmt: skip
+            print(f"[pick] grasp {pick_try - 1} left nothing held: picking again (attempt {pick_try})")
             dashboard.phase("plan", f"grasp attempt {pick_try - 1} not held: trying again")
             if confirm_phases:
-                wait_enter(f"pick retry {pick_try}/{GRASP_RETRIES} (plate view, then the plan window)")
+                wait_enter(f"pick retry {pick_try} (plate view, then the plan window)")
         held = pick()
         log["pick_attempts"] = pick_try
-        if held is not False:
+        if held is not False or (GRASP_RETRIES and pick_try >= GRASP_RETRIES):
             break
     log["held_confirmed"] = held
     if held is None:
