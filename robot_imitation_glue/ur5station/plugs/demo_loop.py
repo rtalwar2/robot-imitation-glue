@@ -45,6 +45,8 @@ WATCHDOG_S = 300.0  # a run that prints nothing for this long hangs: SIGTERM (it
 TERM_GRACE_S = 30.0
 FAILS_BEFORE_PAUSE, PAUSE_S = 3, 120.0
 TRAY_LOOK_S = 10.0
+RELOOK = "back to the demo for a new look"  # pick_lube_hover --demo: its type is no longer on the tray
+MAX_RELOOKS = 3  # in a row; then it counts as a failed plug (the reason goes on the dashboard)
 TRAY_PHOTOS = 3  # the type is the one seen (sure) in most of these; one photo called a big oval round (plug 3, 2026-12-12)
 
 FINGER_GLOB = "/dev/serial/by-id/usb-Espressif*"  # stable across re-plugs (ttyACM0 may come back as ttyACM1)
@@ -268,9 +270,11 @@ def make_safe(robot, hint):
     width = gripper.get_current_width()
     what = held(width, hint)
     tips = tips_pose(ur)[:3, 3]
-    at_home = np.max(np.abs(ur.get_joint_configuration() - p.pick_lube_hover.LEFT_HOME_JOINTS)) < 0.02
+    q = ur.get_joint_configuration()
+    at_home = np.max(np.abs(q - p.pick_lube_hover.LEFT_HOME_JOINTS)) < 0.02
+    at_plate = np.max(np.abs(q - plate_view_joints())) < 0.02  # a run that found its plug gone stops there
     print(f"[safe] gripper {width * 1000:.1f} mm -> {what}; fingertips z {tips[2] * 1000:.0f} mm, home {at_home}")
-    if what == "empty" and at_home:
+    if what == "empty" and (at_home or at_plate):
         return
     say("recover", {"stick": "putting the stick back", "plug": "putting the plug back on the tray",
                     "empty": "back home"}[what])  # fmt: skip
@@ -355,7 +359,7 @@ def look_at_tray(robot):
     if camera is None:
         return None
     try:
-        say("plate view", "looking at the tray")
+        say("plate view", "looking at the tray (hands off the tray while I look)")
         to_camera = camera_in_tcp()
         looks, problem = [], None
         for _ in range(TRAY_PHOTOS):
@@ -462,7 +466,7 @@ def main():
     Services().start()
     print("[demo] loading SAM 3")
     grasp_plug.load_detector()
-    hint, done, fails, last_reason = None, 0, 0, ""
+    hint, done, fails, last_reason, relooks = None, 0, 0, "", 0
     while not STOP.is_set():
         if fails >= FAILS_BEFORE_PAUSE:
             say("attention", f"{fails} plugs in a row did not finish (last: {last_reason}); trying again in "
@@ -489,6 +493,11 @@ def main():
             ok, reason = False, str(error)
         except Exception as error:  # noqa: BLE001  a crash here must not end the demo
             ok, reason = False, f"{type(error).__name__}: {error}"
+        if not ok and RELOOK in (reason or "") and relooks < MAX_RELOOKS:
+            relooks += 1  # the plug changed between our look and the run's: not a failure, look again
+            say("plate view", "the plug on the tray changed: looking again")
+            continue
+        relooks = 0
         if ok:
             done, fails = done + 1, 0
             say("done", f"plug {done} in, stick back; next plug")
