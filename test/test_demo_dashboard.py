@@ -61,3 +61,23 @@ def test_tof_image():
     tof[0, 0] = np.nan
     img = serve.tof_image(tof)
     assert img.shape == (240, 240, 3) and (img[:30, :30] == (24, 20, 20)).all()  # invalid pixels stay dark
+
+
+def test_run_end_says_why(monkeypatch):
+    import queue
+
+    from robot_imitation_glue.ur5station.plugs import status_bus
+
+    sent = []
+    monkeypatch.setattr(status_bus, "_q", queue.Queue())
+    monkeypatch.setattr(status_bus, "emit", sent.append)
+    cases = [(SystemExit("spread the plugs out a bit and rerun"), False, "spread the plugs out a bit and rerun"),
+             (SystemExit(0), True, None), (ValueError("bad"), False, "crashed: ValueError: bad")]  # fmt: skip
+    for error, ok, reason in cases:
+        try:
+            raise error
+        except BaseException:
+            status_bus.finish()
+        assert sent[-1]["ok"] is ok and sent[-1].get("reason") == reason
+    status_bus.finish()
+    assert sent[-1] == {"kind": "run_end", "ok": True}

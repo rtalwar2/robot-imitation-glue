@@ -116,7 +116,12 @@ def active():
 def finish():
     """Marks the run over (main()'s finally); ok only on a clean return, and gives the queue a moment to drain."""
     if _q is not None:
-        emit({"kind": "run_end", "ok": sys.exc_info()[0] is None})
+        kind, error, _ = sys.exc_info()
+        ok = kind is None or (kind is SystemExit and getattr(error, "code", 1) in (None, 0))
+        ev = {"kind": "run_end", "ok": ok}
+        if not ok and kind is not None:  # the SystemExit text is written for the operator; anything else is a crash
+            ev["reason"] = (str(error) if kind is SystemExit else f"crashed: {kind.__name__}: {error}") or kind.__name__
+        emit(ev)
         for _ in range(20):
             time.sleep(0.1)
             if _q.empty():

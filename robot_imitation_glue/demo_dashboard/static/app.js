@@ -348,8 +348,9 @@ function onBus(ev) {
     return;
   }
   if (ev.kind === "run_end") {
-    setStatus(ev.ok ? "done" : "stopped", ev.ok ? "Done. The plug is seated and the tool is back in its holder." : "The run stopped before finishing.");
-    addLog({ t: ev.t, name: ev.ok ? "run finished" : "run stopped", detail: "" }, ev.ok ? "good" : "bad");
+    const why = ev.reason ? `Stopped: ${ev.reason}` : "The run stopped before finishing.";
+    setStatus(ev.ok ? "done" : "stopped", ev.ok ? "Done. The plug is seated and the tool is back in its holder." : why);
+    addLog({ t: ev.t, name: ev.ok ? "run finished" : "run stopped", detail: ev.reason || "" }, ev.ok ? "good" : "bad");
     return;
   }
   if (ev.kind === "run_lost") {
