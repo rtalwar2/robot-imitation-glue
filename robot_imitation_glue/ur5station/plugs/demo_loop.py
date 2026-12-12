@@ -471,9 +471,7 @@ def main():
                 hint = None
                 if STOP.is_set():
                     break
-                plug_type = look_at_tray(robot)
-                if plug_type is not None:
-                    p.go_home(robot.ur)
+                plug_type = look_at_tray(robot)  # the run starts where this leaves the arm: at the plate view
             if plug_type is None:
                 pause(TRAY_LOOK_S)
                 continue
