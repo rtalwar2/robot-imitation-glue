@@ -285,3 +285,20 @@ def test_closer_look_refines_a_pose_13mm_off():
     got = (pose @ np.append(sheet["holes"][sheet["registry_to_map"][1]], 1.0))[:3]
     assert np.linalg.norm(got - hole) < 0.001  # hole 1 where it really is
     assert not sheet_map.verify_view(image, cam, K, off, sheet, dets=dets[:3])[0]  # too few holes: no match
+
+
+def test_pop_ratio_after_the_drop():
+    from types import SimpleNamespace
+
+    from robot_imitation_glue.ur5station.plugs import plug_tool_insert as pti
+
+    times = list(np.arange(0.0, 12.0, 0.02))
+    quiet = [100.0] * len(times)
+    trace = [[2.0, 3.0], [10.0, 52.0]]  # the push from 2 s, the drop stop at 10 s
+    rec = SimpleNamespace(rms_times=times, rms_history=quiet)
+    assert pti.pop_ratio(rec, trace) == 1.0  # silent
+    popped = [1460.0 if 10.3 <= t < 10.35 else 100.0 for t in times]
+    assert pti.pop_ratio(SimpleNamespace(rms_times=times, rms_history=popped), trace) > 14  # 0.3 s after the stop
+    late = [1460.0 if 11.0 <= t < 11.05 else 100.0 for t in times]
+    assert pti.pop_ratio(SimpleNamespace(rms_times=times, rms_history=late), trace) == 1.0  # too late: not this push
+    assert pti.pop_ratio(SimpleNamespace(rms_times=[], rms_history=[]), trace) is None

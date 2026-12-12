@@ -136,6 +136,9 @@ CLICK_RATIO, CLICK_MIN_RMS = 6.0, 300.0  # mic: 20 ms RMS above this many times 
 # the seat snap (round plug, 2026-12-10: Raman heard it; 49-51 N): the force drops ~3 N while the mic bursts 3.5-5x
 # baseline. Either alone is not enough (mic bursts of 3-3.6x while still pushing; the drop is small)
 FUSED_MIN_N, FUSED_DROP_N, FUSED_PEAK_WINDOW_S = 30.0, 2.0, 0.5  # drop below the peak of the last 0.5 s
+# big oval: the pop comes with the seating drop (-0.02..+0.14 s of the drop cue: runs 41/42/46 at 23/17/19x the
+# quiet level; stops at the force limit 1.5-1.9x): too late to trigger the stop, it confirms it afterwards
+POP_BEFORE_S, POP_AFTER_S = 0.3, 0.6
 FUSED_MIC_RATIO, FUSED_MIC_WINDOW_S = 3.0, 0.4  # a 20 ms mic RMS this many times baseline within the last 0.4 s
 # fused-snap-only, per plug: (fall N below the 0.5 s peak, that peak at least N, travel past the touch m) also means
 # seated. Big round, 2026-12-12 (runs 19-26): it seats at ~10 mm with a 3-4.5 N fall at 24-30 N, below the 30 N gate
@@ -1202,6 +1205,22 @@ def finish_script(hole_pose, rib_axis):
             f"shift {sx * FINISH_SIDE_MM:.2f} {sy * FINISH_SIDE_MM:.2f}"]
 
 
+def pop_ratio(recorder, trace, baseline=None):
+    """The loudest mic RMS from POP_BEFORE_S before to POP_AFTER_S after the push's last sample, over the quiet
+    baseline (SeatCues', else the median before the trace). None without mic data."""
+    times, rms = np.asarray(recorder.rms_times, float), np.asarray(recorder.rms_history, float)
+    if not len(trace) or not len(rms):
+        return None
+    stop, start = float(trace[-1][0]), float(trace[0][0])
+    if not baseline:
+        quiet = rms[times < start]
+        baseline = float(np.median(quiet)) if len(quiet) else None
+    near = rms[(times >= stop - POP_BEFORE_S) & (times <= stop + POP_AFTER_S)]
+    if not baseline or not len(near):
+        return None
+    return float(near.max() / baseline)
+
+
 def push_plug(ur_left, hole_pose, seat_force, reader, out_dir, log, q_ref, rib_axis=None, cues=True, wiggle=None,
               edges=False, sides=False, manual=False, camera=None, align=False, plug=None, finish=False, extra=0.0,
               fused_only=False, plug_type=None, sides_mm=None, sides_always=False):
@@ -1284,6 +1303,7 @@ def push_plug(ur_left, hole_pose, seat_force, reader, out_dir, log, q_ref, rib_a
                             f"peak {extra_peak:.1f} N")  # fmt: skip
             time.sleep(0.5)
     recorder.save(out_dir / "push_sensors.npz", trace)
+    pop = pop_ratio(recorder, trace, seat.baseline if seat is not None else None)
     tip = sheet_holes.height_above_hole(hole_pose, tcp.fingertips(ur_left.get_tcp_pose())[:3, 3]) - tip_offset
     trace = np.array(trace)
     # tip height at the first touch (tool z along -normal: the flange is FLANGE_TO_FINGERTIPS_M + tip_offset above)
@@ -1311,11 +1331,18 @@ def push_plug(ur_left, hole_pose, seat_force, reader, out_dir, log, q_ref, rib_a
         push_sides(ur_left, hole_pose, start, rib_axis, log, seat_force, wiggle)
     # big oval 2026-12-11/12: the centre push ended on the seating drop -> seated by it (33, 36, 41, 42, 46); at the
     # force limit without one -> tilted or part way in (34, 38, 39, 43, 44; 43/44 seated by the first side push)
-    seated = why is not None and why.startswith(("drop", "snap"))
+    # 2026-12-12 (Raman): a drop without a pop still gets the side pushes: a false drop on an
+    # unseated plug must not skip them; a snap carries its own pop
+    seated = why is not None and (why.startswith("snap") or (why.startswith("drop") and pop is not None
+                                                                and pop >= FUSED_MIC_RATIO))  # fmt: skip
+    log["push"]["pop_ratio"] = pop
     log["sides_skipped"] = bool(sides_mm and seated and not sides_always)
+    pop_txt = "no mic data" if pop is None else f"mic {pop:.1f}x"
     if log["sides_skipped"]:
-        dashboard.phase("seat", "seated on the drop: the side pushes are not needed")
-    elif sides_mm:  # straight, no cone, at both ends of the rubber bar (else the hole's x axis)
+        dashboard.phase("seat", f"seated: the drop with a pop ({pop_txt}), the side pushes are not needed")
+    elif sides_mm and why is not None and why.startswith("drop"):
+        dashboard.phase("seat", f"a drop without a pop ({pop_txt}): the side pushes as a check")
+    if sides_mm and not log["sides_skipped"]:  # straight, no cone, both ends of the rubber bar (else the hole's x)
         dashboard.phase("seat", f"side pushes {sides_mm:.0f} mm either side of the centre, straight, up to "
                         f"{FINISH_FINAL_N:.0f} N")  # fmt: skip
         push_sides(ur_left, hole_pose, start, rib_axis if rib_axis is not None else hole_pose[:3, 0], log,
