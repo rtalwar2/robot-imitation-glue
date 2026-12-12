@@ -346,3 +346,17 @@ def test_oval_hole_split_by_a_cable():
     assert np.hypot(*(centre - [200, 200])) < 3 and abs(minor - 20.4) < 1.5 and abs(major - 24.3) < 1.5
     whole = cv2.findContours(big, cv2.RETR_EXTERNAL, cv2.CHAIN_APPROX_NONE)[0]
     assert pti.pick_oval(whole, predicted, mm_per_px, expected) is not None  # the usual, unsplit hole
+
+
+def test_oval_ignores_a_mic_snap():
+    """Run 50: a 2.6 N wobble at 43 N with a background sound; without the mic snap only a 6 N drop stops."""
+    from robot_imitation_glue.ur5station.plugs import plug_tool_insert as pti
+
+    rec = _Recorder()
+    rec.rms_history, rec.rms_times = [100.0] * 30, [0.0] * 30
+    cues = pti.SeatCues(rec, fused_only=True, mic_snap=False)
+    cues.quiet()
+    rec.rms_history.append(460.0)
+    rec.rms_times.append(1.0)
+    assert cues(0.9, 43.0, 0.01) is None and cues(1.0, 40.4, 0.011) is None
+    assert cues(1.1, 37.0, 0.012).startswith("drop")

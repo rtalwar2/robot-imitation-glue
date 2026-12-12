@@ -239,6 +239,7 @@ def locate_by_map(ur_left, camera, setup, log, out_dir, at_home=None):
     from robot_imitation_glue.ur5station.plugs import plug_tool_insert, sheet_map
 
     hole, tcp_to_camera = setup["hole"], setup["tcp_to_camera"]
+    log["closer_look_q_ref"] = None  # set when the arm stays at a passed closer look (the hover goes from there)
     dashboard.phase("sheet", "home, find the panel from its holes")
     ur_left.move_to_joint_configuration(LEFT_HOME_JOINTS, joint_speed=TRANSIT_JOINT_SPEED).wait()
     time.sleep(SETTLE_S)
@@ -274,9 +275,10 @@ def locate_by_map(ur_left, camera, setup, log, out_dir, at_home=None):
         cv2.imwrite(str(out_dir / "sheet_map_verify_found.png"), vis)
         entry["verify"] = {"ok": ok, "text": text, "base_from_sheet": refined.tolist()}
         dashboard.phase("sheet", f"closer look: {text}")
-        ur_left.move_to_joint_configuration(LEFT_HOME_JOINTS, joint_speed=TRANSIT_JOINT_SPEED).wait()
         if not ok:
+            ur_left.move_to_joint_configuration(LEFT_HOME_JOINTS, joint_speed=TRANSIT_JOINT_SPEED).wait()
             return None, f"the closer look did not match the panel ({text})"
+        log["closer_look_q_ref"] = [float(v) for v in q_ref]  # run 50: no trip home and back before the hover
         hole_pose, _ = sheet_map.hole_pose(refined, hole, sheet)  # the closer look's pose is the better one
     return hole_pose, ""
 
@@ -431,7 +433,16 @@ def run_to_hover(ur_left, camera, gripper, setup, args, log, at_home=None, confi
         print("not moving")
         return False
     dashboard.phase("hover", f"move above hole {hole_index}")
-    ur_left.move_to_tcp_pose(target, joint_speed=TRANSIT_JOINT_SPEED).wait()
+    from robot_imitation_glue.ur5station.plugs import plug_tool_insert
+
+    q_ref = log.pop("closer_look_q_ref", None)
+    if q_ref is not None and plug_tool_insert.ik_near(target, q_ref):  # from the closer look, same arm configuration
+        plug_tool_insert.move_near(ur_left, target, q_ref)
+    else:
+        if q_ref is not None:  # no IK near the hole's reference: the usual move, from home
+            ur_left.move_to_joint_configuration(LEFT_HOME_JOINTS, joint_speed=TRANSIT_JOINT_SPEED).wait()
+            target = hover_hole.plan_hover(ur_left, hole, hole_pose, args.height, TRANSIT_JOINT_SPEED)
+        ur_left.move_to_tcp_pose(target, joint_speed=TRANSIT_JOINT_SPEED).wait()
     reached = ur_left.get_tcp_pose()  # flange
     dashboard.phase("hover", f"{np.linalg.norm(reached[:3, 3] - target[:3, 3]) * 1000:.1f} mm from the target")
     log["hole_pose_in_base"] = hole_pose.tolist()

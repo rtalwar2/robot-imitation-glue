@@ -147,6 +147,9 @@ FUSED_MIC_RATIO, FUSED_MIC_WINDOW_S = 3.0, 0.4  # a 20 ms mic RMS this many time
 # seated. Big round, 2026-12-12 (runs 19-26): it seats at ~10 mm with a 3-4.5 N fall at 24-30 N, below the 30 N gate
 # (24 and 26 ground on to the 60 N cap); every run dips 2-3 N at ~7 mm before that, hence the 9 mm
 SEAT_DROP_BY_TYPE = {"big_round_black": (3.0, 22.0, 0.009)}
+# no 2 N + mic snap: the big oval seats on a 6-7 N drop at 52-69 N (runs 33-47); run 50 a background sound with a
+# 2.6 N wobble at 43 N stopped the push early
+NO_MIC_SNAP_TYPES = ("big_oval_black",)
 DROP_ONLY_N = 6.0  # fused-snap-only: this force fall above FUSED_MIN_N also means seated (runs 15/16: real pops 9-14 N, rise ripple <= 2.1 N)
 EXTRA_PUSH_SPEED, EXTRA_PUSH_MAX_N = 0.001, 60.0  # --extra-push: slow, well below the UR protective stop (~69 N)
 GRACE_M = 0.003  # force stops only count after the TCP has moved this far (start-of-motion spike, 2026-12-09)
@@ -315,8 +318,9 @@ class FingerRecorder:
 class SeatCues:
     """The push's stop rule beyond the force limit: snap (force drop), plateau (force stops rising), mic click."""
 
-    def __init__(self, recorder, fused_only=False, seat_drop=None):
+    def __init__(self, recorder, fused_only=False, seat_drop=None, mic_snap=True):
         self.recorder, self.peak, self.baseline = recorder, 0.0, None
+        self.mic_snap = mic_snap  # False: only DROP_ONLY_N stops a fused-snap-only push (NO_MIC_SNAP_TYPES)
         self.fused_only = fused_only  # the pop AND the force drop must come together; the other cues stay off
         self.seat_drop = seat_drop if fused_only else None  # SEAT_DROP_BY_TYPE entry
         self.touch: float | None = None  # push depth (m) of the first FORCE_SAMPLES samples >= PUSH_TOUCH_N in a row
@@ -361,7 +365,7 @@ class SeatCues:
             mic, i = 0.0, len(rec.rms_times) - 1
             while i >= 0 and rec.rms_times[i] >= t - FUSED_MIC_WINDOW_S:
                 mic, i = max(mic, rec.rms_history[i]), i - 1
-            if recent_peak - snap_f >= drop_n and mic >= FUSED_MIC_RATIO * self.baseline:
+            if self.mic_snap and recent_peak - snap_f >= drop_n and mic >= FUSED_MIC_RATIO * self.baseline:
                 return (f"snap: force {recent_peak:.1f} -> {snap_f:.1f} N with a mic burst {mic:.0f} "
                         f"({mic / self.baseline:.1f}x baseline)")  # fmt: skip
             if self.fused_only and recent_peak - snap_f >= DROP_ONLY_N:
@@ -1301,6 +1305,9 @@ def push_plug(ur_left, hole_pose, seat_force, reader, out_dir, log, q_ref, rib_a
     seat_drop = SEAT_DROP_BY_TYPE.get(plug_type) if fused_only else None
     cue_txt = "a seating force drop (6 N, or 2 N together with a mic pop)" if (cues and fused_only) else (
         "a snap, a force plateau or a click" if cues else "nothing but the force limit")  # fmt: skip
+    mic_snap = plug_type not in NO_MIC_SNAP_TYPES
+    if cues and fused_only and not mic_snap:
+        cue_txt = f"a seating force drop of {DROP_ONLY_N:.0f} N (no mic snap for this plug)"
     if cues and seat_drop is not None:
         cue_txt = (f"a seating force drop ({seat_drop[0]:.0f} N once {seat_drop[2] * 1000:.0f} mm past the touch, "
                    f"6 N, or 2 N together with a mic pop)")  # fmt: skip
@@ -1308,7 +1315,7 @@ def push_plug(ur_left, hole_pose, seat_force, reader, out_dir, log, q_ref, rib_a
                     f"{cue_txt}")  # fmt: skip
     with FingerRecorder(reader) as recorder:
         time.sleep(1.0)  # mic baseline before the motion
-        seat = SeatCues(recorder, fused_only=fused_only, seat_drop=seat_drop) if cues else None
+        seat = SeatCues(recorder, fused_only=fused_only, seat_drop=seat_drop, mic_snap=mic_snap) if cues else None
         if wiggle and rib_axis is not None:  # big oval: one continuous motion to the hold (Raman 2026-12-10: rib clicks
             seat = None  # and one-sided snaps stopped it early); ends at the force limit or after WIGGLE_HOLD_S held
         if wiggle:  # (cone half-angle deg, period s)
@@ -1364,7 +1371,8 @@ def push_plug(ur_left, hole_pose, seat_force, reader, out_dir, log, q_ref, rib_a
     log["sides_skipped"] = bool(sides_mm and seated and not sides_always)
     pop_txt = "no mic data" if pop is None else f"mic {pop:.1f}x"
     if log["sides_skipped"]:
-        dashboard.phase("seat", f"seated: the drop with a pop ({pop_txt}), the side pushes are not needed")
+        how = "the snap" if why.startswith("snap") else "the drop with a pop"
+        dashboard.phase("seat", f"seated: {how} ({pop_txt}), the side pushes are not needed")
     elif sides_mm and why is not None and why.startswith("drop"):
         dashboard.phase("seat", f"a drop without a pop ({pop_txt}): the side pushes as a check")
     if sides_mm and not log["sides_skipped"]:  # straight, no cone, both ends of the rubber bar (else the hole's x)
