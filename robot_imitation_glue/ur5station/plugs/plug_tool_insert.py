@@ -1204,7 +1204,7 @@ def finish_script(hole_pose, rib_axis):
 
 def push_plug(ur_left, hole_pose, seat_force, reader, out_dir, log, q_ref, rib_axis=None, cues=True, wiggle=None,
               edges=False, sides=False, manual=False, camera=None, align=False, plug=None, finish=False, extra=0.0,
-              fused_only=False, plug_type=None, sides_mm=None):
+              fused_only=False, plug_type=None, sides_mm=None, sides_always=False):
     dashboard.phase("seat", "tool above the hole")
     tip_offset = TOOL_TIP_BELOW_FINGERTIPS_M
     aim = hole_pose
@@ -1309,7 +1309,13 @@ def push_plug(ur_left, hole_pose, seat_force, reader, out_dir, log, q_ref, rib_a
         if rib_axis is None or not wiggle:
             raise SystemExit("side pushes need the oval's rubber bar (rib_axis) and --wiggle: not run")
         push_sides(ur_left, hole_pose, start, rib_axis, log, seat_force, wiggle)
-    if sides_mm:  # straight, no cone, at both ends of the rubber bar (else the hole's x axis)
+    # big oval 2026-12-11/12: the centre push ended on the seating drop -> seated by it (33, 36, 41, 42, 46); at the
+    # force limit without one -> tilted or part way in (34, 38, 39, 43, 44; 43/44 seated by the first side push)
+    seated = why is not None and why.startswith(("drop", "snap"))
+    log["sides_skipped"] = bool(sides_mm and seated and not sides_always)
+    if log["sides_skipped"]:
+        dashboard.phase("seat", "seated on the drop: the side pushes are not needed")
+    elif sides_mm:  # straight, no cone, at both ends of the rubber bar (else the hole's x axis)
         dashboard.phase("seat", f"side pushes {sides_mm:.0f} mm either side of the centre, straight, up to "
                         f"{FINISH_FINAL_N:.0f} N")  # fmt: skip
         push_sides(ur_left, hole_pose, start, rib_axis if rib_axis is not None else hole_pose[:3, 0], log,
@@ -1359,7 +1365,10 @@ def main():
                         help="after the centre push, push near the plug's border at the 4 ends of its axes (oval)")
     parser.add_argument("--sides-mm", type=float, default=None, metavar="MM",
                         help="after the straight centre push, straight pushes (no cone) MM either side of the centre "
-                             f"along the rubber bar, up to {FINISH_FINAL_N:.0f} N (big oval)")  # fmt: skip
+                             f"along the rubber bar, up to {FINISH_FINAL_N:.0f} N (big oval); skipped when the centre "
+                             "push stopped on the seating drop (--sides-always: anyway)")  # fmt: skip
+    parser.add_argument("--sides-always", action="store_true",
+                        help="--sides-mm also after a centre push that stopped on the seating drop")
     parser.add_argument("--side-push", action="store_true",
                         help="after the centre push, the same wiggle push at both ends of the rubber bar (big oval)")
     parser.add_argument("--rerun", action=argparse.BooleanOptionalAction, default=True)
@@ -1523,6 +1532,7 @@ def main():
                   wiggle=args.wiggle, edges=args.edge_push,
                   sides=args.side_push, manual=args.manual_push, camera=camera, align=args.align_push, plug=plug,
                   finish=args.finish_sides, extra=args.extra_push / 1000, sides_mm=args.sides_mm,
+                  sides_always=args.sides_always,
                   fused_only=args.fused_snap_only, plug_type=args.type)  # fmt: skip
         dashboard.phase("seat", "camera straight above the hole")
         look_down(ur_left, camera, tcp_to_camera, hole_pose[:3, 3], CHECK_VIEW_HEIGHT_M, "after_push", out_dir, q_hole)
