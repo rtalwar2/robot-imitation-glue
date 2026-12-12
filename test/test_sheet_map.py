@@ -196,3 +196,23 @@ def test_ik_near_wraps_joint_angles():
     far = q.copy()
     far[1] += 1.5
     assert not pti.ik_near(target, far)
+
+
+def test_big_round_seat_drop_after_the_travel_only():
+    from robot_imitation_glue.ur5station.plugs import plug_tool_insert as pti
+
+    def push(seat_drop):
+        cues = pti.SeatCues(_Recorder(), fused_only=True, seat_drop=seat_drop)
+        for i in range(400):  # 1 mm/s... touch at 2 mm, 3 N/mm; a 2.5 N dip at 7 mm past the touch; 4 N at 10 mm
+            t, depth = i * 0.03, 0.002 + i * 0.00003
+            past = (depth - 0.002) * 1000
+            f = 0.5 if past <= 0 else min(3.0 * past, 27.0)
+            f -= 2.5 if 7.0 < past < 7.3 else 4.0 if past >= 10.0 else 0.0
+            why = cues(t, f, depth)
+            if why:
+                return past, why
+        return None, None
+
+    past, why = push(pti.SEAT_DROP_BY_TYPE["big_round_black"])
+    assert why and why.startswith("drop") and 10.0 <= past < 10.5
+    assert push(None) == (None, None)  # other plug types: peak below 30 N, no cue

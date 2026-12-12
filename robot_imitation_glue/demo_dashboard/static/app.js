@@ -75,8 +75,8 @@ function onPhase(ev) {
   renderSteps();
   const st = STEPS[S.currentStep] || { name: ev.name };
   setStatus("running", `Step ${S.currentStep + 1}/9 · ${st.name} — ${ev.detail || st.sub}`);
-  const cue = ev.name === "seat" && /snap|plateau|click/i.test(ev.detail || "");
-  if (cue) S.marks.push({ t: ev.t, label: (ev.detail.match(/snap|plateau|click/i) || ["?"])[0] });
+  const cue = ev.name === "seat" && /snap|plateau|click|drop:/i.test(ev.detail || "");
+  if (cue) S.marks.push({ t: ev.t, label: (ev.detail.match(/snap|plateau|click|drop/i) || ["?"])[0] });
   addLog(ev, cue ? "cue" : ev.name === "done" ? "good" : "");
   chartDirty = true;
 }

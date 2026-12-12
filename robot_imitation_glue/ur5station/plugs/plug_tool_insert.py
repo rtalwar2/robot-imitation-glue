@@ -137,6 +137,10 @@ CLICK_RATIO, CLICK_MIN_RMS = 6.0, 300.0  # mic: 20 ms RMS above this many times 
 # baseline. Either alone is not enough (mic bursts of 3-3.6x while still pushing; the drop is small)
 FUSED_MIN_N, FUSED_DROP_N, FUSED_PEAK_WINDOW_S = 30.0, 2.0, 0.5  # drop below the peak of the last 0.5 s
 FUSED_MIC_RATIO, FUSED_MIC_WINDOW_S = 3.0, 0.4  # a 20 ms mic RMS this many times baseline within the last 0.4 s
+# fused-snap-only, per plug: (fall N below the 0.5 s peak, that peak at least N, travel past the touch m) also means
+# seated. Big round, 2026-12-12 (runs 19-26): it seats at ~10 mm with a 3-4.5 N fall at 24-30 N, below the 30 N gate
+# (24 and 26 ground on to the 60 N cap); every run dips 2-3 N at ~7 mm before that, hence the 9 mm
+SEAT_DROP_BY_TYPE = {"big_round_black": (3.0, 22.0, 0.009)}
 DROP_ONLY_N = 6.0  # fused-snap-only: this force fall above FUSED_MIN_N also means seated (runs 15/16: real pops 9-14 N, rise ripple <= 2.1 N)
 EXTRA_PUSH_SPEED, EXTRA_PUSH_MAX_N = 0.001, 60.0  # --extra-push: slow, well below the UR protective stop (~69 N)
 GRACE_M = 0.003  # force stops only count after the TCP has moved this far (start-of-motion spike, 2026-12-09)
@@ -206,6 +210,9 @@ def guarded_linear(ur_left, target, speed, max_n, taxel_floor=None, reader=None,
             if trace is not None:
                 trace.append((time.time(), f, *xyz, *wrench))
             if depth < grace:
+                observe = getattr(seat, "observe", None)  # SeatCues: the touch can come within the grace
+                if observe is not None:
+                    observe(depth, f)
                 time.sleep(0.004)
                 continue
             peak = max(peak, f)
@@ -302,12 +309,23 @@ class FingerRecorder:
 class SeatCues:
     """The push's stop rule beyond the force limit: snap (force drop), plateau (force stops rising), mic click."""
 
-    def __init__(self, recorder, fused_only=False):
+    def __init__(self, recorder, fused_only=False, seat_drop=None):
         self.recorder, self.peak, self.baseline = recorder, 0.0, None
         self.fused_only = fused_only  # the pop AND the force drop must come together; the other cues stay off
+        self.seat_drop = seat_drop if fused_only else None  # SEAT_DROP_BY_TYPE entry
+        self.touch: float | None = None  # push depth (m) of the first FORCE_SAMPLES samples >= PUSH_TOUCH_N in a row
+        self.touching, self.touch_candidate = 0, 0.0
         self.history: list[tuple[float, float]] = []  # (depth, |F|)
         self.plateau_on = True
         self.forces: deque[tuple[float, float]] = deque()  # (t, |F|) of the last FUSED_PEAK_WINDOW_S
+
+    def observe(self, depth, f):
+        """Every sample, also within guarded_linear's grace: where the stick touched the plug."""
+        self.touching = self.touching + 1 if f >= PUSH_TOUCH_N else 0
+        if self.touch is None and self.touching == 1:
+            self.touch_candidate = depth
+        if self.touch is None and self.touching >= FORCE_SAMPLES:
+            self.touch = self.touch_candidate
 
     def quiet(self):
         """Before contact: the mic baseline."""
@@ -317,6 +335,7 @@ class SeatCues:
     def __call__(self, t, f, depth, raw=None):
         """`raw`: the unsmoothed |F| when `f` is averaged (wiggle): the fused snap uses it, with WIGGLE_SNAP_DROP_N."""
         rec = self.recorder
+        self.observe(depth, f)
         self.peak = max(self.peak, f)
         self.history.append((depth, f))
         snap_f, drop_n = (f, FUSED_DROP_N) if raw is None else (raw, WIGGLE_SNAP_DROP_N)
@@ -326,6 +345,11 @@ class SeatCues:
         if f < PUSH_TOUCH_N:
             self.quiet()
         recent_peak = max(g for _, g in self.forces)
+        if self.seat_drop is not None and self.touch is not None:
+            fall, min_peak, travel = self.seat_drop
+            past = depth - self.touch
+            if recent_peak >= min_peak and past >= travel and recent_peak - snap_f >= fall:
+                return f"drop: force {recent_peak:.1f} -> {snap_f:.1f} N, {past * 1000:.1f} mm past the touch (seated)"
         # the gate is the 0.5 s peak, not the sample: the pop's own fall below 30 N may not disarm the cue
         if recent_peak >= FUSED_MIN_N and self.baseline is not None:
             mic, i = 0.0, len(rec.rms_times) - 1
@@ -1175,7 +1199,7 @@ def finish_script(hole_pose, rib_axis):
 
 def push_plug(ur_left, hole_pose, seat_force, reader, out_dir, log, q_ref, rib_axis=None, cues=True, wiggle=None,
               edges=False, sides=False, manual=False, camera=None, align=False, plug=None, finish=False, extra=0.0,
-              fused_only=False):
+              fused_only=False, plug_type=None):
     dashboard.phase("seat", "tool above the hole")
     tip_offset = TOOL_TIP_BELOW_FINGERTIPS_M
     aim = hole_pose
@@ -1231,7 +1255,7 @@ def push_plug(ur_left, hole_pose, seat_force, reader, out_dir, log, q_ref, rib_a
                     f"{cue_txt}")  # fmt: skip
     with FingerRecorder(reader) as recorder:
         time.sleep(1.0)  # mic baseline before the motion
-        seat = SeatCues(recorder, fused_only=fused_only) if cues else None
+        seat = SeatCues(recorder, fused_only=fused_only, seat_drop=SEAT_DROP_BY_TYPE.get(plug_type)) if cues else None
         if wiggle and rib_axis is not None:  # big oval: one continuous motion to the hold (Raman 2026-12-10: rib clicks
             seat = None  # and one-sided snaps stopped it early); ends at the force limit or after WIGGLE_HOLD_S held
         if wiggle:  # (cone half-angle deg, period s)
@@ -1478,7 +1502,7 @@ def main():
                   wiggle=args.wiggle, edges=args.edge_push,
                   sides=args.side_push, manual=args.manual_push, camera=camera, align=args.align_push, plug=plug,
                   finish=args.finish_sides, extra=args.extra_push / 1000,
-                  fused_only=args.fused_snap_only)  # fmt: skip
+                  fused_only=args.fused_snap_only, plug_type=args.type)  # fmt: skip
         dashboard.phase("seat", "camera straight above the hole")
         look_down(ur_left, camera, tcp_to_camera, hole_pose[:3, 3], CHECK_VIEW_HEIGHT_M, "after_push", out_dir, q_hole)
         go_home(ur_left)
