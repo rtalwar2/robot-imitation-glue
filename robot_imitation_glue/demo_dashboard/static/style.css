@@ -50,6 +50,7 @@ h1 { font-size: 26px; font-weight: 700; letter-spacing: .3px; }
 body.running .pill { background: rgba(61, 214, 140, .15); color: var(--green); border-color: var(--green); animation: pulse 2s infinite; }
 body.done .pill { background: rgba(76, 201, 240, .14); color: var(--blue); border-color: var(--blue); animation: none; }
 body.stopped .pill { background: rgba(255, 93, 93, .16); color: var(--red); border-color: var(--red); animation: none; }
+body.waiting .pill { background: rgba(255, 183, 3, .16); color: var(--amber); border-color: var(--amber); animation: pulse 1s infinite; }
 @keyframes pulse { 50% { box-shadow: 0 0 0 8px rgba(61, 214, 140, .07); } }
 
 /* step tracker */
@@ -67,6 +68,7 @@ body.stopped .pill { background: rgba(255, 93, 93, .16); color: var(--red); bord
 #action { font-size: 22px; font-weight: 600; color: var(--blue); min-height: 30px; padding-left: 2px; }
 body.done #action { color: var(--green); }
 body.stopped #action { color: var(--red); }
+body.waiting #action { color: var(--amber); }
 
 /* main grid */
 main { display: grid; grid-template-columns: 1.45fr .78fr .78fr; gap: 10px; min-height: 0; }

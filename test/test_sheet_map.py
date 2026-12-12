@@ -1,4 +1,4 @@
-"""sheet_map on synthetic detections, the hole reference by position and the seat cue window."""
+"""The tag-free sheet pose (sheet_map) on synthetic detections, the hole reference by position and the seat cue window."""
 
 import numpy as np
 import pytest
@@ -132,3 +132,55 @@ def test_drop_cue_window_is_bounded_and_fires_on_the_drop():
     assert len(cues.forces) <= int(pti.FUSED_PEAK_WINDOW_S / 0.01) + 2
     why = cues(t + 0.01, 40.0 - pti.DROP_ONLY_N - 0.5, 0.03)
     assert why is not None and why.startswith("drop")
+
+
+class _Arm:
+    def __init__(self):
+        self.moves = []
+
+    def get_tcp_pose(self):
+        return np.eye(4)
+
+    def move_to_tcp_pose(self, pose, joint_speed=None):
+        self.moves.append(pose)
+        return self
+
+    def wait(self):
+        return True
+
+
+def _hover_run(monkeypatch, results):
+    import argparse
+
+    from robot_imitation_glue.ur5station.plugs import dashboard, grasp_plug, hover_hole, pick_lube_hover
+
+    phases = []
+    monkeypatch.setattr(dashboard, "phase", lambda name, detail="": phases.append((name, detail)))
+    monkeypatch.setattr(grasp_plug, "pick", lambda *a, **k: True)
+    monkeypatch.setattr(hover_hole, "plan_hover", lambda *a, **k: np.eye(4))
+    monkeypatch.setattr(pick_lube_hover, "SHEET_WAIT_S", 0.0)
+    calls = iter(results)
+    monkeypatch.setattr(pick_lube_hover, "locate_by_map", lambda *a, **k: next(calls))
+    args = argparse.Namespace(type="big_round_black", height=0.1, lubricate=False, sheet_pose="map", number=None,
+                              lift_black=0.0, lift_white=0.0)  # fmt: skip
+    setup = {"hole": {"index": 4}, "tcp_to_camera": np.eye(4), "plate_view_joints": np.zeros(6)}
+    arm, log = _Arm(), {}
+    ok = pick_lube_hover.run_to_hover(arm, None, None, setup, args, log, confirm_phases=False, out_dir="/tmp/x")
+    return ok, phases, arm, log
+
+
+def test_panel_not_found_asks_on_the_dashboard_and_looks_again(monkeypatch):
+    ok, phases, arm, log = _hover_run(monkeypatch, [(None, "panel not found"), (None, "panel not found"),
+                                                     (np.eye(4), "")])  # fmt: skip
+    assert ok and len(arm.moves) == 1
+    assert [n for n, _ in phases].count("attention") == 2
+    assert "move the panel" in dict(phases)["attention"]
+    assert len(log["sheet_asks"]) == 2
+
+
+def test_panel_never_found_stops_with_the_plug_held(monkeypatch):
+    from robot_imitation_glue.ur5station.plugs import pick_lube_hover
+
+    ok, phases, arm, _ = _hover_run(monkeypatch, [(None, "panel not found")] * (pick_lube_hover.SHEET_ASKS + 1))
+    assert not ok and not arm.moves
+    assert phases[-1][0] == "stopped"

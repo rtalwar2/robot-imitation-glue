@@ -21,10 +21,10 @@ Phases, each waiting for Enter (q aborts) before the arm moves:
    total), hold LUBE_DWELL_S, go straight back up to the lubricant pose. A contact
    deeper than LUBE_MAX_DESCENT_M below the start stops the script there (after going back up).
 3. Find the sheet: joint move to LEFT_HOME_JOINTS, find the panel from its holes (sheet_map, --sheet-pose map;
-   a pose from the wide search is checked from 0.40 m first). If that fails, look for the big tag (N frames, as in
-   register_holes); a rejected capture is first retried from probed poses (tag_probe_poses: yaw about the tool z,
-   lower toward the sheet), then the recorded viewpoints (save_pose.py viewpoint) are visited in order until it is
-   found. If none works,
+   a pose from the wide search is checked from 0.40 m first; not found: the dashboard asks to move the panel and it
+   looks again). --sheet-pose tag: look for the big tag (N frames, as in register_holes); a rejected capture is
+   first retried from probed poses (tag_probe_poses: yaw about the tool z, lower toward the sheet), then the
+   recorded viewpoints (save_pose.py viewpoint) are visited in order until it is found. If none works,
    the hover_hole localisation window opens (g freedrive, b capture). The holes are drawn where they now are, the
    target in yellow: Enter accepts.
 4. Hover: HOVER_HEIGHT_M above the target hole along its normal, keeping the gripper's yaw (hover_hole.plan_hover:
@@ -66,6 +66,8 @@ LUBE_MAX_DESCENT_M = 0.22  # contact further below the lubricant pose than this:
 LUBE_RETREAT_SPEED = 0.02  # m/s, straight back up to the lubricant pose
 HOVER_HEIGHT_M = hover_hole.HOVER_HEIGHT_M
 SETTLE_S = 0.5  # wait after arriving at a viewpoint before looking for the tag
+# panel not found from its holes or its hole out of reach: a dashboard request to move the panel, then look again
+SHEET_WAIT_S, SHEET_ASKS = 15.0, 8  # (~2 min, then the run stops with the plug still in the gripper)
 # tag search probes (run 32, 2026-12-11: a noisy capture at home aborted the run after in-place retries only):
 # after a rejected capture, retry from a couple of slightly moved/rotated views before the next viewpoint
 TAG_PROBE_YAW_DEG, TAG_PROBE_LOWER_M, TAG_PROBE_SPEED = 15.0, 0.06, 0.05
@@ -195,7 +197,7 @@ def add_arguments(parser, plug_type=PLUG_TYPE, target_hole=TARGET_HOLE, lubricat
     )  # fmt: skip
     parser.add_argument(
         "--sheet-pose", choices=("map", "tag"), default="map",
-        help="map: the panel from its holes (sheet_map), the big tag search only if that fails; tag: the tag only",
+        help="map: the panel from its holes (sheet_map; not found: ask to move it, look again); tag: the big tag",
     )  # fmt: skip
 
 
@@ -230,7 +232,7 @@ def load_setup(args):
 def locate_by_map(ur_left, camera, setup, log, out_dir, at_home=None):
     """Phase 3 without the tag: at home, the panel's pose from its holes (sheet_map). A pose from the wide search (the
     panel moved far or turned) is first checked from 0.40 m above the target hole. Returns the target hole's base pose,
-    or None (the tag search then runs)."""
+    or None and the reason."""
     from robot_imitation_glue.ur5station.plugs import plug_tool_insert, sheet_map
 
     hole, tcp_to_camera = setup["hole"], setup["tcp_to_camera"]
@@ -252,8 +254,7 @@ def locate_by_map(ur_left, camera, setup, log, out_dir, at_home=None):
              "wide": found.wide, "seconds": found.seconds, "reason": found.reason}  # fmt: skip
     log["sheet_map"] = entry
     if not found.ok:
-        dashboard.phase("sheet", f"not found from the holes ({found.reason}): the big tag instead")
-        return None
+        return None, f"panel not found from its holes ({found.reason})"
     hole_pose, corrected = sheet_map.hole_pose(found.pose, hole, sheet)
     entry.update({"base_from_sheet": found.pose.tolist(), "corrected": corrected,
                   "turn_deg": sheet_map.turn_deg(found.pose, sheet["nominal"])})  # fmt: skip
@@ -269,11 +270,11 @@ def locate_by_map(ur_left, camera, setup, log, out_dir, at_home=None):
         ok, text, vis = sheet_map.verify_view(image, view_pose, K, found.pose, sheet)
         cv2.imwrite(str(out_dir / "sheet_map_verify_found.png"), vis)
         entry["verify"] = {"ok": ok, "text": text}
-        dashboard.phase("sheet", f"closer look: {text}" + ("" if ok else ": not trusted, the big tag instead"))
+        dashboard.phase("sheet", f"closer look: {text}")
         ur_left.move_to_joint_configuration(LEFT_HOME_JOINTS, joint_speed=TRANSIT_JOINT_SPEED).wait()
         if not ok:
-            return None
-    return hole_pose
+            return None, f"the closer look did not match the panel ({text})"
+    return hole_pose, ""
 
 
 def run_to_hover(ur_left, camera, gripper, setup, args, log, at_home=None, confirm_phases=True, finger=None,
@@ -285,7 +286,8 @@ def run_to_hover(ur_left, camera, gripper, setup, args, log, at_home=None, confi
     unconfirmed hold, a tag that is not found and an unreachable hover still ask. Returns True when ur_left hovers above the hole holding the plug, False if the
     operator stopped before that (the arm then stays where it is). `finger`: a finger_ipc.FingerReader for the hold vote
     (camera + taxels + mic); without it the camera decides alone. The sheet: from its holes (--sheet-pose map,
-    locate_by_map), else the big tag (find_sheet). `out_dir`: where the sheet images go."""
+    locate_by_map; not found or out of reach: a dashboard request to move the panel, SHEET_WAIT_S, look again) or
+    the big tag (--sheet-pose tag, find_sheet). `out_dir`: where the sheet images go."""
     hole, hole_index, tcp_to_camera = setup["hole"], setup["hole"]["index"], setup["tcp_to_camera"]
     log.update({"plug_type": args.type, "target_hole": hole_index, "hover_height_m": args.height})
 
@@ -332,11 +334,33 @@ def run_to_hover(ur_left, camera, gripper, setup, args, log, at_home=None, confi
         wait_enter("phase 3/4: go home and look for the big tag")
     log["unreachable_attempts"] = []
     out_dir = Path(out_dir) if out_dir is not None else Path(LOG_DIR) / time.strftime("%Y%m%d_%H%M%S")
+    by_map = getattr(args, "sheet_pose", "map") == "map"
+    asks = []
+
+    def ask(problem):
+        """The panel has to move: say so on the dashboard, wait (or Enter at a terminal). False: asked too often."""
+        asks.append(problem)
+        log["sheet_asks"] = asks
+        print(f"[sheet] {problem}")
+        if len(asks) > SHEET_ASKS:
+            dashboard.phase("stopped", f"{problem}; asked {SHEET_ASKS} times, the plug stays in the gripper")
+            return False
+        dashboard.phase("attention", f"{problem}. Please move the panel a little; looking again in "
+                        f"{SHEET_WAIT_S:.0f} s")  # fmt: skip
+        if confirm_phases:
+            wait_enter("panel moved: look again")
+        else:
+            time.sleep(SHEET_WAIT_S)
+        return True
+
     while True:
-        hole_pose = None
-        if getattr(args, "sheet_pose", "map") == "map":
-            hole_pose = locate_by_map(ur_left, camera, setup, log, out_dir, at_home=at_home)
-        if hole_pose is None:
+        if by_map:
+            hole_pose, problem = locate_by_map(ur_left, camera, setup, log, out_dir, at_home=at_home)
+            if hole_pose is None:
+                if not ask(problem):
+                    return False
+                continue
+        else:
             dashboard.phase("tag search", "home, find the big tag")
             big_pose = find_sheet(
                 ur_left, camera, setup["registry"], tcp_to_camera, setup["viewpoints"], hole_index, at_home=at_home,
@@ -356,6 +380,10 @@ def run_to_hover(ur_left, camera, gripper, setup, args, log, at_home=None, confi
         except hover_hole.HoverUnreachable as error:
             reach = float(np.linalg.norm(hole_pose[:2, 3]))
             log["unreachable_attempts"].append({"hole_pose_in_base": hole_pose.tolist(), "reason": str(error)})
+            if by_map:
+                if not ask(f"hole {hole_index} is out of reach ({reach * 100:.0f} cm from the robot): move it closer"):
+                    return False
+                continue
             print(
                 f"\n[hover] hole {hole_index} cannot be reached: {error}. It is {reach * 100:.0f} cm from the "
                 f"robot base horizontally (a UR5e reaches ~85 cm, less for a hover above it). Move the metal "

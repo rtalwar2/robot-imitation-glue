@@ -5,7 +5,7 @@ const $ = (id) => document.getElementById(id);
 const STEPS = [
   { key: "plan", name: "Find a plug", sub: "look at the tray, plan the grasp" },
   { key: "pick", name: "Pick the plug", sub: "descend until touch, grip lightly, check the hold with three senses" },
-  { key: "move", name: "Move to the car frame", sub: "find the marker, hover above the hole" },
+  { key: "move", name: "Move to the car frame", sub: "find the frame from its holes, hover above the hole" },
   { key: "hole", name: "Check the hole", sub: "look straight down and find the real hole" },
   { key: "drop", name: "Place the plug", sub: "set the plug on the hole, 6 mm above the sheet" },
   { key: "pose", name: "Measure the plug", sub: "two oblique views: how does the plug lie?" },
@@ -15,7 +15,7 @@ const STEPS = [
 ];
 const PHASE_STEP = {
   "plate view": 0, plan: 0, grasp: 1, "hold check": 1, release: 1, handover: 1,
-  transit: 2, lubricate: 2, "tag search": 2, hover: 2, "hole check": 3, drop: 4,
+  transit: 2, lubricate: 2, "tag search": 2, sheet: 2, hover: 2, "hole check": 3, drop: 4,
   "plug pose": 5, tool: 6, seat: 7, resume: 7, "tool back": 8, done: 8,
 };
 const PLUG_LABEL = {
@@ -51,7 +51,8 @@ function renderSteps() {
 
 function setStatus(status, text) {
   document.body.className = status;
-  $("runpill").textContent = status === "standby" ? "Standby" : status === "running" ? "Running" : status === "done" ? "Run complete" : "Stopped";
+  $("runpill").textContent =
+    { standby: "Standby", running: "Running", waiting: "Needs a hand", done: "Run complete" }[status] || "Stopped";
   if (text !== undefined) $("actiontext").textContent = text;
 }
 
@@ -62,6 +63,11 @@ function stepOf(name) {
 function onPhase(ev) {
   if (ev.name === "stopped") {
     setStatus("stopped", "Stopped: " + ev.detail);
+    addLog(ev, "bad");
+    return;
+  }
+  if (ev.name === "attention") {
+    setStatus("waiting", ev.detail);
     addLog(ev, "bad");
     return;
   }
