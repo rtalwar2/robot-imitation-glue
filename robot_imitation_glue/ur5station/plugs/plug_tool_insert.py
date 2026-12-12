@@ -994,7 +994,8 @@ def push_edges(ur_left, hole_pose, start, rib_axis, log):
 def push_sides(ur_left, hole_pose, start, rib_axis, log, seat_force, wiggle, offset=SIDE_OFFSET_M,
                from_n=WIGGLE_FROM_N_RIB):
     """The centre push's wiggle push (to WIGGLE_FROM_N_RIB straight, then the wiggle and the hold) at both ends of the
-    rubber bar, SIDE_OFFSET_M from the centre along the short axis; up to EDGE_LIFT_M between them."""
+    rubber bar, SIDE_OFFSET_M from the centre along the short axis; up to EDGE_LIFT_M between them. `wiggle` None: a
+    straight push to `seat_force` instead (--sides-mm)."""
     normal = hole_pose[:3, 2] / np.linalg.norm(hole_pose[:3, 2])
     short = rib_axis - (rib_axis @ normal) * normal
     short /= np.linalg.norm(short)
@@ -1007,8 +1008,12 @@ def push_sides(ur_left, hole_pose, start, rib_axis, log, seat_force, wiggle, off
         high = along_normal(above, hole_pose, -(PUSH_START_M - EDGE_LIFT_M))
         move_direct(ur_left, tcp.flange(high))
         move_direct(ur_left, tcp.flange(low))
-        why, peak = guarded_wiggle(ur_left, low, normal, tip_offset, PUSH_MAX_TRAVEL_M, PUSH_SPEED, seat_force,
-                                   wiggle[0], wiggle[1], wiggle_from_n=from_n)  # fmt: skip
+        if wiggle is None:
+            end = tcp.flange(along_normal(low, hole_pose, -PUSH_MAX_TRAVEL_M))
+            why, peak = guarded_linear(ur_left, end, PUSH_SPEED, seat_force)
+        else:
+            why, peak = guarded_wiggle(ur_left, low, normal, tip_offset, PUSH_MAX_TRAVEL_M, PUSH_SPEED, seat_force,
+                                       wiggle[0], wiggle[1], wiggle_from_n=from_n)  # fmt: skip
         tip = sheet_holes.height_above_hole(hole_pose, tcp.fingertips(ur_left.get_tcp_pose())[:3, 3]) - tip_offset
         dashboard.phase("seat", f"{name}: {why or 'travel limit'}, tip at {tip * 1000:.1f} mm, peak {peak:.1f} N")
         log["sides"].append({"side": name, "stop": why, "peak_n": peak, "tip_above_sheet_m": tip})
@@ -1199,7 +1204,7 @@ def finish_script(hole_pose, rib_axis):
 
 def push_plug(ur_left, hole_pose, seat_force, reader, out_dir, log, q_ref, rib_axis=None, cues=True, wiggle=None,
               edges=False, sides=False, manual=False, camera=None, align=False, plug=None, finish=False, extra=0.0,
-              fused_only=False, plug_type=None):
+              fused_only=False, plug_type=None, sides_mm=None):
     dashboard.phase("seat", "tool above the hole")
     tip_offset = TOOL_TIP_BELOW_FINGERTIPS_M
     aim = hole_pose
@@ -1304,6 +1309,11 @@ def push_plug(ur_left, hole_pose, seat_force, reader, out_dir, log, q_ref, rib_a
         if rib_axis is None or not wiggle:
             raise SystemExit("side pushes need the oval's rubber bar (rib_axis) and --wiggle: not run")
         push_sides(ur_left, hole_pose, start, rib_axis, log, seat_force, wiggle)
+    if sides_mm:  # straight, no cone, at both ends of the rubber bar (else the hole's x axis)
+        dashboard.phase("seat", f"side pushes {sides_mm:.0f} mm either side of the centre, straight, up to "
+                        f"{FINISH_FINAL_N:.0f} N")  # fmt: skip
+        push_sides(ur_left, hole_pose, start, rib_axis if rib_axis is not None else hole_pose[:3, 0], log,
+                   FINISH_FINAL_N, None, offset=sides_mm / 1000)  # fmt: skip
 
 
 def return_tool(ur_left, gripper, flap_z, xy, deg, log):
@@ -1347,6 +1357,9 @@ def main():
                         help="after the push stops, push MM further at 1 mm/s, capped at 60 N (straight/wiggle push)")
     parser.add_argument("--edge-push", action="store_true",
                         help="after the centre push, push near the plug's border at the 4 ends of its axes (oval)")
+    parser.add_argument("--sides-mm", type=float, default=None, metavar="MM",
+                        help="after the straight centre push, straight pushes (no cone) MM either side of the centre "
+                             f"along the rubber bar, up to {FINISH_FINAL_N:.0f} N (big oval)")  # fmt: skip
     parser.add_argument("--side-push", action="store_true",
                         help="after the centre push, the same wiggle push at both ends of the rubber bar (big oval)")
     parser.add_argument("--rerun", action=argparse.BooleanOptionalAction, default=True)
@@ -1509,7 +1522,7 @@ def main():
         push_plug(ur_left, hole_pose, args.seat_force, reader, out_dir, log, q_hole, rib_axis=rib, cues=args.seat_cues,
                   wiggle=args.wiggle, edges=args.edge_push,
                   sides=args.side_push, manual=args.manual_push, camera=camera, align=args.align_push, plug=plug,
-                  finish=args.finish_sides, extra=args.extra_push / 1000,
+                  finish=args.finish_sides, extra=args.extra_push / 1000, sides_mm=args.sides_mm,
                   fused_only=args.fused_snap_only, plug_type=args.type)  # fmt: skip
         dashboard.phase("seat", "camera straight above the hole")
         look_down(ur_left, camera, tcp_to_camera, hole_pose[:3, 3], CHECK_VIEW_HEIGHT_M, "after_push", out_dir, q_hole)
