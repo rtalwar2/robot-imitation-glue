@@ -65,13 +65,6 @@ class HoldSensors:
         if k:
             self.mic_rms = float(np.sqrt((audio[:, : k * MIC_WIN].reshape(2, k, MIC_WIN) ** 2).mean(axis=2)).max())
 
-    def taxels_held(self):
-        """The taxel vote again, later (a still pose): True/False, or None without a stream or an in-air reading."""
-        now = self._taxels()
-        if now is None or self.air is None:
-            return None
-        return float(np.max(np.abs(now - self.air))) > TAXEL_HELD
-
     def vote(self, camera_held):
         """(held, details): weighted vote, the camera counts twice (Raman 2026-12-10: the taxels missed held white
         plugs); held when at least half the weight says so: the camera alone suffices, else taxels and mic both."""

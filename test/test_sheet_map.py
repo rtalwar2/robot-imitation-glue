@@ -398,21 +398,8 @@ def test_gripper_log(tmp_path):
     assert data["phase"][0] == "hover: move above hole 1"
 
 
-def test_white_plug_lost_needs_camera_and_taxels(monkeypatch):
-    from robot_imitation_glue.ur5station.plugs import grasp_plug, plug_sam3
+def test_plug_lost_is_one_class():
+    from robot_imitation_glue.ur5station.plugs import grasp_plug
     from robot_imitation_glue.ur5station.plugs import plug_tool_insert as pti
 
-    monkeypatch.setattr(plug_sam3, "masks", lambda *a, **k: [])  # the camera sees no plug
-    image = np.full((720, 1280, 3), 200, np.uint8)
-
-    class Hold:
-        def __init__(self, held):
-            self.held = held
-
-        def taxels_held(self):
-            return self.held
-
-    for taxels, held in [(True, True), (None, True), (False, False)]:
-        monkeypatch.setattr(grasp_plug, "LAST_HOLD", Hold(taxels))
-        assert pti.still_held(image, "white") is held
     assert pti.PlugLost is grasp_plug.PlugLost

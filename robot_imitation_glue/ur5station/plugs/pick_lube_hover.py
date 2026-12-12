@@ -247,7 +247,9 @@ def locate_by_map(ur_left, camera, setup, log, out_dir, at_home=None):
         at_home()
     cam_pose = ur_left.get_tcp_pose() @ tcp_to_camera
     frame = camera.get_bgr()
-    if not plug_tool_insert.still_held(frame, log.get("plug_type")):  # the arm stands still with the plug in hand
+    # the arm stands still with the plug in hand; black plugs only: white ones vanish on the bright panel (run 26)
+    black = log.get("plug_type") in plug_tool_insert.BLACK_TYPES
+    if black and not plug_tool_insert.still_held(frame, log["plug_type"]):
         cv2.imwrite(str(out_dir / "sheet_map_home.png"), frame)
         raise plug_tool_insert.PlugLost("the plug is no longer between the fingertips (home photo)")
     K = np.asarray(camera.intrinsics_matrix())
@@ -274,7 +276,7 @@ def locate_by_map(ur_left, camera, setup, log, out_dir, at_home=None):
             ur_left, camera, tcp_to_camera, hole_pose[:3, 3], sheet_map.VERIFY_HEIGHT_M, "sheet_map_verify", out_dir,
             q_ref,
         )  # fmt: skip
-        if not plug_tool_insert.still_held(image, log.get("plug_type")):
+        if black and not plug_tool_insert.still_held(image, log["plug_type"]):
             raise plug_tool_insert.PlugLost("the plug is no longer between the fingertips (closer look photo)")
         ok, text, vis, refined = sheet_map.verify_view(image, view_pose, K, found.pose, sheet)
         cv2.imwrite(str(out_dir / "sheet_map_verify_found.png"), vis)

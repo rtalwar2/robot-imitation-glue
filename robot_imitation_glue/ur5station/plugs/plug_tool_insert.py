@@ -838,9 +838,7 @@ def still_held(image, plug_type):
         if np.hypot(xs.mean() + x0 - grasp_plug.HELD_PLUG_PX[0], ys.mean() + y0 - grasp_plug.HELD_PLUG_PX[1]) <= \
                 grasp_plug.HELD_MAX_OFFSET_PX:  # fmt: skip
             return True
-    # the camera misses white plugs on the bright panel (white run 26): lost only if the taxels say empty too
-    hold = grasp_plug.LAST_HOLD
-    return hold is None or hold.taxels_held() is not False
+    return False
 
 
 def verify_hole(ur_left, camera, tcp_to_camera, hole_pose, height, out_dir, log, q_ref, oval=False,
