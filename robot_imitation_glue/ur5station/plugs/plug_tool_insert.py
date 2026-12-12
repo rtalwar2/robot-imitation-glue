@@ -1557,12 +1557,12 @@ def main():
             dashboard.phase("resume", f"plug on the checked hole from {args.resume}")
         else:
             for attempt in range(LOST_PLUG_RETRIES + 1):
-                if not pick_lube_hover.run_to_hover(ur_left, camera, gripper, setup, args, log, confirm_phases=False,
-                                                    finger=reader, out_dir=out_dir):  # fmt: skip
-                    return
-                log["reference"], q_hole = reference_for(np.array(log["hole_pose_in_base"])[:3, 3],
-                                                         setup["hole"]["index"], tcp_to_camera)  # fmt: skip
-                try:
+                try:  # PlugLost: from the home photo, the closer look or the hole check
+                    if not pick_lube_hover.run_to_hover(ur_left, camera, gripper, setup, args, log,
+                                                        confirm_phases=False, finger=reader, out_dir=out_dir):
+                        return
+                    log["reference"], q_hole = reference_for(np.array(log["hole_pose_in_base"])[:3, 3],
+                                                             setup["hole"]["index"], tcp_to_camera)  # fmt: skip
                     hole_pose = verify_hole(ur_left, camera, tcp_to_camera, np.array(log["hole_pose_in_base"]),
                                             args.height, out_dir, log, q_hole, oval=args.type in OVAL_TYPES,
                                             hole_radius=HOLE_RADIUS_BY_TYPE.get(args.type, HOLE_RADIUS_M),
@@ -1572,7 +1572,7 @@ def main():
                     log.setdefault("plugs_lost", []).append(str(lost))
                     if attempt == LOST_PLUG_RETRIES:
                         raise SystemExit(f"{lost}: lost {attempt + 1} plugs, stopped")
-                    dashboard.phase("hole check", f"{lost}: back to the tray for another plug")
+                    dashboard.phase("attention", f"{lost}: back to the tray for another plug")
                     gripper_to(gripper, DROP_OPEN_M)
                     go_home(ur_left)
             drop_plug(ur_left, gripper, hole_pose, log)
