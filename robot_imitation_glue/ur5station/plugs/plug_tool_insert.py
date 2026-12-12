@@ -810,7 +810,7 @@ def save_gripper_log(path, samples, phases):
              phase_t=np.array([t for t, _ in phases], float), phase=np.array([x for _, x in phases], str))  # fmt: skip
 
 
-LOST_PLUG_RETRIES = 2  # a lost plug: back to the tray for another this many times
+LOST_PLUG_RETRIES = 0  # a lost plug: back to the tray for another this many times (0: no limit, Raman 2026-12-12)
 
 
 BLACK_TYPES = ("big_round_black", "big_oval_black", "small_oval_black")
@@ -1607,7 +1607,9 @@ def main():
             log["reference"], q_hole = reference_for(hole_pose[:3, 3], setup["hole"]["index"], tcp_to_camera)
             dashboard.phase("resume", f"plug on the checked hole from {args.resume}")
         else:
-            for attempt in range(LOST_PLUG_RETRIES + 1):
+            attempt = -1
+            while True:  # until a plug is on the hole (LOST_PLUG_RETRIES 0: no limit)
+                attempt += 1
                 try:  # PlugLost: from the home photo, the closer look or the hole check
                     if not pick_lube_hover.run_to_hover(ur_left, camera, gripper, setup, args, log,
                                                         confirm_phases=False, finger=reader, out_dir=out_dir):
@@ -1627,7 +1629,7 @@ def main():
                     break
                 except PlugLost as lost:
                     log.setdefault("plugs_lost", []).append(str(lost))
-                    if attempt == LOST_PLUG_RETRIES:
+                    if LOST_PLUG_RETRIES and attempt >= LOST_PLUG_RETRIES:
                         raise SystemExit(f"{lost}: lost {attempt + 1} plugs, stopped")
                     dashboard.phase("attention", f"{lost}: back to the tray for another plug")
                     gripper_to(gripper, DROP_OPEN_M)
