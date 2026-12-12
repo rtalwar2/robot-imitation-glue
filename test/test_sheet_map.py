@@ -314,3 +314,11 @@ def test_few_holes_go_to_the_closer_look(monkeypatch):
         monkeypatch.setattr(sheet_map, "refine", lambda *a, n=inliers: (sheet["nominal"], n, 2.2))
         found = sheet_map.locate(None, np.eye(4), np.eye(3), sheet)
         assert (found.pose is not None, found.wide) == (ok, wide), inliers
+
+
+def test_flapping_panel_search_still_goes_on(monkeypatch):
+    """Run 47: found / not found in turn; the two good looks agree, so it goes on."""
+    found = (np.eye(4), "")
+    miss = (None, "panel not found")
+    ok, phases, arm, log = _hover_run(monkeypatch, [miss, found, miss, found])
+    assert ok and len(arm.moves) == 1

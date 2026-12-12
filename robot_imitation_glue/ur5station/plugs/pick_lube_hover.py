@@ -364,7 +364,7 @@ def run_to_hover(ur_left, camera, gripper, setup, args, log, at_home=None, confi
     by_map = getattr(args, "sheet_pose", "map") == "map"
     asks = []
 
-    last = [None]  # the previous look's hole pose, after an ask
+    last = [None]  # the last good look's hole pose, after an ask (a failed look in between keeps it: run 47)
 
     def ask(problem):
         """The panel has to move: say so on the dashboard (once per problem), look again in ASK_LOOK_S (or Enter at a
@@ -374,7 +374,6 @@ def run_to_hover(ur_left, camera, gripper, setup, args, log, at_home=None, confi
             dashboard.phase("attention", f"{problem}. Please move the panel a little; I go on once it holds still")
         asks.append(problem)
         log["sheet_asks"] = asks
-        last[0] = None
         if len(asks) > ASK_LOOKS:
             dashboard.phase("stopped", f"{problem}; looked {ASK_LOOKS} times, the plug stays in the gripper")
             return False
