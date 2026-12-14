@@ -34,7 +34,7 @@ TOF_FULL_SCALE_M = 0.30  # fixed depth colour scale so the 8x8 grid does not fli
 STALE_S = 1.0  # older than this and a panel says "no signal" (same rule as hold_fusion)
 RUN_LOST_S = 20.0  # a "running" demo that stopped posting state events for this long is gone
 POLL_S = 0.005  # the feed loop's nap: without it the thread spins a whole core on an unchanged frame
-REATTACH_S = 3.0  # no new fingertip frame for this long: subscribe again (a restarted publisher is a new segment)
+REATTACH_S = 3.0  # no new fingertip frame for this long: "no signal" (the FingerReader re-subscribes by itself)
 
 
 class Store:
@@ -170,7 +170,7 @@ class FingerFeed(threading.Thread):
 
             reader = mock.MockFinger()
         else:
-            reader = finger_ipc.FingerReader()  # latest() is None until the publisher's first frame
+            reader = finger_ipc.FingerReader()  # ONCE: None until the publisher's first frame, re-subscribes itself
         mic_since = finger_ipc.mic_since
         to_rgb = finger_ipc.debayer()  # None with older finger tools: the camera tile stays grayscale
         ring_n = finger_ipc.MIC_RING
@@ -181,21 +181,28 @@ class FingerFeed(threading.Thread):
         cap = spectrogram.Rolling(decay=0.35)
         rms_hist: deque[tuple[float, float]] = deque(maxlen=125)  # 5 s of ~25 Hz renders: the mic "quiet" baseline
         last = {"render": 0.0, "spec": 0.0, "tick": 0.0}
-        newest, fresh = 0.0, time.time()  # the newest frame stamp and when it last advanced
+        newest, fresh, told = 0.0, time.time(), 0.0  # newest frame stamp, when it last advanced, last "no signal"
         while True:
             time.sleep(POLL_S)
             self.store.watch()
             frame = reader.latest()
             now = time.time()
-            if frame is not None and float(frame.time[0]) > newest:
+            if frame is not None and float(frame.time[0]) != newest:
+                if float(frame.time[0]) < newest or now - fresh > REATTACH_S:
+                    # a new publisher run (its stamps went back) or the stream resumed after a gap: the audio count
+                    # restarts with it. The reader stays: it re-subscribed by itself.
+                    count = None
+                    seen = {"matrix": np.zeros(len(finger_ipc.BASES)), "tof": 0.0, "camera": 0.0}
                 newest, fresh = float(frame.time[0]), now
             elif not mock_mode and now - fresh > REATTACH_S:
-                # the publisher died or was restarted (fingertip re-plugged): the old subscription never sees the new
-                # one, so say "no signal" and subscribe again; the audio count restarts with it
-                self.store.sensors = {**self.store.sensors, "alive": False, "t": now}
-                self.store.publish({"kind": "sensor", "s": self.store.sensors})
-                reader, count, fresh = finger_ipc.FingerReader(), None, now
-                seen = {"matrix": np.zeros(len(finger_ipc.BASES)), "tof": 0.0, "camera": 0.0}
+                # the publisher died or was restarted (fingertip re-plugged): say "no signal" every REATTACH_S. Never a
+                # new FingerReader here: one per stall piled up blocked attaches whose fd exhaustion unlinked the
+                # publisher's shared memory (2026-12-14).
+                if now - told > REATTACH_S:
+                    note = "waiting for fingertip publisher"
+                    self.store.sensors = {**self.store.sensors, "alive": False, "t": now, "note": note}
+                    self.store.publish({"kind": "sensor", "s": self.store.sensors})
+                    told = now
                 continue
             if frame is None:
                 continue

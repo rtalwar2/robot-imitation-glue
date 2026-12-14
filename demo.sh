@@ -5,6 +5,8 @@
 set -u
 cd "$(dirname "$(readlink -f "$0")")"
 export HF_HUB_OFFLINE=1
+# fds: the default soft limit 1024 ran out in the dashboard (2026-12-14); the hard limit is 524288, no sudo needed
+ulimit -Sn 65536 2>/dev/null || true
 LOG=outputs/plugs/demo
 mkdir -p "$LOG"
 
@@ -22,6 +24,15 @@ PATTERNS=("plugs\.finger_ipc publish" "demo_dashboard\.serve" "firefox --kiosk -
 for p in "${PATTERNS[@]}"; do pkill -f "$p"; done
 sleep 3
 for p in "${PATTERNS[@]}"; do pkill -9 -f "$p"; done  # the dashboard server waits for the kiosk's open stream
+
+# logs over 50 MB start empty (the dashboard log once reached 17.7 GB of "waiting for writer" lines)
+for f in outputs/plugs/demo_dashboard.log "$LOG/supervisor.log"; do
+  size=$(stat -c %s "$f" 2>/dev/null || echo 0)
+  if [ "$size" -gt $((50 * 1024 * 1024)) ]; then
+    echo "$f was $((size / 1024 / 1024)) MB: truncated"
+    : > "$f"
+  fi
+done
 
 # the screen stays on during the demo (no blanking, lock or banners)
 RUN=/run/user/$(id -u)

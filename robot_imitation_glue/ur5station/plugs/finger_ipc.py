@@ -10,11 +10,14 @@ so a reader that polls slower than the blocks arrive loses nothing.
 """
 
 import argparse
+import atexit
+import glob
 import os
 import sys
 import threading
 import time
 from dataclasses import dataclass
+from multiprocessing import resource_tracker
 from pathlib import Path
 
 import cv2
@@ -30,6 +33,8 @@ BASES = ("100k", "10k", "1k", "100")
 MIC_RING = 32000  # 2 s at 16 kHz
 CAMERA_SHAPE = (320, 320)
 PUBLISH_HZ = 60
+SHM_DIR = "/dev/shm"
+SHM_CHECK_S = 5.0  # the publisher checks its shared memory names this often (first check after its own startup)
 
 
 @dataclass
@@ -106,8 +111,44 @@ def debayer():
     return finger_debayer
 
 
+def writer_shm_names(writer):
+    """The shared memory names an SMWriter created: <topic>.<field>.buffer_<i>, from its buffer template."""
+    return [
+        f"{writer.topic_name}.{name}.buffer_{i}"
+        for name, *_ in writer.buffer_template.get_fields()
+        for i in range(writer.nr_of_buffers)
+    ]
+
+
+def expected_shm_names(writer, topic=TOPIC):
+    """writer_shm_names, or (an airo-ipc without those attributes) the topic's names in /dev/shm right now."""
+    try:
+        return writer_shm_names(writer)
+    except AttributeError:
+        return sorted(os.path.basename(p) for p in glob.glob(os.path.join(SHM_DIR, glob.escape(topic) + ".*")))
+
+
+def missing_shm(names, shm_dir=SHM_DIR):
+    """The names that are gone from /dev/shm: unlinked under their writer, so no new reader can attach."""
+    return [name for name in names if not os.path.exists(os.path.join(shm_dir, name))]
+
+
+def _forget_unlinked(writer, gone):
+    """Before exiting: our atexit hook and the resource_tracker would unlink the gone names once more, and by then
+    they may belong to the next publisher."""
+    for buffer in getattr(writer, "buffers", []):
+        for field in buffer.values():
+            if field.shm.name in gone:
+                atexit.unregister(field.stop)
+                resource_tracker.unregister("/" + field.shm.name, "shared_memory")
+
+
 def publish(source="/dev/ttyACM0", rate_hz=PUBLISH_HZ, stop=None, **kwargs):
-    """Read the finger in a thread and publish the latest FingerFrame at `rate_hz` until `stop` is set."""
+    """Read the finger in a thread and publish the latest FingerFrame at `rate_hz` until `stop` is set.
+
+    Every SHM_CHECK_S the publisher checks that all its shared memory names still exist. A reader that hit EMFILE
+    once unlinked some (CPython's SharedMemory unlinks on a failed mmap, 2026-12-14): the publisher kept writing into
+    nameless segments and every new subscriber failed. Then it exits (status 3) and demo_loop starts a fresh one."""
     stop = stop or threading.Event()
     frame, lock, errors = FingerFrame.empty(), threading.Lock(), []
 
@@ -121,51 +162,123 @@ def publish(source="/dev/ttyACM0", rate_hz=PUBLISH_HZ, stop=None, **kwargs):
         stop.set()
 
     writer = SMWriter(DomainParticipant(), TOPIC, FingerFrame.empty())
+    names, check_at = expected_shm_names(writer), time.time() + SHM_CHECK_S  # all exist once SMWriter() returns
     reader = threading.Thread(target=read, daemon=True)
     reader.start()
     while not stop.is_set():
         with lock:
             snapshot = frame.copy()
         writer(snapshot)
+        if time.time() >= check_at:
+            check_at = time.time() + SHM_CHECK_S
+            gone = missing_shm(names)
+            if gone:
+                print(f"[finger publish] my shared memory segment {gone[0]} was unlinked under me ({len(gone)} of "
+                      f"{len(names)} names gone): exiting so demo_loop starts a fresh publisher", flush=True)  # fmt: skip
+                _forget_unlinked(writer, gone)
+                stop.set()
+                reader.join(timeout=2)
+                raise SystemExit(3)
         time.sleep(1 / rate_hz)
     reader.join(timeout=2)
     if errors:
         raise errors[0]
 
 
+def _dispose(reader):
+    """Unmap an SMReader's shared memory now, best effort, never unlinking it: SMReader.close() where airo-ipc has
+    it, else the stock fields one by one (their atexit hook keeps a dropped reader's mappings and fds alive)."""
+    try:
+        close = getattr(reader, "close", None)
+        if callable(close):
+            close()
+            return
+        for buffer in getattr(reader, "buffers", []):
+            for field in buffer.values():
+                atexit.unregister(field.stop)
+                field.shared_array = np.empty(0)  # its view of the mapping would block closing it
+                try:
+                    field.stop()
+                except (BufferError, OSError):
+                    pass  # someone still holds a view: unmapped when that is collected
+    except Exception as error:  # noqa: BLE001  cleanup must never break the caller
+        print(f"[finger] could not close the old subscription: {type(error).__name__}: {error}", flush=True)
+
+
 class FingerReader:
     """Latest FingerFrame from a running publisher (None before its first frame). A restarted publisher (fingertip
     re-plugged) is never seen by the old subscription, so a stream that stops advancing for REATTACH_S subscribes
     again (tested 2026-12-12). SMReader() blocks until a publisher exists, so it is made in a thread: latest() is None
-    until then and never blocks."""
+    until then and never blocks. Make ONE per process and keep it: it re-subscribes by itself.
+
+    The first failed subscribe of a streak is printed (type, message, segment), so "None for ever" has a reason in the
+    log; the next success says so and re-arms it. close() stops the reader for good."""
 
     REATTACH_S = 3.0
 
-    def __init__(self):
+    def __init__(self, topic=TOPIC):
+        self.topic = topic
         self._participant = DomainParticipant()
         self._lock = threading.Lock()
-        self._reader, self._attaching = None, False
+        self._reader, self._attaching, self._closed = None, False, False
+        self._failures = 0  # failed subscribes in the current streak
         self._newest, self._advanced = 0.0, time.time()
         self._attach()
 
     def _attach(self):
-        if self._attaching:
+        if self._attaching or self._closed:
             return
-        self._reader, self._attaching = None, True
+        old, self._reader, self._attaching = self._reader, None, True
+        if old is not None:
+            _dispose(old)  # latest() hands out copies only, so nothing still points into it
 
         def make():
+            error = None
             try:
-                reader = SMReader(self._participant, TOPIC, FingerFrame.empty())
-            except Exception:  # noqa: BLE001  a publisher restarting under us (its shared memory gone): later again
-                reader = None
+                reader = SMReader(self._participant, self.topic, FingerFrame.empty())
+            except Exception as e:  # noqa: BLE001  a publisher restarting under us (shared memory gone): later again
+                reader, error = None, e
             with self._lock:
+                if self._closed:
+                    if reader is not None:
+                        _dispose(reader)
+                    self._attaching = False
+                    return
                 self._reader, self._attaching = reader, False
                 self._newest, self._advanced = 0.0, time.time()
+                self._note(error)
 
         threading.Thread(target=make, daemon=True, name="finger subscribe").start()
 
+    def _note(self, error):
+        """Print the first failed subscribe of a streak, and the success that ends one."""
+        if error is None:
+            if self._failures:
+                print(f"[finger] subscribed to {self.topic} after {self._failures} failed attempt(s)", flush=True)
+            self._failures = 0
+            return
+        if not self._failures:
+            segment = getattr(error, "filename", None)
+            where = f" (segment {segment})" if segment else ""
+            print(f"[finger] subscribing to {self.topic} failed: {type(error).__name__}: {error}{where}; retrying every "
+                  f"{self.REATTACH_S:g} s without repeating this", flush=True)  # fmt: skip
+        self._failures += 1
+
+    def close(self):
+        """Stop for good: latest() is None from now on and never subscribes again, and the current subscription's
+        shared memory is unmapped (never unlinked: the publisher owns it). Limits: an attach still blocked inside
+        SMReader() (the stock airo-ipc waits for a publisher without timeout) cannot be interrupted, it disposes its
+        reader when it returns; the DDS participant and reader are left to the garbage collector."""
+        with self._lock:
+            self._closed = True
+            reader, self._reader = self._reader, None
+        if reader is not None:
+            _dispose(reader)
+
     def latest(self):
         with self._lock:
+            if self._closed:
+                return None
             if self._reader is None:
                 if not self._attaching and time.time() - self._advanced > self.REATTACH_S:
                     self._attach()
