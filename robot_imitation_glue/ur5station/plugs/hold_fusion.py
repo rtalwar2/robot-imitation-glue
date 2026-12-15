@@ -73,9 +73,12 @@ class HoldSensors:
         taxel_change = None
         if now is not None and self.air is not None:
             taxel_change = float(np.max(np.abs(now - self.air)))
+            change_map = np.round(now - self.air).astype(int).tolist()  # where on the pad (Raman 2026-12-15: baseline)
+            print(f"[hold] taxel change map (closed - open in air, {TAXEL_BASE}): {change_map}", flush=True)
             votes["taxels"] = taxel_change > TAXEL_HELD
         if self.mic_rms is not None:
             votes["mic"] = self.mic_rms > MIC_HELD
         weight = {"camera": 2, "taxels": 1, "mic": 1}
         held = 2 * sum(weight[k] for k, v in votes.items() if v) >= sum(weight[k] for k in votes)
-        return held, {"votes": votes, "taxel_change": taxel_change, "mic_rms": self.mic_rms}
+        change = None if now is None or self.air is None else np.round(now - self.air).astype(int).tolist()
+        return held, {"votes": votes, "taxel_change": taxel_change, "mic_rms": self.mic_rms, "taxel_change_map": change}

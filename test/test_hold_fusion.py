@@ -47,4 +47,4 @@ def test_no_finger_stream_means_camera():
     hold.mark_air()
     hold.mark_contact()
     hold.mark_closed()
-    assert hold.vote(True) == (True, {"votes": {"camera": True}, "taxel_change": None, "mic_rms": None})
+    assert hold.vote(True) == (True, {"votes": {"camera": True}, "taxel_change": None, "mic_rms": None, "taxel_change_map": None})
