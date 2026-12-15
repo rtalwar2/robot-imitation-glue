@@ -37,7 +37,7 @@ def run(taxel_held, mic_amp, camera):
 
 
 def test_weighted_vote():
-    assert run(0, 9000, False)[0]  # taxels + mic outvote the camera (the missed white plug)
+    assert not run(0, 9000, False)[0]  # a tie with the camera saying no: not held (Raman 2026-12-15, 0 of 4 kept)
     assert not run(1400, 9000, False)[0]  # mic alone does not make a hold
     assert run(1400, 100, True)[0] is True  # the camera counts twice: alone it is enough (held white plugs)
 

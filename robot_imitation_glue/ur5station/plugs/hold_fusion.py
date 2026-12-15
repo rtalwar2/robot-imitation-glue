@@ -67,7 +67,8 @@ class HoldSensors:
 
     def vote(self, camera_held):
         """(held, details): weighted vote, the camera counts twice (Raman 2026-12-10: the taxels missed held white
-        plugs); held when at least half the weight says so: the camera alone suffices, else taxels and mic both."""
+        plugs); held when more than half the weight says so. A tie goes the camera's way (Raman 2026-12-15): camera
+        yes, taxels and mic no -> held; camera no, taxels and mic yes -> not held (0 of 4 kept that day)."""
         votes = {"camera": bool(camera_held)}
         now = self._taxels()
         taxel_change = None
@@ -79,6 +80,7 @@ class HoldSensors:
         if self.mic_rms is not None:
             votes["mic"] = self.mic_rms > MIC_HELD
         weight = {"camera": 2, "taxels": 1, "mic": 1}
-        held = 2 * sum(weight[k] for k, v in votes.items() if v) >= sum(weight[k] for k in votes)
+        yes, total = sum(weight[k] for k, v in votes.items() if v), sum(weight[k] for k in votes)
+        held = 2 * yes > total or (2 * yes == total and votes["camera"])
         change = None if now is None or self.air is None else np.round(now - self.air).astype(int).tolist()
         return held, {"votes": votes, "taxel_change": taxel_change, "mic_rms": self.mic_rms, "taxel_change_map": change}
