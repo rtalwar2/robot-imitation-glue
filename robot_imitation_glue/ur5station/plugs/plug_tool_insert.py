@@ -854,24 +854,25 @@ BLACK_TYPES = ("big_round_black", "big_oval_black", "small_oval_black")
 # lost check: a plug-sized SAM 3 mask between the fingertips at this low score (held black plugs >= 0.12 under changing
 # light, the big oval down to 0.12 < the hold vote's 0.2; empty fingers never give such a mask: 0.00), 2026-12-15
 LOST_SAM3_THRESHOLD = 0.08
+# white: "white round cap" mask between the fingertips; held >= 0.053 (a blue LED panel beside the gripper), empty <= 0.018
+# (225 frames at the white grip width); the pale-pixel test called 28 empty frames held (bright tray edge, lamps)
+WHITE_LOST_SAM3_THRESHOLD = 0.035
 
 
 def still_held(image, plug_type):
     """True if the plug sits between the fingertips in a wrist image (any arm pose: the fingers are rigid to the
     camera). Black plugs: SAM 3 between the fingertips, the hold vote's camera check (a fixed dark threshold dropped two
     held plugs after the robot move and called empty fingers held in dim light; SAM 3 made no error on 262 held and 201
-    empty frames under changing light, 2026-12-15, ~/volvo_scratch/hold_rec_20261215_*); white: pale pixels or SAM 3;
+    empty frames under changing light, 2026-12-15, ~/volvo_scratch/hold_rec_20261215_*); white: SAM 3 "white round cap";
     other types return True (not validated in this view)."""
     if plug_type in BLACK_TYPES:
         return bool(grasp_plug.plug_in_gripper(image, "black", threshold=LOST_SAM3_THRESHOLD))
     if plug_type != "white":
         return True
-    if grasp_plug.white_between_fingers(image):
-        return True
     from robot_imitation_glue.ur5station.plugs import plug_sam3
 
     x0, y0, x1, y1 = grasp_plug.HELD_ROI
-    for mask, _ in plug_sam3.masks(image[y0:y1, x0:x1], HELD_PROMPT_WHITE, grasp_plug.HELD_SAM3_THRESHOLD):
+    for mask, _ in plug_sam3.masks(image[y0:y1, x0:x1], HELD_PROMPT_WHITE, WHITE_LOST_SAM3_THRESHOLD):
         ys, xs = np.nonzero(np.asarray(mask))
         if len(xs) < grasp_plug.HELD_MIN_AREA_PX:
             continue
