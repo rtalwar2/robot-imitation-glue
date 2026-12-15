@@ -278,7 +278,7 @@ const STEP_FRAMES = [
   ["robot_after_grasp", "Hold check", "is the plug really in the gripper?"],
   ["step_hole_check", "Hole view", "looking straight down at the car frame"],
   ["step_hole_check_found", "Hole found", "the detected hole (red) vs predicted"],
-  ["step_tool_view", "Tool holder", "finding the push stick"],
+  ["step_tool_view", "Tool holder", "arrow = detected long axis"],
   ["step_after_push", "After the push", "is the plug seated?"],
 ];
 const STEP_NAMES = new Set(STEP_FRAMES.map((f) => f[0]));

@@ -68,8 +68,8 @@ class MockFinger:
         )
 
 
-def _canvas(label, seed):
-    """A fake "annotated" pipeline frame: dark plate, a ringed target and the step caption."""
+def _canvas(label, seed, axis_deg=None):
+    """A fake "annotated" pipeline frame: dark plate, a ringed target and the step caption (+ the tool's arrow)."""
     img = np.full((480, 640, 3), 26, np.uint8)
     rng = np.random.default_rng(seed)
     for _ in range(40):
@@ -78,6 +78,13 @@ def _canvas(label, seed):
     cv2.circle(img, (320, 240), 70, (46, 204, 113), 3, cv2.LINE_AA)
     cv2.circle(img, (320, 240), 4, (60, 76, 231), -1)
     cv2.putText(img, label, (16, 40), cv2.FONT_HERSHEY_DUPLEX, 0.9, (240, 240, 240), 2, cv2.LINE_AA)
+    if axis_deg is not None:  # like locate_tool: a red double arrow along the stick's long axis + its angle
+        d = 60 * np.array([np.cos(np.radians(axis_deg)), np.sin(np.radians(axis_deg))])
+        for s in (1, -1):
+            cv2.arrowedLine(img, (320, 240), tuple(int(v) for v in (320, 240) + s * d), (0, 0, 255), 3, cv2.LINE_AA,
+                            tipLength=0.25)  # fmt: skip
+        cv2.putText(img, f"{axis_deg:+.1f} deg", (334, 196), cv2.FONT_HERSHEY_SIMPLEX, 0.8, (0, 0, 255), 2,
+                    cv2.LINE_AA)  # fmt: skip
     return img
 
 
@@ -95,7 +102,8 @@ class MockRun:
         self.store.bus_event({"kind": kind, "t": time.time(), **payload})
 
     def jpeg(self, entity, label, seed):
-        ok, buf = cv2.imencode(".jpg", _canvas(label, seed), [cv2.IMWRITE_JPEG_QUALITY, 80])
+        frame = _canvas(label, seed, -23.5 if entity == "step/tool_view" else None)
+        ok, buf = cv2.imencode(".jpg", frame, [cv2.IMWRITE_JPEG_QUALITY, 80])
         self.store.image(entity.replace("/", "_"), buf.tobytes())
 
     def _wait(self, seconds, force_n=6.0):
