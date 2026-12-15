@@ -305,7 +305,7 @@ def white_between_fingers(image_bgr):
     return float(((hsv[..., 1] < WHITE_MAX_S) & (hsv[..., 2] > WHITE_MIN_V)).mean()) >= WHITE_MIN_SHARE
 
 
-def plug_in_gripper(image_bgr, color):
+def plug_in_gripper(image_bgr, color, threshold=HELD_SAM3_THRESHOLD):
     """True if a plug fills the space between the fingertips in the wrist image (SAM 3, else by colour; white also
     by its pale pixels)."""
     if color == "white" and white_between_fingers(image_bgr):
@@ -314,7 +314,7 @@ def plug_in_gripper(image_bgr, color):
     if detector is None:
         return plug_in_gripper_by_colour(image_bgr, color)
     x0, y0, x1, y1 = HELD_ROI
-    for mask, _ in detector.masks(image_bgr[y0:y1, x0:x1], threshold=HELD_SAM3_THRESHOLD):
+    for mask, _ in detector.masks(image_bgr[y0:y1, x0:x1], threshold=threshold):
         ys, xs = np.nonzero(np.asarray(mask))
         offset = np.hypot(xs.mean() + x0 - HELD_PLUG_PX[0], ys.mean() + y0 - HELD_PLUG_PX[1]) if len(xs) else np.inf
         if len(xs) >= HELD_MIN_AREA_PX and offset <= HELD_MAX_OFFSET_PX:

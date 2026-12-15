@@ -851,6 +851,9 @@ LOST_PLUG_RETRIES = 0  # a lost plug: back to the tray for another this many tim
 
 
 BLACK_TYPES = ("big_round_black", "big_oval_black", "small_oval_black")
+# lost check: a plug-sized SAM 3 mask between the fingertips at this low score (held black plugs >= 0.12 under changing
+# light, the big oval down to 0.12 < the hold vote's 0.2; empty fingers never give such a mask: 0.00), 2026-12-15
+LOST_SAM3_THRESHOLD = 0.08
 
 
 def still_held(image, plug_type):
@@ -860,7 +863,7 @@ def still_held(image, plug_type):
     empty frames under changing light, 2026-12-15, ~/volvo_scratch/hold_rec_20261215_*); white: pale pixels or SAM 3;
     other types return True (not validated in this view)."""
     if plug_type in BLACK_TYPES:
-        return bool(grasp_plug.plug_in_gripper(image, "black"))
+        return bool(grasp_plug.plug_in_gripper(image, "black", threshold=LOST_SAM3_THRESHOLD))
     if plug_type != "white":
         return True
     if grasp_plug.white_between_fingers(image):
