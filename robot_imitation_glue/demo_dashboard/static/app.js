@@ -22,6 +22,7 @@ const S = {
   votes: null,
   thresholds: null,
   currentStep: -1,
+  lastPhase: null,  // previous phase event name: distinguishes a NEW grasp descent from the rest of the close
   force: [],  // [t, |F| N]
   sound: [],  // [t, mic RMS]
   baseline: [],
@@ -31,8 +32,6 @@ const S = {
 };
 
 /* ---------- steps + banners ---------- */
-
-const SEAT_STEP = STEPS.findIndex((st) => st.key === "seat");
 
 function renderSteps() {
   const nav = $("steps");
@@ -44,23 +43,13 @@ function renderSteps() {
     d.title = st.sub;
     nav.appendChild(d);
   });
-  renderDecision();
+  renderVotes();  // the vote card follows the step window
 }
 
-// one decision card shows the hold votes up to the push and the push charts from the push on
-function renderDecision() {
-  const seat = S.currentStep >= SEAT_STEP;
-  $("decision-title").textContent = seat ? "Decision · when is the plug in?" : "Decision · is the plug held?";
-  $("decision-votes").classList.toggle("hidden", seat);
-  $("decision-seat").classList.toggle("hidden", !seat);
-  chartDirty = true;
-}
-
-function setStatus(status, text) {
+function setStatus(status) {
   document.body.className = status;
   $("runpill").textContent =
     { standby: "Standby", running: "Running", waiting: "Needs a hand", done: "Run complete" }[status] || "Stopped";
-  if (text !== undefined) $("actiontext").textContent = text;
 }
 
 function stepOf(name) {
@@ -69,21 +58,26 @@ function stepOf(name) {
 
 function onPhase(ev) {
   if (ev.name === "stopped") {
-    setStatus("stopped", "Stopped: " + ev.detail);
+    setStatus("stopped");
+    hideVote();  // a stopped demo never keeps the grip question on screen
     addLog(ev, "bad");
     return;
   }
   if (ev.name === "attention") {
-    setStatus("waiting", ev.detail);
+    setStatus("waiting");
     addLog(ev, "bad");
     return;
   }
   const s = stepOf(ev.name);
+  // A verdict belongs to the close that produced it. Clear only when a NEW grasp descent begins -
+  // that is a grasp phase whose predecessor phase was not also grasp (votes arrive inside the grasp block,
+  // and every retry passes through tray phases in between).
+  if (ev.name === "grasp" && S.lastPhase !== "grasp") S.votes = null;
+  S.lastPhase = ev.name;
   // re-looks and homing mid-run never pull the tracker back to an intermediate step; a return to the tray (steps 1-2) may
   if (s > S.currentStep || s <= 1) S.currentStep = s;
   renderSteps();
-  const st = STEPS[S.currentStep] || { name: ev.name };
-  setStatus("running", `Step ${S.currentStep + 1}/${STEPS.length} · ${st.name}: ${ev.detail || st.sub}`);
+  setStatus("running");
   // only the stop lines ("snap: ...", "plateau: ...", "drop: ..."), not the push announcement that names them (white run 30)
   const stop = ev.name === "seat" ? (ev.detail || "").match(/^(snap|plateau|click|drop)/i) : null;
   if (stop) S.marks.push({ t: ev.t, label: stop[1] });
@@ -103,70 +97,59 @@ function addLog(ev, cls) {
 
 const esc = (s) => String(s).replace(/[&<>"]/g, (c) => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;" }[c]));
 
-/* ---------- hold vote panel ---------- */
+/* ---------- three-senses hold vote card ---------- */
 
-function gaugeHtml(value, thr, yes) {
-  const pct = value === null || value === undefined ? 0 : Math.min(100, (value / (2 * thr)) * 100);
-  return `<div class="gauge"><div class="fill ${yes ? "yes" : ""}" style="width:${pct}%"></div><div class="thr"></div></div>`;
+/* shown from the start of the grasp, through placement and tool grab; the push takes the card back (force + sound), a stop hides it too */
+const PICK_STEP = STEPS.findIndex((st) => st.key === "pick");
+const SEAT_STEP = STEPS.findIndex((st) => st.key === "seat");
+
+function setSense(id, verdict, pct) {
+  const el = $(id);
+  el.classList.toggle("yes", verdict === true);
+  el.classList.toggle("no", verdict === false);
+  el.querySelector(".vo-fill").style.width = pct === null ? "12%" : Math.max(12, Math.min(100, pct)) + "%";
 }
 
-function badgeHtml(v) {
-  return v === true ? '<span class="badge yes">✓</span>' : v === false ? '<span class="badge no">✗</span>' : '<span class="badge nodata">–</span>';
+// the "enough" tick sits at 50% of the bar, so the fill reaches it exactly at the threshold
+const pctOf = (value, thr) => (value === null || value === undefined ? null : (value / thr) * 50);
+
+function hideVote() {
+  $("voteoverlay").classList.add("hidden");
 }
 
 function renderVotes() {
-  const v = S.votes;
-  const tiles = $("vote-tiles");
-  const banner = $("vote-banner");
+  const ov = $("voteoverlay");
+  if (S.currentStep >= SEAT_STEP) return hideVote();  // the push always owns the card (force + sound charts)
+  const inWindow = S.currentStep >= PICK_STEP;
+  const v = S.votes;  // the verdict stands for the whole grasp: cleared only by a new grasp or a new run
   if (!v) {
-    banner.className = "vote-banner idle";
-    banner.textContent = "no grasp checked yet";
-    $("vote-note").classList.add("hidden");
-    tiles.innerHTML = "";
+    if (!inWindow) return hideVote();
+    // grasping, no verdict yet: the asking state
+    setSense("vo-camera", null, null);
+    setSense("vo-taxels", null, null);
+    setSense("vo-mic", null, null);
+    ov.classList.remove("held", "notheld");
+    ov.classList.add("checking");
+    $("vo-verdict").textContent =
+      S.currentStep === PICK_STEP ? "The gripper is closing on the plug…" : "Checking the grip…";
+    ov.classList.remove("hidden");
     return;
   }
+  // a failed grasp stays on screen in red, even on the way back to the tray - it explains the retry
+  if (v.held === null && !inWindow) return hideVote();
   const votes = v.votes || {};
-  const vals = Object.values(votes);
-  const yes = vals.filter(Boolean).length;
-  if (v.held === null || v.held === undefined) {
-    banner.className = "vote-banner checking";
-    banner.textContent = "CHECKING THE GRASP…";
-  } else if (v.held) {
-    banner.className = "vote-banner held";
-    banner.textContent = `PLUG HELD: ${yes} of ${vals.length} sensors say yes`;
-  } else {
-    banner.className = "vote-banner notheld";
-    banner.textContent = `NO PLUG: ${vals.length - yes} of ${vals.length} sensors say so`;
-  }
-  const disagree = vals.length > 1 && yes > 0 && yes < vals.length;
-  const note = $("vote-note");
-  note.classList.toggle("hidden", !(disagree && v.held !== null && v.held !== undefined));
-  note.textContent = "Sensors disagree, so the weighted majority decides (the camera counts twice).";
   const tthr = v.taxel_threshold ?? (v.taxel_thr || 500);
   const mthr = v.mic_threshold ?? (v.mic_thr || 5500);
-  tiles.innerHTML = `
-    <div class="vtile">
-      <div class="vhead"><span class="vname">Wrist camera ×2</span>${badgeHtml(votes.camera)}</div>
-      <div class="vwhat">does it see the plug in the gripper?</div>
-      <div class="vimg ${S.imgts.hold_crop ? "has" : ""}"><img id="img-hold_crop" alt=""></div>
-    </div>
-    <div class="vtile">
-      <div class="vhead"><span class="vname">Fingertip touch</span>${badgeHtml(votes.taxels)}</div>
-      <div class="vval">${v.taxel_change === null || v.taxel_change === undefined ? "–" : Math.round(v.taxel_change).toLocaleString()}</div>
-      <div class="vwhat">max taxel change vs threshold ${tthr.toLocaleString()}</div>
-      ${gaugeHtml(v.taxel_change, tthr, votes.taxels)}
-      <div class="vimg ${S.imgts.hold_taxels ? "has" : ""}"><img id="img-hold_taxels" alt=""></div>
-    </div>
-    <div class="vtile">
-      <div class="vhead"><span class="vname">Fingertip sound</span>${badgeHtml(votes.mic)}</div>
-      <div class="vval">${v.mic_rms === null || v.mic_rms === undefined ? "–" : Math.round(v.mic_rms).toLocaleString()}</div>
-      <div class="vwhat">loudest 50 ms of closing vs ${mthr.toLocaleString()}</div>
-      ${gaugeHtml(v.mic_rms, mthr, votes.mic)}
-      <div class="vimg vimg2 ${S.imgts.hold_spec_left || S.imgts.hold_spec_right ? "has" : ""}"><img id="img-hold_spec_left" alt=""><img id="img-hold_spec_right" alt=""></div>
-    </div>`;
-  if (S.imgts.hold_crop) $("img-hold_crop").src = `/img/hold_crop?t=${S.imgts.hold_crop}`;
-  for (const n of ["hold_taxels", "hold_spec_left", "hold_spec_right"])
-    if (S.imgts[n]) $(`img-${n}`).src = `/img/${n}?t=${S.imgts[n]}`;
+  setSense("vo-camera", votes.camera, votes.camera === true ? 100 : votes.camera === false ? 20 : null);
+  setSense("vo-taxels", votes.taxels, pctOf(v.taxel_change, tthr));
+  setSense("vo-mic", votes.mic, pctOf(v.mic_rms, mthr));
+  const state = v.held === null || v.held === undefined ? "checking" : v.held ? "held" : "notheld";
+  ov.classList.toggle("checking", state === "checking");
+  ov.classList.toggle("held", state === "held");
+  ov.classList.toggle("notheld", state === "notheld");
+  $("vo-verdict").textContent =
+    state === "checking" ? "Feeling the grip…" : v.held ? "Yes, the plug is in the gripper!" : "No plug — the robot will try again";
+  ov.classList.remove("hidden");
 }
 
 /* ---------- charts ---------- */
@@ -192,7 +175,7 @@ function drawChart(canvas, series, opts) {
   const x = (t) => ((t - (now - win)) / win) * (W - padR);
   const y = (v) => H - 4 - (v / ymax) * (H - 14);
   ctx.strokeStyle = "#232735";
-  ctx.fillStyle = "#5c6273";
+  ctx.fillStyle = "#9aa1b3";
   ctx.font = "15px system-ui";
   ctx.lineWidth = 1;
   for (let k = 0; k <= 4; k++) {
@@ -274,12 +257,12 @@ function drawCharts() {
 
 /* the step cards merged into one: the card shows the NEWEST detection view of the pipeline (the names arrive in pipeline order) */
 const STEP_FRAMES = [
-  ["robot_plan", "Grasp plan", "where to pick the plug"],
-  ["robot_after_grasp", "Hold check", "is the plug really in the gripper?"],
-  ["step_hole_check", "Hole view", "looking straight down at the car frame"],
-  ["step_hole_check_found", "Hole found", "the detected hole (red) vs predicted"],
-  ["step_tool_view", "Tool holder", "arrow = detected long axis"],
-  ["step_after_push", "After the push", "is the plug seated?"],
+  ["robot_plan", "Grasp plan"],
+  ["robot_after_grasp", "Hold check"],
+  ["step_hole_check", "Hole view"],
+  ["step_hole_check_found", "Hole found"],
+  ["step_tool_view", "Tool holder"],
+  ["step_after_push", "After the push"],
 ];
 const STEP_NAMES = new Set(STEP_FRAMES.map((f) => f[0]));
 
@@ -291,7 +274,6 @@ function refreshStepFrame() {
   const img = $("img-step");
   img.src = `/img/${best}?t=${S.imgts[best]}`;
   $("step-frame-name").textContent = meta[1];
-  $("step-frame-hint").textContent = meta[2];
   img.closest(".imgbox").classList.add("has");
 }
 
@@ -343,8 +325,8 @@ function onBus(ev) {
     S.thresholds = ev.thresholds || null;
     S.currentStep = -1;
     S.force = []; S.sound = []; S.baseline = []; S.marks = []; S.log = [];
+    S.votes = null;  // a fresh run asks the grip question again from scratch
     setStatus("running");
-    $("thresholds").innerHTML = thText();
     renderSteps();
     return;
   }
@@ -364,37 +346,18 @@ function onBus(ev) {
     return;
   }
   if (ev.kind === "run_end") {
-    const why = ev.reason ? `Stopped: ${ev.reason}` : "The run stopped before finishing.";
-    setStatus(ev.ok ? "done" : "stopped", ev.ok ? "Done. The plug is seated and the tool is back in its holder." : why);
+    setStatus(ev.ok ? "done" : "stopped");
+    hideVote();
     addLog({ t: ev.t, name: ev.ok ? "run finished" : "run stopped", detail: ev.reason || "" }, ev.ok ? "good" : "bad");
     return;
   }
   if (ev.kind === "run_lost") {
-    setStatus("stopped", "The demo stopped reporting. Is the run still alive?");
+    setStatus("stopped");
+    hideVote();
   }
 }
 
 const yn = (v) => (v === true ? "yes" : v === false ? "no" : "–");
-
-function thText() {
-  const t = S.thresholds;
-  if (!t) return "waiting for a run…";
-  const stop = `<span class="k">stop pushing</span> at ${Math.round(S.run.seat_force_n || 0)} N &nbsp;·&nbsp;`;
-  const vote = `<span class="k">hold vote</span> = touch ${t.taxel_held} ADC / sound ${t.mic_held} RMS, camera counts twice`;
-  if (t.fused_snap_only) {
-    const sd = t.seat_drop;
-    return `${stop}
-  <span class="k">seated</span> = ${sd ? `force drops ${sd.fall_n} N once ${sd.travel_mm} mm past the touch (from ${sd.min_peak_n} N), or ` : ""}drops ${t.drop_only_n} N past ${t.fused_min_n} N${t.mic_snap === false
-    ? ` (no sound snap for this plug; a pop ${t.fused_mic_ratio}× quiet at the drop skips the side pushes)`
-    : `, or ${t.fused_drop_n} N while the sound is ${t.fused_mic_ratio}× the quiet level`} &nbsp;·&nbsp;
-  ${vote}`;
-  }
-  return `${stop}
-  <span class="k">snap</span> = force drops ${t.fused_drop_n} N below its peak past ${t.fused_min_n} N while the sound is ${t.fused_mic_ratio}× the quiet level &nbsp;·&nbsp;
-  <span class="k">click</span> = sound ${t.click_ratio}× quiet &nbsp;·&nbsp;
-  <span class="k">plateau</span> = force rises &lt;1 N over 1.5 mm past ${t.plateau_min_n} N &nbsp;·&nbsp;
-  <span class="k">hold vote</span> = touch ${t.taxel_held} ADC / sound ${t.mic_held} RMS, camera counts twice`;
-}
 
 /* ---------- SSE plumbing ---------- */
 
@@ -412,7 +375,6 @@ function applySnapshot(st) {
   for (const ev of st.states || []) if (ev.t >= since) onBus(ev);
   renderVotes();
   renderSteps();
-  $("thresholds").innerHTML = thText();
   for (const name of Object.keys(S.imgts)) refreshImg(name);
 }
 

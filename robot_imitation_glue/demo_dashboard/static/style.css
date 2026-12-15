@@ -22,27 +22,26 @@ body {
   font: 500 22px/1.35 system-ui, "Segoe UI", Roboto, sans-serif;
   height: 100vh;
   display: grid;
-  grid-template-rows: auto auto 1fr;
+  grid-template-rows: auto 1fr;
   gap: 10px;
   padding: 10px 8px 12px;
   overflow: hidden;
 }
 
 /* header: logos left, step tracker in the middle, status right - all in one row */
-header { display: flex; align-items: center; gap: 12px; flex-wrap: wrap; }
-.logos { display: flex; align-items: center; gap: 10px; }
+header { display: flex; align-items: center; gap: 18px; flex-wrap: wrap; }
+.logos { display: flex; align-items: center; gap: 30px; }
 header .logo { width: auto; object-fit: contain; opacity: .95; }
-.logo-ugent { height: 64px; }
-.logo-imec { height: 46px; }
-.logo-fair { height: 50px; }
-.brand { color: var(--text); font-size: 20px; font-weight: 700; letter-spacing: .5px; white-space: nowrap; }
+.logo-ugent { height: 90px; }
+.logo-imec { height: 66px; }
+.logo-fair { height: 72px; }
 .headright { display: flex; align-items: center; gap: 8px; }
 .statusline { display: flex; align-items: center; gap: 8px; }
 .clock { font-variant-numeric: tabular-nums; font-size: 21px; color: var(--text); }
 
 #fsbtn {
   width: 46px; height: 46px; border-radius: 10px; border: 1px solid var(--line); background: var(--panel);
-  color: var(--dim); font-size: 24px; cursor: pointer; line-height: 1;
+  color: #c8cfdd; font-size: 24px; cursor: pointer; line-height: 1;
 }
 #fsbtn:hover { color: var(--text); border-color: var(--dim); }
 
@@ -64,16 +63,12 @@ body.waiting .pill { background: rgba(255, 183, 3, .16); color: var(--amber); bo
 }
 .step .num { font-size: 15px; color: var(--dim); font-variant-numeric: tabular-nums; }
 .step .name { font-weight: 700; font-size: 19px; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
-.step.pending { opacity: .45; }
+.step.pending { opacity: .6; }
 .step.active { border-color: var(--blue); background: rgba(76, 201, 240, .1); }
 .step.done { border-color: rgba(61, 214, 140, .5); }
 .step.done .num::after { content: "✓"; color: var(--green); margin-left: 3px; }
-#action { font-size: 29px; font-weight: 600; color: var(--blue); min-height: 40px; padding-left: 2px; }
-body.done #action { color: var(--green); }
-body.stopped #action { color: var(--red); }
-body.waiting #action { color: var(--amber); }
 
-/* main grid: the left column runs to the bottom, the single decision card sits under the sensor columns */
+/* main grid: the left column runs to the bottom, the chart card sits under the sensor columns */
 main {
   display: grid; grid-template-columns: 1.45fr .78fr .78fr; gap: 10px; min-height: 0;
   grid-template-rows: 1.35fr 1fr;
@@ -89,7 +84,6 @@ main {
 .panel { background: var(--panel); border: 1px solid var(--line); border-radius: 12px; padding: 8px 12px; min-height: 0; display: flex; flex-direction: column; }
 figcaption { color: var(--dim); font-size: 18px; font-weight: 700; letter-spacing: .3px; text-transform: uppercase; display: flex; gap: 8px; align-items: baseline; }
 figcaption b { color: var(--text); }
-figcaption .hint { color: var(--dim); font-weight: 400; text-transform: none; font-size: 17px; }
 figcaption .stale { margin-left: auto; color: var(--red); font-size: 15px; display: none; }
 .staleon figcaption .stale { display: inline; }
 .staleon .imgbox img { opacity: .25; }
@@ -97,7 +91,7 @@ figcaption .stale { margin-left: auto; color: var(--red); font-size: 15px; displ
 .imgbox { position: relative; flex: 1; min-height: 0; margin-top: 6px; }
 .imgbox img { width: 100%; height: 100%; object-fit: contain; border-radius: 6px; background: #000; display: none; }
 .imgbox.has img { display: block; }
-.imgbox .ph { position: absolute; inset: 0; display: flex; align-items: center; justify-content: center; color: #4b5063; font-size: 18px; }
+.imgbox .ph { position: absolute; inset: 0; display: flex; align-items: center; justify-content: center; color: #a8afbe; font-size: 18px; }
 .imgbox.has .ph { display: none; }
 .readout { color: var(--dim); font-size: 18.5px; padding-top: 5px; font-variant-numeric: tabular-nums; }
 .specline { display: grid; grid-template-columns: 92px 1fr; gap: 8px; align-items: stretch; flex: 1; min-height: 0; margin-top: 6px; }
@@ -106,43 +100,47 @@ figcaption .stale { margin-left: auto; color: var(--red); font-size: 15px; displ
 .specline .imgbox img { object-fit: fill; }
 #sound-readout b { color: var(--orange); }
 
-/* the merged decision card: hold votes during the pick steps, push charts during the seating steps */
-#decision { grid-area: decision; }
+/* the decision card: push force + sound, resident; the vote overlay swaps in for a few seconds */
+#decision { grid-area: decision; position: relative; }
 #decision h3 { font-size: 21px; text-transform: uppercase; letter-spacing: .5px; color: var(--dim); margin-bottom: 8px; }
-#decision-votes, #decision-seat { display: flex; flex-direction: column; flex: 1; min-height: 0; }
+#decision-seat { display: flex; flex-direction: column; flex: 1; min-height: 0; }
 #decision .hidden { display: none; }
-
-.vote-banner { border-radius: 8px; padding: 8px 14px; font-weight: 800; font-size: 23px; letter-spacing: .5px; background: #333845; }
-.vote-banner.idle { color: var(--dim); font-weight: 500; font-size: 20px; }
-.vote-banner.held { background: rgba(61,214,140,.18); color: var(--green); }
-.vote-banner.notheld { background: rgba(255,93,93,.18); color: var(--red); }
-.vote-banner.checking { background: rgba(255,183,3,.14); color: var(--amber); }
-#vote-tiles { display: grid; grid-template-columns: 1fr 1fr 1fr; gap: 8px; margin-top: 6px; flex: 1; min-height: 0; }
-.vtile { background: var(--panel2); border-radius: 8px; padding: 6px 10px; display: flex; flex-direction: column; min-height: 0; }
-.vtile .vhead { display: flex; align-items: center; gap: 8px; }
-.vtile .vname { font-size: 17px; color: var(--dim); text-transform: uppercase; }
-.badge { margin-left: auto; width: 26px; height: 26px; border-radius: 50%; background: #333845; display: flex; align-items: center; justify-content: center; font-weight: 900; font-size: 15px; flex: none; }
-.badge.yes { background: var(--green); color: #06281a; }
-.badge.no { background: var(--red); color: #2b0b0b; }
-.badge.nodata { color: var(--text); }
-.vtile .vval { font-size: 23px; font-weight: 700; font-variant-numeric: tabular-nums; margin-top: 2px; }
-.vtile .vwhat { color: var(--dim); font-size: 15.5px; line-height: 1.2; }
-.gauge { margin-top: 6px; height: 10px; background: #262a36; border-radius: 6px; position: relative; overflow: hidden; flex: none; }
-.gauge .fill { position: absolute; inset: 0 auto 0 0; width: 0%; background: var(--red); border-radius: 6px; transition: width .3s; }
-.gauge .fill.yes { background: var(--green); }
-.gauge .thr { position: absolute; top: -3px; bottom: -3px; left: 50%; width: 2px; background: var(--text); }
-.vimg { flex: 1; min-height: 0; margin-top: 4px; overflow: hidden; }
-.vimg2 { display: grid; grid-template-rows: 1fr 1fr; gap: 4px; }
-.vimg img { width: 100%; height: 100%; object-fit: contain; border-radius: 6px; background: #000; display: none; }
-.vimg.has img { display: block; }
-.vote-note { margin-top: 8px; color: var(--amber); font-size: 19px; }
-.hidden { display: none !important; }
 
 .chartbox { flex: 1; min-height: 0; position: relative; margin-top: 4px; }
 .chartbox canvas { position: absolute; inset: 0; width: 100%; height: 100%; }
-.chartlabel { position: absolute; left: 4px; bottom: 2px; font-size: 15.5px; color: #5c6273; pointer-events: none; }
-.thresholds { font-size: 18px; color: var(--dim); padding-top: 4px; }
-.thresholds .k { color: var(--text); font-weight: 600; }
+.chartlabel { position: absolute; left: 4px; bottom: 2px; font-size: 15.5px; color: #9aa1b3; pointer-events: none; }
+
+/* three-senses hold vote: occupies the decision card from the grasp until the push (steps 2-5), then the charts return */
+#voteoverlay {
+  position: absolute; inset: 0; z-index: 10; display: flex; align-items: center; justify-content: center;
+  background: var(--panel); border: 2px solid var(--blue); border-radius: 12px;
+}
+.vo-card { width: min(1200px, 96%); text-align: center; padding: 12px 16px; }
+#voteoverlay.checking { border-color: var(--amber); }
+#voteoverlay.held { border-color: var(--green); }
+#voteoverlay.notheld { border-color: var(--red); }
+.vo-title { font-size: 40px; font-weight: 800; color: var(--text); }
+.vo-senses { display: flex; gap: 24px; margin-top: 16px; }
+.vo-sense {
+  flex: 1; background: var(--panel2); border-radius: 12px; padding: 14px 18px 18px; color: #767f93;
+}
+.vo-sense.yes { color: var(--green); }
+.vo-sense.no { color: var(--red); }
+.vo-sense svg { width: 52px; height: 52px; display: block; margin: 0 auto; }
+.vo-name { font-size: 28px; font-weight: 800; color: var(--text); margin-top: 6px; }
+.vo-bar { position: relative; height: 12px; border-radius: 6px; background: #262a36; margin-top: 22px; }
+.vo-fill { position: absolute; inset: 0 auto 0 0; width: 12%; border-radius: 6px; background: #59627a; transition: width .3s; }
+.vo-sense.yes .vo-fill { background: var(--green); }
+.vo-sense.no .vo-fill { background: var(--red); }
+.vo-tick { position: absolute; top: -5px; bottom: -5px; left: 50%; width: 2px; background: var(--text); }
+.vo-bar::after {
+  content: "enough"; position: absolute; left: 50%; transform: translateX(-50%); top: -21px;
+  font-size: 13px; font-weight: 600; color: var(--dim);
+}
+.vo-verdict { margin-top: 20px; font-size: 34px; font-weight: 800; color: var(--blue); }
+#voteoverlay.held .vo-verdict { color: var(--green); }
+#voteoverlay.notheld .vo-verdict { color: var(--red); }
+#voteoverlay.checking .vo-verdict { color: var(--amber); }
 
 #feederror {
   position: fixed; left: 50%; transform: translateX(-50%); bottom: 14px;

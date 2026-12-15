@@ -13,7 +13,6 @@
     <img class="logo logo-ugent" src="/static/ugent_white.png" alt="Ghent University">
     <img class="logo logo-imec" src="/static/imec_white.png" alt="imec">
     <img class="logo logo-fair" src="/static/fair_white.svg" alt="Flanders AI Research Program">
-    <span class="brand">IDLab-AIRO</span>
   </div>
   <nav id="steps"></nav>
   <div class="headright">
@@ -25,34 +24,32 @@
   </div>
 </header>
 
-<div id="action"><span id="actiontext">Waiting for the demo. The fingertip sensors below are already live.</span></div>
-
 <main>
   <section id="col-left">
     <figure class="panel hero" id="fig-robot_wrist">
-      <figcaption>Wrist camera <span class="hint">the robot's eye, live</span><span class="stale">no signal</span></figcaption>
+      <figcaption>Wrist camera <span class="stale">no signal</span></figcaption>
       <div class="imgbox"><img id="img-robot_wrist" alt=""><span class="ph">waiting for the demo</span></div>
     </figure>
     <figure class="panel" id="fig-step">
-      <figcaption><b id="step-frame-name">Step view</b> <span class="hint" id="step-frame-hint">the last thing the robot looked at</span><span class="stale">no signal</span></figcaption>
+      <figcaption><b id="step-frame-name">Step view</b><span class="stale">no signal</span></figcaption>
       <div class="imgbox"><img id="img-step" alt=""><span class="ph">waiting for the demo</span></div>
     </figure>
   </section>
 
   <section id="col-mid">
     <figure class="panel" id="fig-pressure">
-      <figcaption>Touch <span class="hint">16 taxels at 4 sensitivity ranges (base)</span><span class="stale">no signal</span></figcaption>
+      <figcaption>Touch <span class="stale">no signal</span></figcaption>
       <div class="imgbox"><img id="img-pressure" alt=""><span class="ph">waiting for the fingertip</span></div>
       <div class="readout" id="taxel-readout">mean ADC per base: –</div>
     </figure>
     <div class="row2">
       <figure class="panel" id="fig-tof">
-        <figcaption>Distance <span class="hint">ToF, 8&times;8</span><span class="stale">no signal</span></figcaption>
+        <figcaption>Distance <span class="stale">no signal</span></figcaption>
         <div class="imgbox"><img id="img-tof" alt=""><span class="ph">waiting</span></div>
         <div class="readout" id="tof-readout">centre: –</div>
       </figure>
       <figure class="panel" id="fig-finger_cam">
-        <figcaption>Fingertip camera <span class="hint">in the gripper</span><span class="stale">no signal</span></figcaption>
+        <figcaption>Fingertip camera <span class="stale">no signal</span></figcaption>
         <div class="imgbox"><img id="img-finger_cam" alt=""><span class="ph">waiting</span></div>
       </figure>
     </div>
@@ -60,7 +57,7 @@
 
   <section id="col-right">
     <figure class="panel" id="fig-spec">
-      <figcaption>Hearing <span class="hint">two microphones, last 1 s, low &rarr; high pitch</span><span class="stale">no signal</span></figcaption>
+      <figcaption>Hearing <span class="stale">no signal</span></figcaption>
       <div class="specline"><label>left mic</label><div class="imgbox"><img id="img-spec_left" alt=""><span class="ph">waiting</span></div></div>
       <div class="specline"><label>right mic</label><div class="imgbox"><img id="img-spec_right" alt=""><span class="ph">waiting</span></div></div>
       <div class="readout" id="sound-readout">loudness: –</div>
@@ -68,16 +65,35 @@
   </section>
 
   <section class="panel" id="decision">
-    <h3 id="decision-title">Decision &middot; is the plug held?</h3>
-    <div id="decision-votes">
-      <div id="vote-banner" class="vote-banner idle">no grasp checked yet</div>
-      <div id="vote-tiles"></div>
-      <div id="vote-note" class="vote-note hidden"></div>
-    </div>
-    <div id="decision-seat" class="hidden">
+    <h3 id="decision-title">Decision &middot; when is the plug in?</h3>
+    <div id="decision-seat">
       <div class="chartbox"><canvas id="forceChart"></canvas><div class="chartlabel">push force at the wrist (N) &middot; last 60 s</div></div>
       <div class="chartbox"><canvas id="soundChart"></canvas><div class="chartlabel">sound of the fingertip mics &middot; last 60 s</div></div>
-      <div class="thresholds" id="thresholds">waiting for a run&hellip;</div>
+    </div>
+
+    <!-- three-senses hold vote: occupies the card from the grasp until the push takes it back -->
+    <div id="voteoverlay" class="hidden">
+      <div class="vo-card">
+        <div class="vo-title">Did it grab the plug?</div>
+        <div class="vo-senses">
+          <div class="vo-sense" id="vo-camera">
+            <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M2.2 12S6 6.2 12 6.2 21.8 12 21.8 12 18 17.8 12 17.8 2.2 12 2.2 12z" fill="none" stroke="currentColor" stroke-width="1.7"/><circle cx="12" cy="12" r="2.9" fill="currentColor"/></svg>
+            <div class="vo-name">Saw it</div>
+            <div class="vo-bar"><div class="vo-fill"></div><div class="vo-tick"></div></div>
+          </div>
+          <div class="vo-sense" id="vo-taxels">
+            <svg viewBox="0 0 24 24" aria-hidden="true"><circle cx="12" cy="12" r="3" fill="currentColor"/><path d="M12 4.6a7.4 7.4 0 0 1 7.4 7.4M12 4.6a7.4 7.4 0 0 0-7.4 7.4 7.4 7.4 0 0 0 7.4 7.4 7.4 7.4 0 0 0 7.4-7.4" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round"/></svg>
+            <div class="vo-name">Felt it</div>
+            <div class="vo-bar"><div class="vo-fill"></div><div class="vo-tick"></div></div>
+          </div>
+          <div class="vo-sense" id="vo-mic">
+            <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M9.2 7a4.8 4.8 0 1 1 9.6 0c0 2.9-2.2 3.9-3.2 5.4-.8 1.1-1 2-1 3.3a2.9 2.9 0 0 1-5.8 0" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round"/></svg>
+            <div class="vo-name">Heard it</div>
+            <div class="vo-bar"><div class="vo-fill"></div><div class="vo-tick"></div></div>
+          </div>
+        </div>
+        <div class="vo-verdict" id="vo-verdict"></div>
+      </div>
     </div>
   </section>
 </main>
