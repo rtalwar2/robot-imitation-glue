@@ -134,6 +134,28 @@ def test_drop_cue_window_is_bounded_and_fires_on_the_drop():
     assert why is not None and why.startswith("drop")
 
 
+def test_round_fused_snap_waits_for_40_n():
+    """Raman 2026-12-15: the round's mic snap only above 40 N; other plugs keep the 30 N gate."""
+    from robot_imitation_glue.ur5station.plugs import plug_tool_insert as pti
+
+    def snap_at(peak, **kw):
+        rec = _Recorder()
+        cues = pti.SeatCues(rec, fused_only=True, **kw)
+        cues(0.0, 0.0, 0.0)  # the mic baseline (100) before contact
+        for i in range(1, 50):
+            cues(i * 0.01, peak * i / 49, i * 1e-4)
+        rec.rms_history.append(1000.0)
+        rec.rms_times.append(0.5)
+        return cues(0.5, peak - 2.5, 0.006)
+
+    assert (snap_at(34.0) or "").startswith("snap")  # the 30 N default
+    round_min = pti.FUSED_MIN_N_BY_TYPE["big_round_black"]
+    assert round_min == 40.0
+    assert snap_at(34.0, fused_min_n=round_min) is None
+    assert (snap_at(44.0, fused_min_n=round_min) or "").startswith("snap")
+    assert "big_oval_black" not in pti.FUSED_MIN_N_BY_TYPE  # the oval recipe stays
+
+
 class _Arm:
     def __init__(self):
         self.moves = []

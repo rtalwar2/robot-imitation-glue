@@ -161,6 +161,8 @@ FUSED_MIC_RATIO, FUSED_MIC_WINDOW_S = 3.0, 0.4  # a 20 ms mic RMS this many time
 # seated. Big round, 2026-12-12 (runs 19-26): it seats at ~10 mm with a 3-4.5 N fall at 24-30 N, below the 30 N gate
 # (24 and 26 ground on to the 60 N cap); every run dips 2-3 N at ~7 mm before that, hence the 9 mm
 SEAT_DROP_BY_TYPE = {"big_round_black": (3.0, 22.0, 0.009)}
+# the fused snap gate per plug (Raman 2026-12-15: round at 40 N; it snapped at 31-34 N today, plugs touching ~5 mm lower)
+FUSED_MIN_N_BY_TYPE = {"big_round_black": 40.0}
 # no 2 N + mic snap: the big oval seats on a 6-7 N drop at 52-69 N (runs 33-47); run 50 a background sound with a
 # 2.6 N wobble at 43 N stopped the push early
 NO_MIC_SNAP_TYPES = ("big_oval_black",)
@@ -332,8 +334,9 @@ class FingerRecorder:
 class SeatCues:
     """The push's stop rule beyond the force limit: snap (force drop), plateau (force stops rising), mic click."""
 
-    def __init__(self, recorder, fused_only=False, seat_drop=None, mic_snap=True):
+    def __init__(self, recorder, fused_only=False, seat_drop=None, mic_snap=True, fused_min_n=FUSED_MIN_N):
         self.recorder, self.peak, self.baseline = recorder, 0.0, None
+        self.fused_min_n = fused_min_n  # FUSED_MIN_N_BY_TYPE
         self.mic_snap = mic_snap  # False: only DROP_ONLY_N stops a fused-snap-only push (NO_MIC_SNAP_TYPES)
         self.fused_only = fused_only  # the pop AND the force drop must come together; the other cues stay off
         self.seat_drop = seat_drop if fused_only else None  # SEAT_DROP_BY_TYPE entry
@@ -375,7 +378,7 @@ class SeatCues:
             if recent_peak >= min_peak and past >= travel and recent_peak - snap_f >= fall:
                 return f"drop: force {recent_peak:.1f} -> {snap_f:.1f} N, {past * 1000:.1f} mm past the touch (seated)"
         # the gate is the 0.5 s peak, not the sample: the pop's own fall below 30 N may not disarm the cue
-        if recent_peak >= FUSED_MIN_N and self.baseline is not None:
+        if recent_peak >= self.fused_min_n and self.baseline is not None:
             mic, i = 0.0, len(rec.rms_times) - 1
             while i >= 0 and rec.rms_times[i] >= t - FUSED_MIC_WINDOW_S:
                 mic, i = max(mic, rec.rms_history[i]), i - 1
@@ -1478,16 +1481,18 @@ def push_plug(ur_left, hole_pose, seat_force, reader, out_dir, log, q_ref, rib_a
     cue_txt = "a seating force drop (6 N, or 2 N together with a mic pop)" if (cues and fused_only) else (
         "a snap, a force plateau or a click" if cues else "nothing but the force limit")  # fmt: skip
     mic_snap = plug_type not in NO_MIC_SNAP_TYPES
+    fused_min_n = FUSED_MIN_N_BY_TYPE.get(plug_type, FUSED_MIN_N)
     if cues and fused_only and not mic_snap:
         cue_txt = f"a seating force drop of {DROP_ONLY_N:.0f} N (no mic snap for this plug)"
     if cues and seat_drop is not None:
         cue_txt = (f"a seating force drop ({seat_drop[0]:.0f} N once {seat_drop[2] * 1000:.0f} mm past the touch, "
-                   f"6 N, or 2 N together with a mic pop)")  # fmt: skip
+                   f"6 N, or 2 N together with a mic pop above {fused_min_n:.0f} N)")  # fmt: skip
     dashboard.phase("seat", f"push the plug's centre at {PUSH_SPEED * 1000:.0f} mm/s until {seat_force:.0f} N or "
                     f"{cue_txt}")  # fmt: skip
     with FingerRecorder(reader) as recorder:
         time.sleep(1.0)  # mic baseline before the motion
-        seat = SeatCues(recorder, fused_only=fused_only, seat_drop=seat_drop, mic_snap=mic_snap) if cues else None
+        seat = SeatCues(recorder, fused_only=fused_only, seat_drop=seat_drop, mic_snap=mic_snap,
+                        fused_min_n=fused_min_n) if cues else None  # fmt: skip
         if wiggle and rib_axis is not None:  # big oval: one continuous motion to the hold (Raman 2026-12-10: rib clicks
             seat = None  # and one-sided snaps stopped it early); ends at the force limit or after WIGGLE_HOLD_S held
         if wiggle:  # (cone half-angle deg, period s)
@@ -1700,7 +1705,7 @@ def run(args, ur_left, gripper, camera, reader, log=None):  # noqa: C901
                 "thresholds": {
                     "taxel_held": float(hold_fusion.TAXEL_HELD),
                     "mic_held": float(hold_fusion.MIC_HELD),
-                    "fused_min_n": FUSED_MIN_N,
+                    "fused_min_n": FUSED_MIN_N_BY_TYPE.get(args.type, FUSED_MIN_N),
                     "fused_drop_n": FUSED_DROP_N,
                     "fused_mic_ratio": FUSED_MIC_RATIO,
                     "drop_only_n": DROP_ONLY_N,
