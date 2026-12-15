@@ -2,7 +2,7 @@
 
 Everything runs on unique fake topics (fixtest_<pid>_<hex>), never on the live "crap_finger" topic, and every
 RLIMIT_NOFILE change happens in a child process. Both read paths are tested: the stock airo-ipc SMReader and the fixed
-copy in $AIRO_IPC_FIX (default ~/airo_ipc_fix/sm_reader.py; those cases skip without it). The stock cases are strict
+copy the demo uses (plugs/airo_ipc_sm_reader.py, or $AIRO_IPC_FIX_FILE). The stock cases are strict
 xfails: they reproduce the bug, and turn into failures (remove the mark) once the fix lands in the submodule.
 """
 
@@ -29,7 +29,7 @@ from robot_imitation_glue.ur5station.plugs import finger_ipc
 
 SHM = Path("/dev/shm")
 REPO = Path(__file__).resolve().parents[1]
-FIX_FILE = Path(os.environ.get("AIRO_IPC_FIX", "~/airo_ipc_fix")).expanduser() / "sm_reader.py"
+FIX_FILE = Path(os.environ.get("AIRO_IPC_FIX_FILE", REPO / "robot_imitation_glue/ur5station/plugs/airo_ipc_sm_reader.py"))
 PREFIX = f"fixtest_{os.getpid()}_"
 STOCK_BUG = "stock airo-ipc: SharedMemory.__init__ unlinks on a failed mmap and partial attaches leak fds"
 
@@ -499,3 +499,10 @@ def test_fixed_reader_gives_up_on_a_missing_writer_with_one_warning():
         assert len(warnings) == 1, warnings
     finally:
         logger.remove(sink)
+
+
+def test_finger_reader_uses_the_fixed_reader():
+    from robot_imitation_glue.ur5station.plugs import airo_ipc_sm_reader
+
+    assert finger_ipc.SMReader is airo_ipc_sm_reader.SMReader
+    assert finger_ipc.WaitingForFirstMessageException is airo_ipc_sm_reader.WaitingForFirstMessageException

@@ -23,9 +23,10 @@ from pathlib import Path
 import cv2
 import numpy as np
 from airo_ipc.cyclone_shm.idl_shared_memory.base_idl import BaseIdl
-from airo_ipc.cyclone_shm.patterns.sm_reader import SMReader, WaitingForFirstMessageException
 from airo_ipc.cyclone_shm.patterns.sm_writer import SMWriter
 from cyclonedds.domain import DomainParticipant
+
+from robot_imitation_glue.ur5station.plugs.airo_ipc_sm_reader import SMReader, WaitingForFirstMessageException
 
 FINGER_TOOLS = Path(os.environ.get("CRAP_FINGER_TOOLS", "~/crap_finger/tools")).expanduser()
 TOPIC = "crap_finger"
@@ -267,8 +268,8 @@ class FingerReader:
     def close(self):
         """Stop for good: latest() is None from now on and never subscribes again, and the current subscription's
         shared memory is unmapped (never unlinked: the publisher owns it). Limits: an attach still blocked inside
-        SMReader() (the stock airo-ipc waits for a publisher without timeout) cannot be interrupted, it disposes its
-        reader when it returns; the DDS participant and reader are left to the garbage collector."""
+        SMReader() (waits up to its 60 s writer timeout) cannot be interrupted, it disposes its reader when it
+        returns; the DDS participant and reader are left to the garbage collector."""
         with self._lock:
             self._closed = True
             reader, self._reader = self._reader, None
