@@ -19,3 +19,132 @@ def test_recipes_are_the_locked_ones():
                                    "--sides-mm", "2"]  # fmt: skip
     assert r["white"] == ["--type", "white", "--hole", "5"]
     assert demo_loop.RUN_ARGS == ["--dashboard", "--demo"]
+
+
+def test_recipes_parse_like_the_command_line():
+    p = demo_loop.p
+    args = p.parse_args([*demo_loop.RECIPES["big_oval_black"], *demo_loop.RUN_ARGS])
+    assert (args.type, args.hole, args.seat_force, args.fused_snap_only, args.sides_mm) == ("big_oval_black", 1, 70.0,
+                                                                                            True, 2.0)  # fmt: skip
+    assert args.demo and args.dashboard and not args.wiggle and not args.align_push
+    white = p.parse_args([*demo_loop.RECIPES["white"], *demo_loop.RUN_ARGS])
+    assert white.seat_force == p.SEAT_FORCE_BY_TYPE.get("white", p.SEAT_FORCE_N)
+
+
+def test_setup_process_runs_once(monkeypatch):
+    p = demo_loop.p
+    monkeypatch.setattr(p, "_process_ready", [])
+    monkeypatch.setattr(p.register_holes, "capture", lambda *a: (None, "no tag"))
+    from robot_imitation_glue.ur5station.plugs import hover_hole
+
+    monkeypatch.setattr(hover_hole, "localize_sheet", hover_hole.localize_sheet)
+    args = p.parse_args(["--type", "white", "--hole", "5", "--no-rerun"])
+    p.setup_process(args)
+    wrapped = p.register_holes.capture
+    p.setup_process(args)
+    assert p.register_holes.capture is wrapped  # not wrapped twice
+
+
+def test_gripper_log_listener_leaves_with_its_run():
+    import threading
+    import time
+
+    p = demo_loop.p
+
+    class Gripper:
+        def _communicate(self, _):
+            return "OBJ 3"
+
+        def get_current_width(self):
+            return 0.04
+
+    before = len(p.dashboard.phase_listeners)
+    stop = threading.Event()
+    _, phases = p.log_gripper(Gripper(), stop)
+    p.dashboard.phase("grasp", "test")
+    stop.set()
+    time.sleep(0.3)
+    assert phases and len(p.dashboard.phase_listeners) == before
+
+
+class FakeCamera:
+    depth, name, fps = False, "fake camera", 30
+
+    def get_bgr(self):
+        import time
+
+        import numpy as np
+
+        time.sleep(1 / 30)
+        return np.zeros((48, 64, 3), np.uint8)
+
+
+def test_recorded_camera_records_one_video_per_run(tmp_path):
+    import shutil
+    import time
+
+    if shutil.which("ffmpeg") is None:
+        pytest.skip("no ffmpeg")
+    camera = demo_loop.register_holes.RecordedCamera(FakeCamera())
+    try:
+        for name in ("a", "b"):
+            camera.record(tmp_path / name / "wrist.mkv")
+            time.sleep(0.4)
+            camera.get_bgr()
+            camera.stop_recording()
+        assert camera.alive()
+    finally:
+        camera.close()
+    for name in ("a", "b"):
+        assert (tmp_path / name / "wrist.mkv").stat().st_size > 0
+        assert len((tmp_path / name / "wrist.mkv.times.txt").read_text().split()) >= 5
+
+
+def test_output_writes_the_run_log_and_feeds_the_watchdog(tmp_path):
+    import io
+    import threading
+
+    out = demo_loop.Output(io.StringIO())
+    out.start_run(tmp_path / "run.log")
+    out.write("[phase] grasp\n")
+    out.last = 0.0
+    services = threading.Thread(target=out.write, args=("[services] restart\n",), name="services")
+    services.start()
+    services.join()
+    assert out.last == 0.0  # the services thread does not count as the run's progress
+    assert out.end_run() == "[phase] grasp"
+    out.write("after\n")
+    assert (tmp_path / "run.log").read_text() == "[phase] grasp\n[services] restart\n"
+
+
+@pytest.mark.parametrize(
+    "outcome, ok, reason",
+    [
+        ("seated", True, None),
+        ("relook", False, "no usable plug: " + demo_loop.RELOOK),
+        ("crash", False, "ValueError: boom"),
+        ("early", False, "the run ended early"),
+    ],
+)
+def test_run_recipe_outcomes(monkeypatch, tmp_path, outcome, ok, reason):
+    def fake_run(args, ur, gripper, camera, reader, log):
+        log["drop"] = {}
+        if outcome == "seated":
+            log.update(push={}, tool_back={})
+        elif outcome == "relook":
+            raise SystemExit("no usable plug: " + demo_loop.RELOOK)
+        elif outcome == "crash":
+            raise ValueError("boom")
+
+    class Station:
+        ur = gripper = None
+
+        def wrist(self):
+            return object()
+
+    monkeypatch.setattr(demo_loop.p, "run", fake_run)
+    monkeypatch.setattr(demo_loop.gripper_module, "prepare", lambda gripper: gripper)
+    monkeypatch.setattr(demo_loop, "LOG_DIR", tmp_path)
+    got_ok, got_reason, log = demo_loop.run_recipe(Station(), None, "white", 1)
+    assert (got_ok, got_reason) == (ok, reason)
+    assert "drop" in log and not demo_loop.IN_RUN.is_set()

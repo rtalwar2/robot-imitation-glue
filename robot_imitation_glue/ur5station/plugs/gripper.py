@@ -7,7 +7,12 @@ GRIPPER_SPEED = 0.05  # m/s
 def make_gripper(robot_ip=LEFT_ROBOT_IP):
     from airo_robots.grippers.hardware.robotiq_2f85_urcap import Robotiq2F85
 
-    gripper = Robotiq2F85(robot_ip)
+    return prepare(Robotiq2F85(robot_ip))
+
+
+def prepare(gripper):
+    """Enabled, at GRIPPER_SPEED (the stick grasp and the plug grasp slow it down): on every connect and before each
+    plug of the demo, which keeps one connection."""
     # after an e-stop the gripper stays active (STA 3) with GTO 0 and ignores every move (2026-12-11): re-enable it,
     # holding its current position
     if gripper._communicate("GET GTO") != "GTO 1":

@@ -295,33 +295,60 @@ class RecordedCamera:
     FRAME_TIMEOUT_S: float | None = 60.0  # > WristCamera's reconnect timeout: a lost camera raises there first
 
     def __init__(self, camera, path=None, on_frame=None):
-        import subprocess
         import threading
 
         self.camera = camera
         self.depth = camera.depth
         self.on_frame = on_frame  # on_frame(bgr, unix time), from the grabbing thread (the Rerun dashboard)
         first = camera.get_bgr()
-        height, width = first.shape[:2]
+        self._size = first.shape[1], first.shape[0]
         self.path, self._video = None, None  # _video: (ffmpeg process, frame times file)
-        if path is not None:
-            self.path = Path(path)
-            self.path.parent.mkdir(parents=True, exist_ok=True)
-            self._video = (self._start_ffmpeg(subprocess, width, height), open(f"{self.path}.times.txt", "w"))
+        self._video_lock = threading.Lock()
         self._new_frame = threading.Condition()
         self._frame = (0, first, camera.get_depth() if self.depth else None)
         self._error = None
         self._stop = False
         self._thread = threading.Thread(target=self._run, name="wrist camera recorder", daemon=True)
         self._thread.start()
-        if self.path is not None:
-            print(f"[{camera.name}] recording to {self.path}")
+        if path is not None:
+            self.record(path)
 
-    def _start_ffmpeg(self, subprocess, width, height):
+    def record(self, path):
+        """Write the stream to a new video at `path` (the previous one is closed first), until stop_recording()."""
+        import subprocess
+
+        self.stop_recording()
+        path = Path(path)
+        path.parent.mkdir(parents=True, exist_ok=True)
+        video = (self._start_ffmpeg(subprocess, *self._size, path), open(f"{path}.times.txt", "w"))
+        with self._video_lock:
+            self.path, self._video = path, video
+        print(f"[{self.camera.name}] recording to {path}")
+
+    def stop_recording(self):
+        with self._video_lock:
+            video, self._video = self._video, None
+        if video is None:
+            return
+        ffmpeg, times = video
+        times.close()
+        try:
+            ffmpeg.stdin.close()
+        except BrokenPipeError:
+            pass
+        ffmpeg.wait(timeout=30.0)
+        print(f"[{self.camera.name}] recording saved: {self.path}")
+
+    def alive(self):
+        """False once the grabbing thread stopped on an error (reopen the camera)."""
+        return self._error is None and self._thread.is_alive()
+
+    def _start_ffmpeg(self, subprocess, width, height, path):
         return subprocess.Popen(
             ["ffmpeg", "-loglevel", "error", "-y", "-f", "rawvideo", "-pix_fmt", "bgr24", "-s", f"{width}x{height}",
              "-framerate", str(getattr(self.camera, "fps", 15)), "-i", "-", "-c:v", "libx264", "-preset", "veryfast", "-crf", "18",
-             "-pix_fmt", "yuv420p", str(self.path)], stdin=subprocess.PIPE,
+             "-pix_fmt", "yuv420p", str(path)], stdin=subprocess.PIPE,
+            start_new_session=True,  # a Ctrl-C at the terminal must not end the video (and the recorder) mid-run
         )  # fmt: skip
 
     def _run(self):
@@ -330,10 +357,11 @@ class RecordedCamera:
                 image = self.camera.get_bgr()
                 depth = self.camera.get_depth() if self.depth else None
                 t = time.time()
-                if self._video is not None:
-                    ffmpeg, times = self._video
-                    times.write(f"{t:.4f}\n")
-                    ffmpeg.stdin.write(image.tobytes())
+                with self._video_lock:
+                    if self._video is not None:
+                        ffmpeg, times = self._video
+                        times.write(f"{t:.4f}\n")
+                        ffmpeg.stdin.write(image.tobytes())
                 if self.on_frame is not None:
                     self.on_frame(image, t)
                 with self._new_frame:
@@ -367,16 +395,11 @@ class RecordedCamera:
     def close(self):
         self._stop = True
         self._thread.join(timeout=5.0)
-        if self._video is None:
-            return
-        ffmpeg, times = self._video
-        times.close()
+        self.stop_recording()
         try:
-            ffmpeg.stdin.close()
-        except BrokenPipeError:
+            self.camera.camera.pipeline.stop()
+        except Exception:  # noqa: BLE001  already gone (unplugged)
             pass
-        ffmpeg.wait(timeout=30.0)
-        print(f"[{self.camera.name}] recording saved: {self.path}")
 
 
 def open_wrist_camera(record_path=None, depth=True, on_frame=None):

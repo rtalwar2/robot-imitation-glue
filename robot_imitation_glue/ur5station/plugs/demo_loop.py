@@ -1,7 +1,9 @@
 """
 The never-ending Volvo demo (started by demo.sh): look at the tray, run that plug type's locked recipe
-(plug_tool_insert --demo, one subprocess per plug), stick back, again. Crash-only: every cycle starts by making the arm
-safe (stick back in its holder, a plug in hand back on the tray, home), which is a no-op when home and empty.
+(plug_tool_insert.run with --demo, in this process), stick back, again. One process holds the robot, gripper, wrist camera
+and SAM 3 for the whole demo; a broken robot connection is reopened. Every cycle starts by making the arm safe (stick back
+in its holder, a plug in hand back on the tray, home), which is a no-op when home and empty. A run that prints nothing for
+WATCHDOG_S stops the arm and ends the process (demo.sh starts it again).
 
     python -m robot_imitation_glue.ur5station.plugs.demo_loop     (Ctrl-C: stop after this plug; twice: stop now)
 
@@ -13,10 +15,12 @@ import glob
 import json
 import os
 import signal
+import socket
 import subprocess
 import sys
 import threading
 import time
+import traceback
 from collections import Counter
 from pathlib import Path
 
@@ -31,6 +35,7 @@ REPO = Path(__file__).resolve().parents[3]
 PY = sys.executable
 ROBOT_IP = grasp_plug.LEFT_ROBOT_IP
 DASH_PORT = 8088
+RERUN_PORT = 9876  # the headless server of ~/volvo_scratch/restart_headless.sh
 LOG_DIR = REPO / "outputs" / "plugs" / "demo"
 
 # the locked recipes (Raman 2026-12-12, tag recipes-locked-2026-12-12) and white run 30's; hole by type
@@ -41,8 +46,7 @@ RECIPES = {
     "white": ["--type", "white", "--hole", "5"],
 }
 RUN_ARGS = ["--dashboard", "--demo"]
-WATCHDOG_S = 300.0  # a run that prints nothing for this long hangs: SIGTERM (its waits print every 30 s)
-TERM_GRACE_S = 30.0
+WATCHDOG_S = 300.0  # a run that prints nothing for this long hangs: arm stopped, process restarted (waits print every 30 s)
 FAILS_BEFORE_PAUSE, PAUSE_S = 3, 120.0
 TRAY_LOOK_S = 10.0
 RELOOK = "back to the demo for a new look"  # pick_lube_hover --demo: its type is no longer on the tray
@@ -114,6 +118,7 @@ class Services(threading.Thread):
         self.reader = FingerReader()
         self.started = {"finger": 0.0, "dash": 0.0, "kiosk": 0.0, "rerun": 0.0}
         self.dash_up = False
+        self.rerun_restarted = False  # the main loop reconnects the Rerun dashboard before the next plug
 
     def run(self):
         while True:
@@ -179,6 +184,13 @@ class Services(threading.Thread):
         print("[services] starting the headless Rerun server")
         spawn(["bash", str(Path.home() / "volvo_scratch/restart_headless.sh")], "rerun_restart.log")
         self.started["rerun"] = time.time()
+        self.rerun_restarted = True
+
+
+def rerun_listening():
+    with socket.socket() as s:
+        s.settimeout(0.5)
+        return s.connect_ex(("127.0.0.1", RERUN_PORT)) == 0
 
 
 # ---------------------------------------------------------------- robot
@@ -209,26 +221,79 @@ def wait_robot_ready():
     return False
 
 
-class Robot:
-    """URrtde + gripper for the supervisor's own moves; released before a run (one RTDE control client at a time)."""
+class Station:
+    """Robot, gripper and wrist camera, opened once and reopened only when broken (one RTDE control client)."""
 
-    def __enter__(self):
-        from airo_robots.manipulators.hardware.ur_rtde import URrtde
+    def __init__(self):
+        self.ur = self.gripper = self.camera = None
 
-        try:
-            self.ur = URrtde(ip_address=ROBOT_IP)
-        except Exception as error:  # noqa: BLE001  local mode on the pendant, or the controller busy
-            raise SystemExit(f"cannot take control of the robot ({error}): is the pendant in remote control?")
-        p.guard_joint_moves(self.ur)
-        self.gripper = gripper_module.make_gripper()
+    def robot(self):
+        if self.ur is not None and not self._robot_ok():
+            print("[demo] the robot connection is broken: reconnecting")
+            self.drop_robot()
+        if self.ur is None:
+            from airo_robots.manipulators.hardware.ur_rtde import URrtde
+
+            try:
+                ur = URrtde(ip_address=ROBOT_IP)
+            except Exception as error:  # noqa: BLE001  local mode on the pendant, or the controller busy
+                raise SystemExit(f"cannot take control of the robot ({error}): is the pendant in remote control?")
+            self.ur = ur  # dropped again below unless the guard and the gripper are set up too
+            try:
+                p.guard_joint_moves(ur)
+                self.gripper = gripper_module.make_gripper()
+            except BaseException:
+                self.drop_robot()
+                raise
+        else:
+            try:
+                gripper_module.prepare(self.gripper)  # a run leaves it slowed down (stick grasp)
+            except BaseException:
+                self.drop_robot()  # the gripper socket did not answer: connect afresh next cycle
+                raise
         return self
 
-    def __exit__(self, *exc):
-        for close in (self.ur.rtde_control.stopScript, self.ur.rtde_control.disconnect, self.ur.rtde_receive.disconnect):
+    def _robot_ok(self):
+        ur = self.ur
+        if ur is None:
+            return False
+        try:
+            return ur.rtde_control.isConnected() and ur.rtde_control.isProgramRunning() and ur.rtde_receive.isConnected()
+        except Exception:  # noqa: BLE001
+            return False
+
+    def drop_robot(self):
+        """Stop the arm and disconnect; the next robot() connects afresh."""
+        ur = self.ur
+        if ur is None:
+            return
+        for close in (ur.rtde_control.stopScript, ur.rtde_control.disconnect, ur.rtde_receive.disconnect):
             try:
                 close()
             except Exception:  # noqa: BLE001
                 pass
+        self.ur = self.gripper = None
+
+    def wrist(self):
+        """The wrist camera, streamed to the dashboard all the time; each run records its own video. None on a stop."""
+        if self.camera is not None and not self.camera.alive():
+            print("[demo] the wrist camera stopped: reopening it")
+            self.camera.close()
+            self.camera = None
+        while self.camera is None and not STOP.is_set():
+            try:
+                camera = register_holes.WristCamera(depth=True)
+                self.camera = register_holes.RecordedCamera(camera, on_frame=dashboard.wrist_frame)
+            except Exception as error:  # noqa: BLE001
+                say("attention", f"wrist camera not found ({type(error).__name__}): check its USB cable; I go on once "
+                                 "it is back")  # fmt: skip
+                pause(3.0)
+        return self.camera
+
+    def close(self):
+        self.drop_robot()  # the arm stops first (stopScript)
+        if self.camera is not None:
+            self.camera.close()
 
 
 def tips_pose(ur):
@@ -333,121 +398,138 @@ def camera_in_tcp():
 # ---------------------------------------------------------------- tray
 
 
-def open_camera():
-    while not STOP.is_set():
-        try:
-            return register_holes.WristCamera(depth=True)
-        except Exception as error:  # noqa: BLE001
-            say("attention", f"wrist camera not found ({type(error).__name__}): check its USB cable; I go on once it is back")
-            pause(3.0)
-    return None
-
-
-def close_camera(camera):
-    try:
-        camera.camera.pipeline.stop()
-    except Exception:  # noqa: BLE001
-        pass
-
-
-def look_at_tray(robot, avoid=None):
+def look_at_tray(station, avoid=None):
     """The type of a plug to insert next, or None (the reason is on the dashboard)."""
-    ur, gripper = robot.ur, robot.gripper
+    ur, gripper = station.ur, station.gripper
     ur.move_to_joint_configuration(plate_view_joints(), joint_speed=grasp_plug.JOINT_SPEED).wait()
     gripper_module.move_gripper_to(gripper, grasp_plug.MAX_OPEN_WIDTH_M)  # closed fingers hang into the view
-    camera = open_camera()
+    camera = station.wrist()
     if camera is None:
         return None
-    try:
-        say("plate view", "looking at the tray (hands off the tray while I look)")
-        to_camera = camera_in_tcp()
-        looks, problem = [], None
-        for _ in range(TRAY_PHOTOS):
-            image, depth, camera_pose = grasp_plug.capture(camera, ur, to_camera)
-            try:
-                plugs, _, _ = grasp_plug.plan(image, depth, camera.intrinsics_matrix(), camera_pose,
-                                              ur.get_tcp_pose()[:3, :3], grasp_plug.ANY_TYPE, None)  # fmt: skip
-                looks.append(plugs)
-            except grasp_plug.TrayProblem as tray:
-                problem = tray
-        if len(looks) * 2 <= TRAY_PHOTOS and problem is not None:
-            if problem.problem.startswith("no usable plug"):
-                say("attention", "The tray is empty: put a plug on the tray (big round, big oval or white)")
-            else:
-                say("attention", f"{problem.problem[0].upper()}{problem.problem[1:]}. {problem.request}")
-            return None
-        votes = Counter(t for plugs in looks for t in {q["type"] for q in plugs if q.get("type") in RECIPES
-                                                       and "geometry" in q and q.get("type_sure", True)})  # fmt: skip
-        print(f"[demo] tray types over {len(looks)} photos: {dict(votes)}")
-        seen = [t for t, n in votes.most_common() if n * 2 > len(looks)]
-        if seen:  # another type than the last one when the tray has one (variety; a stubborn plug does not trap us)
-            return next((t for t in seen if t != avoid), seen[0])
-        plugs = looks[-1]  # no type in most photos: a closer look at each plug
-        for plug in [q for q in plugs if "geometry" in q and not q.get("type_sure", True)]:
-            seen = grasp_plug.close_look_type(ur, camera, to_camera, plug, plate_view_joints())
-            if seen in RECIPES:
-                return seen
-        names = sorted({q.get("type", "?").replace("_", " ") for q in plugs})
-        say("attention", f"No plug for this demo on the tray ({', '.join(names)}): use a big round, big oval or white "
-                         "plug, one of each at most")  # fmt: skip
+    say("plate view", "looking at the tray (hands off the tray while I look)")
+    to_camera = camera_in_tcp()
+    looks, problem = [], None
+    for _ in range(TRAY_PHOTOS):
+        image, depth, camera_pose = grasp_plug.capture(camera, ur, to_camera)
+        try:
+            plugs, _, _ = grasp_plug.plan(image, depth, camera.intrinsics_matrix(), camera_pose,
+                                          ur.get_tcp_pose()[:3, :3], grasp_plug.ANY_TYPE, None)  # fmt: skip
+            looks.append(plugs)
+        except grasp_plug.TrayProblem as tray:
+            problem = tray
+    if len(looks) * 2 <= TRAY_PHOTOS and problem is not None:
+        if problem.problem.startswith("no usable plug"):
+            say("attention", "The tray is empty: put a plug on the tray (big round, big oval or white)")
+        else:
+            say("attention", f"{problem.problem[0].upper()}{problem.problem[1:]}. {problem.request}")
         return None
-    finally:
-        close_camera(camera)
+    votes = Counter(t for plugs in looks for t in {q["type"] for q in plugs if q.get("type") in RECIPES
+                                                   and "geometry" in q and q.get("type_sure", True)})  # fmt: skip
+    print(f"[demo] tray types over {len(looks)} photos: {dict(votes)}")
+    seen = [t for t, n in votes.most_common() if n * 2 > len(looks)]
+    if seen:  # another type than the last one when the tray has one (variety; a stubborn plug does not trap us)
+        return next((t for t in seen if t != avoid), seen[0])
+    plugs = looks[-1]  # no type in most photos: a closer look at each plug
+    for plug in [q for q in plugs if "geometry" in q and not q.get("type_sure", True)]:
+        seen = grasp_plug.close_look_type(ur, camera, to_camera, plug, plate_view_joints())
+        if seen in RECIPES:
+            return seen
+    names = sorted({q.get("type", "?").replace("_", " ") for q in plugs})
+    say("attention", f"No plug for this demo on the tray ({', '.join(names)}): use a big round, big oval or white "
+                     "plug, one of each at most")  # fmt: skip
+    return None
 
 
 # ---------------------------------------------------------------- one plug
 
 
-def run_recipe(plug_type, number):
-    """plug_tool_insert with the type's locked recipe; returns (ok, reason, log.json dict or None)."""
-    LOG_DIR.mkdir(parents=True, exist_ok=True)
+class Output:
+    """stdout that also feeds the hang watchdog (the time of the last line) and, during a run, the run's own log."""
+
+    def __init__(self, stream):
+        self.stream, self.file, self.last, self.tail = stream, None, time.time(), ""
+        self.lock = threading.Lock()
+
+    def write(self, text):
+        self.stream.write(text)
+        if text.strip() and threading.current_thread().name != "services":  # the run's threads count, not the services
+            self.last = time.time()
+            if threading.current_thread() is threading.main_thread():
+                self.tail = text.strip().splitlines()[-1]
+        with self.lock:
+            if self.file is not None:
+                self.file.write(text)
+                self.file.flush()
+        return len(text)
+
+    def flush(self):
+        self.stream.flush()
+
+    def start_run(self, path):
+        path.parent.mkdir(parents=True, exist_ok=True)
+        with self.lock:
+            self.file = open(path, "w")
+        self.last, self.tail = time.time(), ""
+
+    def end_run(self):
+        with self.lock:
+            file, self.file = self.file, None
+        if file is not None:
+            file.close()
+        return self.tail
+
+    def __getattr__(self, name):
+        return getattr(self.stream, name)
+
+
+OUT = Output(sys.stdout)
+
+
+def watchdog(station):
+    """Thread: a run silent for WATCHDOG_S hangs (it cannot be killed apart from this process): stop the arm, exit 3."""
+    while True:
+        time.sleep(5.0)
+        if IN_RUN.is_set() and time.time() - OUT.last > WATCHDOG_S:
+            threading.Timer(5.0, os._exit, (3,)).start()  # exits even if the stop or the messages below block
+
+            def stop():
+                print(f"[demo] the run printed nothing for {WATCHDOG_S:.0f} s (hung): stopping the arm, demo.sh "
+                      "restarts me")  # fmt: skip
+                say("attention", "The run hung: I stop the arm and start the demo again")
+                if station.ur is not None:
+                    station.ur.rtde_control.stopScript()
+
+            threading.Thread(target=stop, daemon=True).start()
+            time.sleep(10.0)
+
+
+def run_recipe(station, reader, plug_type, number):
+    """plug_tool_insert.run with the type's locked recipe, in this process; returns (ok, reason, its log dict)."""
+    args = p.parse_args([*RECIPES[plug_type], *RUN_ARGS])
     out_path = LOG_DIR / f"run_{time.strftime('%Y%m%d_%H%M%S')}_{plug_type}.log"
-    cmd = [PY, "-u", "-m", "robot_imitation_glue.ur5station.plugs.plug_tool_insert", *RECIPES[plug_type], *RUN_ARGS]
-    env = {k: v for k, v in os.environ.items() if k not in ("DISPLAY", "WAYLAND_DISPLAY", "XAUTHORITY")}
-    print(f"[demo] plug {number}: {plug_type} -> {' '.join(cmd[3:])}  (log {out_path})")
-    proc = subprocess.Popen(cmd, cwd=REPO, stdout=subprocess.PIPE, stderr=subprocess.STDOUT, stdin=subprocess.DEVNULL,
-                            text=True, bufsize=1, start_new_session=True, env=env)  # fmt: skip
-    state = {"last": time.time(), "tail": ""}
-    logs: list[str] = []  # the run's "log: <dir>/log.json" line
-
-    def pump():
-        with open(out_path, "w") as out:
-            for line in proc.stdout or ():
-                out.write(line)
-                out.flush()
-                state["last"] = time.time()
-                if line.startswith("log: "):
-                    logs.append(line[5:].strip())
-                elif line.strip():
-                    state["tail"] = line.strip()
-
-    threading.Thread(target=pump, daemon=True).start()
+    print(f"[demo] plug {number}: {plug_type} -> {' '.join(RECIPES[plug_type] + RUN_ARGS)}  (log {out_path})")
+    camera = station.wrist()
+    if camera is None:
+        return False, "stopped by the operator", None
+    log: dict = {}
+    reason = None
+    OUT.start_run(out_path)
     IN_RUN.set()
-    why = None
-    while proc.poll() is None:
-        if STOP_NOW.is_set() and why is None:
-            why = "stopped by the operator (Ctrl-C twice)"
-        elif time.time() - state["last"] > WATCHDOG_S and why is None:
-            why = f"the run printed nothing for {WATCHDOG_S:.0f} s (hung)"
-        if why and proc.poll() is None:
-            proc.send_signal(signal.SIGTERM)  # its finally writes log.json
-            try:
-                proc.wait(TERM_GRACE_S)
-            except subprocess.TimeoutExpired:
-                proc.kill()
-            break
-        time.sleep(0.5)
-    proc.wait()
-    IN_RUN.clear()
-    time.sleep(0.5)  # the pump's last lines
-    log = None
-    if logs:
-        try:
-            log = json.load(open(REPO / logs[-1]))
-        except (OSError, json.JSONDecodeError):
-            log = None
-    ok = proc.returncode == 0 and why is None and log is not None and "push" in log and "tool_back" in log
-    return ok, why or (None if ok else state["tail"] or f"exit code {proc.returncode}"), log
+    try:
+        gripper_module.prepare(station.gripper)  # as fast as a fresh connection (the supervisor's moves may slow it)
+        p.run(args, station.ur, station.gripper, camera, reader, log)
+    except SystemExit as error:
+        if error.code not in (None, 0):
+            reason = str(error.code)
+            print(f"[demo] run stopped: {reason}")
+    except Exception as error:  # noqa: BLE001  a crashed plug must not end the demo
+        traceback.print_exc(file=sys.stdout)
+        reason = f"{type(error).__name__}: {error}"
+    finally:
+        IN_RUN.clear()
+        tail = OUT.end_run()
+    ok = reason is None and "push" in log and "tool_back" in log
+    return ok, None if ok else reason or tail or "the run ended early", log
 
 
 def main():
@@ -457,17 +539,33 @@ def main():
         if STOP.is_set():
             STOP_NOW.set()
             print("\n[demo] stopping now")
+            raise SystemExit("stopped by the operator (Ctrl-C twice)")  # the run's finally still saves its log.json
         else:
             STOP.set()
             print("\n[demo] stopping after this plug (Ctrl-C again: now)")
 
     signal.signal(signal.SIGINT, on_sigint)
-    signal.signal(signal.SIGTERM, lambda *_: (STOP.set(), STOP_NOW.set()))
+    def on_sigterm(*_):
+        STOP.set()
+        STOP_NOW.set()
+        if IN_RUN.is_set():  # elsewhere the loop sees STOP (pause wakes on it)
+            raise SystemExit("stopped (SIGTERM)")
+
+    signal.signal(signal.SIGTERM, on_sigterm)
     os.chdir(REPO)
+    for name in ("DISPLAY", "WAYLAND_DISPLAY", "XAUTHORITY"):  # no window over the kiosk (the kiosk gets its own env)
+        os.environ.pop(name, None)
+    sys.stdout = OUT
+    sys.stdin = open(os.devnull)  # a terminal question left in the shared code fails at once (EOFError), never waits
+    # demo mode and the dashboard server, once; Rerun once its headless server runs (rr.spawn would open a viewer)
+    p.setup_process(p.parse_args([*RECIPES["big_round_black"], *RUN_ARGS, "--no-rerun"]))
     services = Services()
+    services.rerun_restarted = True
     services.start()
     print("[demo] loading SAM 3")
     grasp_plug.load_detector()
+    station = Station()
+    threading.Thread(target=watchdog, args=(station,), daemon=True, name="watchdog").start()
     hint, done, fails, last_reason, relooks, last_type = None, 0, 0, "", 0, None
     while not STOP.is_set():
         if fails >= FAILS_BEFORE_PAUSE:
@@ -479,27 +577,33 @@ def main():
         try:
             if not wait_robot_ready():
                 break
-            with Robot() as robot:
-                make_safe(robot, hint)
-                if not services.reader.fresh(2.0):  # waits where make_safe left the arm, the reason on the kiosk
-                    say("attention", "No fingertip data: plug the fingertip back in; I go on by myself after that")
-                    while not services.reader.fresh(2.0) and not STOP.is_set():
-                        pause(1.0)
-                hint = None
-                if STOP.is_set():
-                    break
-                plug_type = look_at_tray(robot, avoid=last_type)  # the run starts where this leaves the arm: at the plate view
+            if services.rerun_restarted and rerun_listening():  # a new Rerun server: connect to it
+                dashboard.start()
+                services.rerun_restarted = False
+            station.robot()
+            make_safe(station, hint)
+            if not services.reader.fresh(2.0):  # waits where make_safe left the arm, the reason on the kiosk
+                say("attention", "No fingertip data: plug the fingertip back in; I go on by myself after that")
+                while not services.reader.fresh(2.0) and not STOP.is_set():
+                    pause(1.0)
+            hint = None
+            if STOP.is_set():
+                break
+            plug_type = look_at_tray(station, avoid=last_type)  # the run starts where this leaves the arm: at the plate view
             if plug_type is None:
                 pause(TRAY_LOOK_S)
                 continue
             last_type = plug_type
-            ok, reason, hint = run_recipe(plug_type, done + 1)
+            ok, reason, hint = run_recipe(station, services.reader, plug_type, done + 1)
             if hint and "drop" in hint and "push" not in hint:
                 reason = f"{reason}; the plug lies unpushed on hole {hint.get('target_hole')}: put it back on the tray"
         except SystemExit as error:  # a supervisor move refused or stopped (protective stop): make safe again
             ok, reason = False, str(error)
         except Exception as error:  # noqa: BLE001  a crash here must not end the demo
+            traceback.print_exc(file=sys.stdout)
             ok, reason = False, f"{type(error).__name__}: {error}"
+        if STOP_NOW.is_set():
+            break
         if not ok and RELOOK in (reason or "") and relooks < MAX_RELOOKS:
             relooks += 1  # the plug changed between our look and the run's: not a failure, look again
             say("plate view", "the plug on the tray changed: looking again")
@@ -518,6 +622,7 @@ def main():
             print(f"[demo] not finished: {reason}")
             say("attention", f"That plug did not finish ({reason}); making the arm safe and going on")
             pause(3.0)
+    station.close()
     say("stopped", f"demo stopped by the operator after {done} plugs")
     print(f"[demo] stopped after {done} plugs; the arm was not made safe after a stop-now: ./demo.sh does that first")
 
@@ -527,3 +632,7 @@ if __name__ == "__main__":
         main()
     except KeyboardInterrupt:
         print("\n[demo] stopped (Ctrl-C)")
+    except SystemExit:
+        if not STOP_NOW.is_set():
+            raise
+        print("\n[demo] stopped")  # exit 0: demo.sh does not start it again

@@ -824,7 +824,8 @@ def log_gripper(gripper, stop):
     Returns (samples, phases), filled while it runs. OBJ: 1/2 = stopped on an object, 3 = at the target, no object."""
     samples: list[tuple[float, float, int]] = []
     phases: list[tuple[float, str]] = []
-    dashboard.phase_listeners.append(lambda t, name, detail: phases.append((t, f"{name}: {detail}")))
+    listener = lambda t, name, detail: phases.append((t, f"{name}: {detail}"))  # noqa: E731
+    dashboard.phase_listeners.append(listener)
 
     def run():
         while not stop.is_set():
@@ -834,6 +835,7 @@ def log_gripper(gripper, stop):
             except Exception:  # a missed sample must never stop the run
                 pass
             stop.wait(1 / GRIPPER_LOG_HZ)
+        dashboard.phase_listeners.remove(listener)  # the next run in this process logs its own phases
 
     threading.Thread(target=run, name="gripper width log", daemon=True).start()
     return samples, phases
@@ -1501,7 +1503,7 @@ def return_tool(ur_left, gripper, flap_z, xy, deg, log):
     ur_left.move_linear_to_tcp_pose(up, linear_speed=LINEAR_SPEED).wait()
 
 
-def main():
+def parse_args(argv=None):
     parser = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     pick_lube_hover.add_arguments(parser, lubricate=False)
     parser.add_argument("--tool", default="v3", choices=sorted(TOOLS), help="v3 yellow (default), v2 white")
@@ -1543,35 +1545,26 @@ def main():
                         help="demo_loop: no windows; wait for an unplugged camera or fingertip instead of stopping")
     parser.add_argument("--resume", default=None, metavar="LOG",
                         help="log.json of a run whose plug lies on the checked hole: start at the tool")  # fmt: skip
-    args = parser.parse_args()
-    globals().update(TOOLS[args.tool])
-    signal.signal(signal.SIGTERM, lambda *_: sys.exit("stopped (SIGTERM)"))  # still runs finally: log.json
+    args = parser.parse_args(argv)
     if args.seat_force is None:
         args.seat_force = SEAT_FORCE_BY_TYPE.get(args.type, SEAT_FORCE_N)
-    setup = pick_lube_hover.load_setup(args)
-    if setup["hole"]["index"] not in Q_HOLES:
-        raise SystemExit(f"hole {setup['hole']['index']}: no recorded reference configuration (Q_HOLES); not running")
-    q_hole = Q_HOLES[setup["hole"]["index"]]
-    print(f"plan: pick a {args.type} plug -> hover above hole {setup['hole']['index']} -> check the hole -> drop -> "
-          f"tool -> push (<= {args.seat_force:.0f} N) -> tool back")  # fmt: skip
+    return args
 
-    from airo_robots.manipulators.hardware.ur_rtde import URrtde
 
-    from robot_imitation_glue.ur5station.plugs import grasp_plug, hover_hole
-    from robot_imitation_glue.ur5station.plugs import gripper as gripper_module
-    from robot_imitation_glue.ur5station.plugs.finger_ipc import FingerReader
+_process_ready = []
 
-    reader = FingerReader()
+
+def setup_process(args):
+    """Patches and listeners for the whole process, once: demo_loop runs plug after plug in one process."""
+    if _process_ready:
+        return
+    _process_ready.append(True)
+    from robot_imitation_glue.ur5station.plugs import hover_hole
+
     if args.demo:
         demo_mode()
-        if args.dashboard:  # before the wait: its reason must reach the kiosk (attach is idempotent)
-            status_bus.attach(port=args.dashboard_port)
-        wait_finger(reader, "the run starts")
-    else:
-        taxel_mean(reader)  # fail early without the fingertip stream
-    grasp_plug.load_detector()
-    ur_left = URrtde(ip_address=args.robot_ip)
-    guard_joint_moves(ur_left)
+    if args.dashboard:
+        status_bus.attach(port=args.dashboard_port)
     retry_tag_capture()
 
     def no_window(ur_left, registry, target_index, tcp_to_camera, camera=None, initial_big_pose=None):
@@ -1582,32 +1575,35 @@ def main():
         )
 
     setattr(hover_hole, "localize_sheet", no_window)
-    if args.holding:
-
-        def already_held(ur_left, camera, gripper, tcp_to_camera, plate_view_joints, plug_type, number, lift_black,
-                         lift_white, plan_only=False, require_type=False, auto=False, finger=None):  # fmt: skip
-            return True  # run_to_hover: the plug is already in the gripper
-
-        setattr(grasp_plug, "pick", already_held)
     if args.rerun:
         dashboard.start()
-    if args.dashboard:
-        status_bus.attach(port=args.dashboard_port)
+
+
+def run(args, ur_left, gripper, camera, reader, log=None):  # noqa: C901
+    """One plug: pick, hover, hole check, drop, tool, push, tool back. Needs setup_process and the open robot, gripper,
+    wrist camera (a RecordedCamera: the run's video goes to its folder) and fingertip reader. `log` is filled as the
+    run goes (also when it raises) and saved to <run folder>/log.json."""
+    globals().update(TOOLS[args.tool])
+    setup = pick_lube_hover.load_setup(args)
+    if setup["hole"]["index"] not in Q_HOLES:
+        raise SystemExit(f"hole {setup['hole']['index']}: no recorded reference configuration (Q_HOLES); not running")
+    q_hole = Q_HOLES[setup["hole"]["index"]]
+    print(f"plan: pick a {args.type} plug -> hover above hole {setup['hole']['index']} -> check the hole -> drop -> "
+          f"tool -> push (<= {args.seat_force:.0f} N) -> tool back")  # fmt: skip
+    if args.demo:
+        wait_finger(reader, "the run starts")
     stamp = time.strftime("%Y%m%d_%H%M%S")
     out_dir = Path(LOG_DIR) / stamp
+    out_dir.mkdir(parents=True, exist_ok=True)
     # the whole wrist stream goes to the run folder (frame times in wrist.mkv.times.txt, unix time like the sensors)
-    video = args.record_wrist_video or str(out_dir / "wrist.mkv")
-    camera, close_camera = register_holes.open_wrist_camera(
-        video, on_frame=dashboard.wrist_frame if args.rerun else None
-    )
+    camera.record(args.record_wrist_video or str(out_dir / "wrist.mkv"))
     stop_follow = threading.Event()
     dashboard.follow_robot(ur_left, stop_follow)
-    gripper = gripper_module.make_gripper()
     gripper_samples, gripper_phases = log_gripper(gripper, stop_follow)
     tcp_to_camera = setup["tcp_to_camera"]
-    out_dir.mkdir(parents=True, exist_ok=True)
-    log: dict = {"stamp": stamp, "seat_force_n": args.seat_force, "seat_cues": args.seat_cues,
-                 "fused_snap_only": args.fused_snap_only, "resumed_from": args.resume}  # fmt: skip
+    log = {} if log is None else log
+    log.update({"stamp": stamp, "seat_force_n": args.seat_force, "seat_cues": args.seat_cues,
+                "fused_snap_only": args.fused_snap_only, "resumed_from": args.resume})  # fmt: skip
     if args.dashboard:
         from robot_imitation_glue.ur5station.plugs import hold_fusion
 
@@ -1722,10 +1718,40 @@ def main():
         stop_follow.set()
         save_gripper_log(out_dir / "gripper_log.npz", gripper_samples, gripper_phases)
         status_bus.finish()
-        close_camera()
+        camera.stop_recording()
         with open(out_dir / "log.json", "w") as f:
             json.dump(log, f, indent=2)
         print(f"log: {out_dir}/log.json")
+
+
+def main():
+    args = parse_args()
+    signal.signal(signal.SIGTERM, lambda *_: sys.exit("stopped (SIGTERM)"))  # still runs finally: log.json
+    from airo_robots.manipulators.hardware.ur_rtde import URrtde
+
+    from robot_imitation_glue.ur5station.plugs import gripper as gripper_module
+    from robot_imitation_glue.ur5station.plugs.finger_ipc import FingerReader
+
+    setup_process(args)
+    reader = FingerReader()
+    if not args.demo:
+        taxel_mean(reader)  # fail early without the fingertip stream
+    grasp_plug.load_detector()
+    ur_left = URrtde(ip_address=args.robot_ip)
+    guard_joint_moves(ur_left)
+    if args.holding:
+
+        def already_held(ur_left, camera, gripper, tcp_to_camera, plate_view_joints, plug_type, number, lift_black,
+                         lift_white, plan_only=False, require_type=False, auto=False, finger=None):  # fmt: skip
+            return True  # run_to_hover: the plug is already in the gripper
+
+        setattr(grasp_plug, "pick", already_held)
+    camera = register_holes.RecordedCamera(register_holes.WristCamera(depth=True), on_frame=dashboard.wrist_frame)
+    gripper = gripper_module.make_gripper()
+    try:
+        run(args, ur_left, gripper, camera, reader)
+    finally:
+        camera.close()
 
 
 if __name__ == "__main__":
