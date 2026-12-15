@@ -51,6 +51,13 @@ from robot_imitation_glue.ur5station.plugs import (
 LOG_DIR = "outputs/plugs/tool_runs"
 TRANSIT_JOINT_SPEED = 0.6  # rad/s (Raman 2026-12-10: faster transits; contact moves unchanged)
 LINEAR_SPEED = 0.03  # m/s, straight moves in free space
+# Raman 2026-12-15: faster when the gripper holds nothing (plug or stick: the speeds above), and the slow guarded
+# speeds only for the last 2 cm of the stick grasp, the drop and the stick return
+EMPTY_JOINT_SPEED = 1.0  # rad/s
+EMPTY_LINEAR_SPEED = 0.06  # m/s
+SLOW_LAST_M = 0.02
+FAST_GUARD_SPEED = 0.02  # m/s, the guarded move down to the slow zone next to the stick holder
+holding = "plug"  # what the gripper holds: "plug", "stick" or None (set by run, drop, stick grasp/return)
 # drop
 DROP_HEIGHT_M = 0.006  # fingertips above the sheet when the plug is let go (plug bottom ~2 mm below the fingertips)
 DROP_SPEED = 0.01
@@ -74,6 +81,7 @@ TOOL_FLAP_LONG_M, TOOL_HANDLE_M, TOOL_SQUEEZE_M = 0.032, 0.016, 0.003
 TOOL_PRE_Z = 0.105  # fingertip z above the holder before the flap descent (handle top ~80 mm)
 TOOL_PRECLOSE_M = 0.023  # fingertips ~11.5 mm from the centre, mid-flap (flap top 8-15 mm; 29 mm slid off the chamfer)
 TOOL_FLOOR_Z = 0.040  # flap descent limit
+TOOL_FLAP_Z = 0.0484  # flaps measured at 48.3-48.4 mm after the holder recalibration (2026-12-15): slow from 2 cm above
 TOOL_MIN_CONTACT_Z, TOOL_MAX_CONTACT_Z = 0.045, 0.062  # flaps at 47.7-50.0 mm; lower: the tips slid past the flange
 TOOL_CONTACT_N = 3.0
 TOOL_LIFT_M = 0.001
@@ -463,12 +471,20 @@ def along_normal(pose, hole_pose, distance):
     return shifted
 
 
+def transit_speed():
+    return EMPTY_JOINT_SPEED if holding is None else TRANSIT_JOINT_SPEED
+
+
+def free_speed():
+    return EMPTY_LINEAR_SPEED if holding is None else LINEAR_SPEED
+
+
 def go_home(ur_left):
     dashboard.phase("transit", "home")
     up = ur_left.get_tcp_pose()
     up[2, 3] = max(up[2, 3], 0.30)
     ur_left.move_linear_to_tcp_pose(up, linear_speed=0.10).wait()
-    ur_left.move_to_joint_configuration(pick_lube_hover.LEFT_HOME_JOINTS, joint_speed=TRANSIT_JOINT_SPEED).wait()
+    ur_left.move_to_joint_configuration(pick_lube_hover.LEFT_HOME_JOINTS, joint_speed=transit_speed()).wait()
 
 
 REF_OWN_MAX_M = 0.10  # a hole keeps its own reference while that reference's camera is this close to it
@@ -515,7 +531,7 @@ def move_near(ur_left, target, q_ref):
     if q.shape != (6,) or deviation[:5].max() > MAX_JOINT_DEV_RAD:
         raise SystemExit(f"no IK solution near the reference configuration (joints {np.round(q, 2).tolist()}, "
                          f"reference {np.round(q_ref, 2).tolist()}): not moving")  # fmt: skip
-    ur_left.move_to_joint_configuration(q, joint_speed=TRANSIT_JOINT_SPEED).wait()
+    ur_left.move_to_joint_configuration(q, joint_speed=transit_speed()).wait()
 
 
 class _Done:
@@ -565,7 +581,7 @@ def approach(ur_left, target, q_ref, clearance=0.08):
     high = np.array(target, float)
     high[2, 3] += clearance
     move_near(ur_left, high, q_ref)
-    ur_left.move_linear_to_tcp_pose(target, linear_speed=LINEAR_SPEED).wait()
+    ur_left.move_linear_to_tcp_pose(target, linear_speed=free_speed()).wait()
 
 
 def look_down_pose(cam_pose, tcp_to_camera, point, height):
@@ -932,13 +948,21 @@ def drop_plug(ur_left, gripper, hole_pose, log):
     tips = tcp.fingertips(hover)
     above = sheet_holes.height_above_hole(hole_pose, tips[:3, 3])
     target = tcp.flange(along_normal(tips, hole_pose, DROP_HEIGHT_M - above))
-    why, peak = guarded_linear(ur_left, target, DROP_SPEED, DROP_MAX_N)
+    why, peak = None, 0.0
+    if above > DROP_HEIGHT_M + SLOW_LAST_M:
+        slow_from = tcp.flange(along_normal(tips, hole_pose, DROP_HEIGHT_M + SLOW_LAST_M - above))
+        why, peak = guarded_linear(ur_left, slow_from, LINEAR_SPEED, DROP_MAX_N)
+    if why is None:
+        why, last = guarded_linear(ur_left, target, DROP_SPEED, DROP_MAX_N)
+        peak = max(peak, last)
     height = sheet_holes.height_above_hole(hole_pose, tcp.fingertips(ur_left.get_tcp_pose())[:3, 3])
     dashboard.phase("drop", f"{why or 'at drop height'}, fingertips {height * 1000:.1f} mm above the sheet; open")
     gripper_to(gripper, DROP_OPEN_M)
+    global holding
+    holding = None
     time.sleep(0.5)
     log["drop"] = {"stop": why, "peak_n": peak, "fingertips_above_sheet_m": height}
-    ur_left.move_linear_to_tcp_pose(hover, linear_speed=LINEAR_SPEED).wait()
+    ur_left.move_linear_to_tcp_pose(hover, linear_speed=free_speed()).wait()
 
 
 def grasp_tool(ur_left, gripper, reader, camera, tcp_to_camera, out_dir, log):
@@ -954,7 +978,10 @@ def grasp_tool(ur_left, gripper, reader, camera, tcp_to_camera, out_dir, log):
     approach(ur_left, pre, Q_HOLDER)
     t_open = taxel_average(reader)
     dashboard.phase("tool", "descend onto the flaps")
-    why, _ = guarded_linear(ur_left, tool_pose(ur_left, TOOL_FLOOR_Z, xy, deg), 0.005, TOOL_CONTACT_N)
+    why, _ = guarded_linear(ur_left, tool_pose(ur_left, TOOL_FLAP_Z + SLOW_LAST_M, xy, deg), FAST_GUARD_SPEED,
+                            TOOL_CONTACT_N)  # fmt: skip
+    if why is None:  # a touch up there fails the flap height check below
+        why, _ = guarded_linear(ur_left, tool_pose(ur_left, TOOL_FLOOR_Z, xy, deg), 0.005, TOOL_CONTACT_N)
     z = ur_left.get_tcp_pose()[2, 3] - tcp.FLANGE_TO_FINGERTIPS_M
     log["tool"].update({"flap_contact": why, "flap_z_m": z, "taxel_open": t_open})
     if why is None or not TOOL_MIN_CONTACT_Z <= z <= TOOL_MAX_CONTACT_Z:
@@ -964,6 +991,8 @@ def grasp_tool(ur_left, gripper, reader, camera, tcp_to_camera, out_dir, log):
             f"{TOOL_MIN_CONTACT_Z * 1000:.0f}-{TOOL_MAX_CONTACT_Z * 1000:.0f} mm); retracted"
         )
     dashboard.phase("tool", f"flaps at {z * 1000:.1f} mm; lift {TOOL_LIFT_M * 1000:.0f} mm, close on the handle")
+    global holding
+    holding = "stick"
     here = ur_left.get_tcp_pose()
     here[2, 3] += TOOL_LIFT_M
     ur_left.move_linear_to_tcp_pose(here, linear_speed=0.005).wait()
@@ -1213,7 +1242,7 @@ def look_plug(ur_left, camera, tcp_to_camera, hole_pose, q_hole, out_dir, log, p
     from robot_imitation_glue.ur5station.plugs import plug_pose
 
     dashboard.phase("plug pose", "two oblique views of the dropped plug")
-    ur_left.move_to_joint_configuration(q_hole, joint_speed=TRANSIT_JOINT_SPEED).wait()
+    ur_left.move_to_joint_configuration(q_hole, joint_speed=transit_speed()).wait()
     result = plug_pose.look(ur_left, camera, tcp_to_camera, hole_pose, q_hole, out_dir, plug_type, major_axis)
     log["plug_pose"] = result
     why = result.get("error") or plug_pose.usable(result)
@@ -1489,8 +1518,11 @@ def return_tool(ur_left, gripper, flap_z, xy, deg, log):
     ur_left.move_linear_to_tcp_pose(tool_pose(ur_left, flap_z + TOOL_BACK_FREE_ABOVE_M, xy, deg),
                                     linear_speed=LINEAR_SPEED).wait()  # fmt: skip
     lowest = flap_z + TOOL_LIFT_M - 0.002
-    jam, _ = guarded_linear(ur_left, tool_pose(ur_left, flap_z + TOOL_BACK_SEAT_ZONE_M, xy, deg), TOOL_BACK_SPEED,
+    jam, _ = guarded_linear(ur_left, tool_pose(ur_left, flap_z + SLOW_LAST_M, xy, deg), FAST_GUARD_SPEED,
                             TOOL_BACK_JAM_N)  # fmt: skip
+    if not jam:
+        jam, _ = guarded_linear(ur_left, tool_pose(ur_left, flap_z + TOOL_BACK_SEAT_ZONE_M, xy, deg),
+                                TOOL_BACK_SPEED, TOOL_BACK_JAM_N)  # fmt: skip
     if jam:
         raise SystemExit(f"tool back: {jam} above the holder (pin jammed?): stopped, still holding the stick")
     why, _ = guarded_linear(ur_left, tool_pose(ur_left, lowest, xy, deg), TOOL_BACK_SPEED, TOOL_BACK_TOUCH_N,
@@ -1498,11 +1530,13 @@ def return_tool(ur_left, gripper, flap_z, xy, deg, log):
     z = ur_left.get_tcp_pose()[2, 3] - tcp.FLANGE_TO_FINGERTIPS_M
     dashboard.phase("tool back", f"{why or 'at the grasp height'} with the fingertips at {z * 1000:.1f} mm; open")
     gripper_to(gripper, TOOL_FLAP_LONG_M - TOOL_SQUEEZE_M)
+    global holding
+    holding = None
     time.sleep(0.5)
     log["tool_back"] = {"stop": why, "release_z_m": z}
     up = ur_left.get_tcp_pose()
     up[2, 3] += 0.06
-    ur_left.move_linear_to_tcp_pose(up, linear_speed=LINEAR_SPEED).wait()
+    ur_left.move_linear_to_tcp_pose(up, linear_speed=free_speed()).wait()
 
 
 def parse_args(argv=None):
@@ -1639,6 +1673,8 @@ def run(args, ur_left, gripper, camera, reader, log=None):  # noqa: C901
                 },
             }
         )
+    global holding
+    holding = "plug"  # from the plug grasp until the drop (the moves before the grasp are grasp_plug's)
     plug = None
     try:
         if args.resume:
@@ -1675,6 +1711,7 @@ def run(args, ur_left, gripper, camera, reader, log=None):  # noqa: C901
                         raise SystemExit(f"{lost}: lost {attempt + 1} plugs, stopped")
                     dashboard.phase("attention", f"{lost}: back to the tray for another plug")
                     gripper_to(gripper, DROP_OPEN_M)
+                    holding = None
                     go_home(ur_left)
                     if args.demo and attempt + 1 >= pick_lube_hover.DEMO_TRIES:
                         raise SystemExit(f"{lost}: lost {attempt + 1} plugs of this type: {pick_lube_hover.DEMO_OTHER_TYPE}")

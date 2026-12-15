@@ -148,3 +148,46 @@ def test_run_recipe_outcomes(monkeypatch, tmp_path, outcome, ok, reason):
     got_ok, got_reason, log = demo_loop.run_recipe(Station(), None, "white", 1)
     assert (got_ok, got_reason) == (ok, reason)
     assert "drop" in log and not demo_loop.IN_RUN.is_set()
+
+
+def test_slow_moves_only_for_the_last_2_cm(monkeypatch):
+    """Raman 2026-12-15: drop, stick grasp and stick return fast (guarded) down to 2 cm above, then the slow speed."""
+    import numpy as np
+
+    from robot_imitation_glue.ur5station.plugs import plug_tool_insert as p
+
+    calls = []
+
+    def guarded(ur, target, speed, max_n, **kwargs):
+        calls.append((round(float(target[2, 3]), 4), speed, max_n))
+        return None, 1.0
+
+    class Ur:
+        pose = np.eye(4)
+
+        def get_tcp_pose(self):
+            return self.pose.copy()
+
+        def move_linear_to_tcp_pose(self, pose, linear_speed):
+            calls.append(("free", linear_speed))
+            return type("W", (), {"wait": lambda self: None})()
+
+    monkeypatch.setattr(p, "guarded_linear", guarded)
+    def tool_pose(ur, z, xy, deg):
+        pose = np.eye(4)
+        pose[2, 3] = z
+        return pose
+
+    monkeypatch.setattr(p, "tool_pose", tool_pose)
+    monkeypatch.setattr(p, "approach", lambda *a, **k: None)
+    monkeypatch.setattr(p, "gripper_to", lambda *a, **k: None)
+    monkeypatch.setattr(p.time, "sleep", lambda s: None)
+    monkeypatch.setattr(p.dashboard, "phase", lambda *a, **k: None)
+    p.holding = "stick"
+    p.return_tool(Ur(), None, 0.0484, (0.0, 0.0), 0.0, {})
+    zs = [c for c in calls if c[0] != "free"]
+    assert zs[0] == (round(0.0484 + p.SLOW_LAST_M, 4), p.FAST_GUARD_SPEED, p.TOOL_BACK_JAM_N)  # fast to 2 cm above
+    assert all(c[1] == p.TOOL_BACK_SPEED for c in zs[1:])  # then slow
+    assert p.holding is None and calls[-1] == ("free", p.EMPTY_LINEAR_SPEED)  # empty: the way up is fast
+    p.holding = "plug"
+    assert p.transit_speed() == p.TRANSIT_JOINT_SPEED and p.free_speed() == p.LINEAR_SPEED  # with a plug: unchanged

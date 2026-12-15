@@ -335,6 +335,7 @@ def make_safe(robot, hint):
     ur, gripper = robot.ur, robot.gripper
     width = gripper.get_current_width()
     what = held(width, hint)
+    p.holding = None if what == "empty" else what  # the transit speeds follow what the gripper holds
     tips = tips_pose(ur)[:3, 3]
     q = ur.get_joint_configuration()
     at_home = np.max(np.abs(q - p.pick_lube_hover.LEFT_HOME_JOINTS)) < 0.02

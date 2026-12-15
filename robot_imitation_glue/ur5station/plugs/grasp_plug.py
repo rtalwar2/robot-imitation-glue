@@ -70,7 +70,8 @@ TOUCH_SPEED = 0.005  # m/s, the contact descent
 CONTACT_MAX_DESCENT_M = 0.06  # no contact within this descent from the pre-grasp pose: something is wrong, abort
 RETREAT_M = 0.10
 JOINT_SPEED = 0.6  # rad/s (0.3 until 2026-12-10)
-PREGRASP_JOINT_SPEED = 0.3  # rad/s, the move next to the plate: unchanged, moves to the plate view and the pre-grasp pose
+PREGRASP_JOINT_SPEED = 0.6  # rad/s, the move next to the plate (0.3 until 2026-12-15)
+EMPTY_JOINT_SPEED = 1.0  # rad/s, to the plate view before the grasp (Raman 2026-12-15: faster with an empty gripper)
 LINEAR_SPEED = 0.02  # m/s, the short vertical moves next to the plate (straight, so the fingers do not swing)
 N_DEPTH_FRAMES = 10
 PLATE_VIEW_JOINT_TOL_RAD = 0.01
@@ -216,7 +217,7 @@ def close_look_type(ur_left, camera, tcp_to_camera, plug, plate_view_joints):
             distance, geometry = min(found, key=lambda f: f[0])
             if distance < EXCLUDE_RADIUS_M:
                 sizes.append((geometry["major_extent"], geometry["minor_extent"]))
-    ur_left.move_to_joint_configuration(plate_view_joints, joint_speed=JOINT_SPEED).wait()
+    ur_left.move_to_joint_configuration(plate_view_joints, joint_speed=EMPTY_JOINT_SPEED).wait()
     if not sizes:
         return None
     major, minor = np.median(np.array(sizes), axis=0)
@@ -536,7 +537,7 @@ def pick(  # noqa: C901
             raise SystemExit(f"ur_left is {off:.3f} rad from the plate view; --plan-only never moves, move it first")
         if not auto and not confirm(f"ur_left is {off:.2f} rad (max joint) from the plate view; joint move there?"):
             return None
-        ur_left.move_to_joint_configuration(plate_view_joints, joint_speed=JOINT_SPEED).wait()
+        ur_left.move_to_joint_configuration(plate_view_joints, joint_speed=EMPTY_JOINT_SPEED).wait()
 
     if gripper is not None:
         from robot_imitation_glue.ur5station.plugs.gripper import move_gripper_to
