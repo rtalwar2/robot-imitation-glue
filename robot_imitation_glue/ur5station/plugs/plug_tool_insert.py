@@ -57,7 +57,7 @@ DROP_SPEED = 0.01
 DROP_MAX_N = 10.0
 DROP_OPEN_M = 0.045
 # tool stick v3, yellow (32x20x4 flange, 16x20x30 handle, 54 mm shaft to a slotted 12 mm tip), 2026-12-10
-TOOL_XY = (-0.3106, 0.0608)  # the holder's centre: mean of the stick box, holder box and screw heads (+-1.5 mm)
+TOOL_XY = (-0.3493, 0.0185)  # the stick in its holder: SAM 3 box from straight above (robot moved, 2026-12-15; was -0.3106, 0.0608)
 # The grasp uses this fixed centre; the camera gives the angle (a partly seen stick biased its box centre by 4 mm)
 TABLE_Z = -0.0102  # table top under the holder (fingertip tray contacts)
 TOOL_VIEW_HEIGHT_M = 0.32  # camera above the table for the holder view
@@ -186,7 +186,7 @@ CHECK_VIEW_HEIGHT_M = 0.30  # camera above the hole after the push (tool still i
 FINGER_TIMEOUT_S = 5.0
 # joint moves: IK is solved next to a recorded configuration of the same region and refused if it strays from it
 # (moveJ_IK chose a shoulder-down branch near the table on 2026-12-09 15:24: e-stop)
-Q_HOLDER = np.array([-3.201, -1.187, -2.242, -1.282, 1.758, -1.575])  # camera 0.32 m above the holder (2026-12-10)
+Q_HOLDER = np.array([-3.077, -1.232, -2.221, -1.235, 1.757, -1.449])  # camera 0.32 m above the holder (2026-12-15)
 Q_HOLES = {  # per hole: camera 0.25 m above it
     4: np.array([-0.259, -2.093, -1.316, -1.303, 1.395, 1.535]),  # hole4_top
     3: np.array([-0.404, -1.569, -2.198, -0.888, 1.403, 1.219]),  # hole3_view

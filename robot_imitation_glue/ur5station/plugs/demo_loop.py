@@ -310,14 +310,15 @@ def retract(ur, distance, speed=0.01):
 
 
 def last_tool():
-    """The stick's place from the newest run that grasped it (flap height, centre, angle)."""
+    """The stick's place: flap height and angle from the newest run that grasped it, the holder at TOOL_XY (old logs
+    still hold the place from before a recalibration)."""
     for path in sorted(glob.glob(str(REPO / p.LOG_DIR / "*/log.json")), reverse=True):
         try:
             tool = json.load(open(path)).get("tool", {})
         except (OSError, json.JSONDecodeError):
             continue
         if "flap_z_m" in tool:
-            return tool
+            return {**tool, "xy_m": list(p.TOOL_XY)}
     return {"flap_z_m": 0.0485, "xy_m": list(p.TOOL_XY), "long_deg": 0.0}
 
 
