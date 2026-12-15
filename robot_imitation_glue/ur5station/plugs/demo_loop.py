@@ -43,7 +43,9 @@ RECIPES = {
     "big_round_black": ["--type", "big_round_black", "--hole", "4", "--seat-force", "60", "--fused-snap-only"],
     "big_oval_black": ["--type", "big_oval_black", "--hole", "1", "--seat-force", "70", "--fused-snap-only",
                        "--sides-mm", "2"],  # fmt: skip
-    "white": ["--type", "white", "--hole", "5"],
+    # white: straight to its 65 N (SEAT_FORCE_BY_TYPE), no cues: seated at 65-66 N, 8-10 mm past the touch (2026-12-10/11,
+    # Raman: good); the mic/snap/plateau cues stopped it at 30-45 N on creaks (not seated, 2026-12-15)
+    "white": ["--type", "white", "--hole", "5", "--no-seat-cues"],
 }
 RUN_ARGS = ["--dashboard", "--demo"]
 WATCHDOG_S = 300.0  # a run that prints nothing for this long hangs: arm stopped, process restarted (waits print every 30 s)

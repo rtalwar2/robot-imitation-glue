@@ -17,7 +17,7 @@ def test_recipes_are_the_locked_ones():
     assert r["big_round_black"] == ["--type", "big_round_black", "--hole", "4", "--seat-force", "60", "--fused-snap-only"]
     assert r["big_oval_black"] == ["--type", "big_oval_black", "--hole", "1", "--seat-force", "70", "--fused-snap-only",
                                    "--sides-mm", "2"]  # fmt: skip
-    assert r["white"] == ["--type", "white", "--hole", "5"]
+    assert r["white"] == ["--type", "white", "--hole", "5", "--no-seat-cues"]  # straight to 65 N (2026-12-15)
     assert demo_loop.RUN_ARGS == ["--dashboard", "--demo"]
 
 
