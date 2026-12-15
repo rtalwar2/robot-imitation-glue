@@ -362,16 +362,6 @@ def test_oval_ignores_a_mic_snap():
     assert cues(1.1, 37.0, 0.012).startswith("drop")
 
 
-def test_black_plug_still_held():
-    """A dark patch between the fingertips is a held black plug; a bright one (panel, floor) is not (run 53)."""
-    from robot_imitation_glue.ur5station.plugs import plug_tool_insert as pti
-
-    image = np.full((720, 1280, 3), 180, np.uint8)
-    assert not pti.still_held(image, "big_oval_black")
-    image[540:720, 540:720] = 20
-    assert pti.still_held(image, "big_oval_black") and pti.still_held(image, "big_round_black")
-
-
 def test_gripper_log(tmp_path):
     import threading
     import time

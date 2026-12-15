@@ -25,6 +25,9 @@ SCORE_THRESHOLD = 0.4
 # a single plug on the tray in dim light: "grommet" 0.24-0.43, this 0.74-0.79 (2026-12-12 demo); its masks are added
 # (black plugs only; duplicates of a plug are dropped in segment_plugs)
 DARK_PROMPT = "black rubber grommet"
+# a lone white plug: "grommet" 0.32-0.36 (< SCORE_THRESHOLD), this 0.93-0.95; on 38 tray views from recorded runs it
+# added only real white plugs (2, both missed before) and nothing else, 2026-12-15
+WHITE_PROMPT = "white grommet"
 TRAY_PROMPT = "tray"  # "wooden tray" sometimes takes in the whole table
 MASK_THRESHOLD = 0.5
 # white: the plug's darkest quarter is this much brighter than the wood around it (glare on a black plug only lights
@@ -76,7 +79,8 @@ def segment_plugs(image_bgr):
         return []
     v = hsv[..., 2]
     plugs = []
-    for mask, score in sorted(masks(image_bgr) + masks(image_bgr, prompt=DARK_PROMPT), key=lambda m: -m[1]):
+    found = masks(image_bgr) + masks(image_bgr, prompt=DARK_PROMPT) + masks(image_bgr, prompt=WHITE_PROMPT)
+    for mask, score in sorted(found, key=lambda m: -m[1]):
         contours, _ = cv2.findContours(mask, cv2.RETR_EXTERNAL, cv2.CHAIN_APPROX_NONE)
         if not contours:
             continue
