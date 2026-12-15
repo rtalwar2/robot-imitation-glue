@@ -37,7 +37,8 @@ def test_black_plug_lost_check_is_the_sam3_camera_vote(monkeypatch):
     from robot_imitation_glue.ur5station.plugs import plug_tool_insert as p
 
     seen = []
-    monkeypatch.setattr(p.grasp_plug, "plug_in_gripper", lambda image, color: seen.append(color) or color == "black")
+    monkeypatch.setattr(p.grasp_plug, "plug_in_gripper",
+                        lambda image, color, threshold=0.2: seen.append((color, threshold)) or color == "black")
     image = np.zeros((720, 1280, 3), np.uint8)
     assert p.still_held(image, "big_round_black") and p.still_held(image, "big_oval_black")
-    assert seen == ["black", "black"]
+    assert seen == [("black", p.LOST_SAM3_THRESHOLD)] * 2 and p.LOST_SAM3_THRESHOLD < 0.12  # the oval's lowest held score
