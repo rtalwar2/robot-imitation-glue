@@ -191,3 +191,29 @@ def test_slow_moves_only_for_the_last_2_cm(monkeypatch):
     assert p.holding is None and calls[-1] == ("free", p.EMPTY_LINEAR_SPEED)  # empty: the way up is fast
     p.holding = "plug"
     assert p.transit_speed() == p.TRANSIT_JOINT_SPEED and p.free_speed() == p.LINEAR_SPEED  # with a plug: unchanged
+
+
+def test_gentle_transits_while_a_white_plug_is_in_hand():
+    """Raman 2026-12-15: slower, softer joint moves with a white plug; everything back after the drop."""
+    from robot_imitation_glue.ur5station.plugs import pick_lube_hover
+    from robot_imitation_glue.ur5station.plugs import plug_tool_insert as p
+
+    class Ur:
+        default_leading_axis_joint_acceleration = 1.2
+
+    ur, speed = Ur(), pick_lube_hover.TRANSIT_JOINT_SPEED
+    p.holding = "plug"
+    p.gentle_transits(ur, True)
+    p.gentle_transits(ur, True)  # twice: still restores the real values
+    assert ur.default_leading_axis_joint_acceleration == p.WHITE_TRANSIT_ACC
+    assert pick_lube_hover.TRANSIT_JOINT_SPEED == p.WHITE_TRANSIT_SPEED == p.transit_speed()
+    p.gentle_transits(ur, False)
+    assert ur.default_leading_axis_joint_acceleration == 1.2 and pick_lube_hover.TRANSIT_JOINT_SPEED == speed
+    assert p.transit_speed() == p.TRANSIT_JOINT_SPEED
+
+
+def test_drop_only_parses():
+    from robot_imitation_glue.ur5station.plugs import plug_tool_insert as p
+
+    assert p.parse_args([*demo_loop.RECIPES["white"], *demo_loop.RUN_ARGS, "--drop-only"]).drop_only
+    assert not p.parse_args([*demo_loop.RECIPES["white"], *demo_loop.RUN_ARGS]).drop_only

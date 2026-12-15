@@ -532,7 +532,7 @@ def run_recipe(station, reader, plug_type, number):
     finally:
         IN_RUN.clear()
         tail = OUT.end_run()
-    ok = reason is None and "push" in log and "tool_back" in log
+    ok = reason is None and ("drop" in log if "--drop-only" in RUN_ARGS else "push" in log and "tool_back" in log)
     return ok, None if ok else reason or tail or "the run ended early", log
 
 
@@ -557,6 +557,9 @@ def main():
 
     signal.signal(signal.SIGTERM, on_sigterm)
     os.chdir(REPO)
+    if "--drop-only" in sys.argv[1:]:  # ./demo.sh --drop-only: pick and drop only, no stick (grip tests)
+        RUN_ARGS.append("--drop-only")
+        print("[demo] drop only: pick, check the hole, drop, next plug (no stick, no push)")
     for name in ("DISPLAY", "WAYLAND_DISPLAY", "XAUTHORITY"):  # no window over the kiosk (the kiosk gets its own env)
         os.environ.pop(name, None)
     sys.stdout = OUT

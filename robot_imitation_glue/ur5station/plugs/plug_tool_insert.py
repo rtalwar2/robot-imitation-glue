@@ -57,6 +57,10 @@ EMPTY_JOINT_SPEED = 1.0  # rad/s
 EMPTY_LINEAR_SPEED = 0.06  # m/s
 SLOW_LAST_M = 0.02
 FAST_GUARD_SPEED = 0.02  # m/s, the guarded move down to the slow zone next to the stick holder
+# a white plug in hand (Raman 2026-12-15: they rolled out at the start of transits): slower, softer joint moves
+WHITE_TRANSIT_SPEED = 0.25  # rad/s (0.4 / 0.6)
+WHITE_TRANSIT_ACC = 0.4  # rad/s^2, the leading joint (1.2)
+_normal_transit: dict = {}  # the speeds gentle_transits replaced, while a white plug is in hand
 holding = "plug"  # what the gripper holds: "plug", "stick" or None (set by run, drop, stick grasp/return)
 # drop
 DROP_HEIGHT_M = 0.006  # fingertips above the sheet when the plug is let go (plug bottom ~2 mm below the fingertips)
@@ -74,6 +78,7 @@ TOOL_MAX_OFFSET_M = 0.010  # detected stick centre further than this from TOOL_X
 TOOL_LONG_RANGE_M, TOOL_SHORT_RANGE_M = (0.024, 0.040), (0.014, 0.026)  # detected box sides (flange 32 x 20: 31.8 x
 # 22.2 mm seen, 2026-12-10)
 TOOL_MIN_ASPECT = 1.25
+ARROW_MAX_M = 0.040  # the long-axis arrow drawn on the kiosk's tool view frame: at most the stick's length
 FLAP_LONG_RANGE_M, FLAP_SHORT_RANGE_M = (0.012, 0.028), (0.004, 0.013)  # the flange ends beside the handle: 20 x 8 mm
 FLAP_SEPARATION_M = (0.018, 0.032)  # their centres, ~24 mm apart and symmetric about the holder centre (2026-12-10)
 HOLDER_LONG_RANGE_M = (0.040, 0.070)  # stick + holder merged (64 x 24 base): the stick lies along the holder
@@ -472,7 +477,21 @@ def along_normal(pose, hole_pose, distance):
 
 
 def transit_speed():
-    return EMPTY_JOINT_SPEED if holding is None else TRANSIT_JOINT_SPEED
+    if holding is None:
+        return EMPTY_JOINT_SPEED
+    return WHITE_TRANSIT_SPEED if holding == "plug" and _normal_transit else TRANSIT_JOINT_SPEED
+
+
+def gentle_transits(ur_left, on):
+    """Slower, softer joint moves (also the shared pick/hover code's) while a white plug is in hand; off restores."""
+    if on and not _normal_transit:
+        _normal_transit.update(acc=ur_left.default_leading_axis_joint_acceleration,
+                               speed=pick_lube_hover.TRANSIT_JOINT_SPEED)  # fmt: skip
+        ur_left.default_leading_axis_joint_acceleration = WHITE_TRANSIT_ACC
+        pick_lube_hover.TRANSIT_JOINT_SPEED = WHITE_TRANSIT_SPEED
+    elif not on and _normal_transit:
+        ur_left.default_leading_axis_joint_acceleration = _normal_transit.pop("acc")
+        pick_lube_hover.TRANSIT_JOINT_SPEED = _normal_transit.pop("speed")
 
 
 def free_speed():
@@ -616,7 +635,13 @@ def back_project(camera_pose, intrinsics, uv, plane_point, plane_normal):
     return origin + ray * float(plane_normal @ (plane_point - origin)) / float(plane_normal @ ray)
 
 
-def locate_tool(image, camera_pose, intrinsics):
+def project(camera_pose, intrinsics, point):
+    """Pixel (u, v) of a base-frame point, or None behind the camera (inverse of back_project)."""
+    p = camera_pose[:3, :3].T @ (np.asarray(point, float) - camera_pose[:3, 3])
+    return None if p[2] <= 0 else (np.asarray(intrinsics, float) @ p)[:2] / p[2]
+
+
+def locate_tool(image, camera_pose, intrinsics, out_dir=None):
     """Stick centre (x, y) and flange long-axis angle (deg) from SAM 3's box of the stick, or SystemExit. If only the
     stick and holder merged into one box are found, the stick lies along the holder: that box's axis is used."""
     from robot_imitation_glue.ur5station.plugs import plug_sam3
@@ -668,6 +693,24 @@ def locate_tool(image, camera_pose, intrinsics):
     else:
         raise SystemExit("tool stick not found in the holder view (SAM 3 box near TOOL_XY with the flange's size)")
     deg = (deg + 90.0) % 180.0 - 90.0
+    vis, (h, w) = image.copy(), image.shape[:2]
+    centre3d = np.array([centre[0], centre[1], TOOL_FLANGE_TOP_Z])
+    half = np.array([np.cos(np.radians(deg)), np.sin(np.radians(deg)), 0.0]) * min(length, ARROW_MAX_M) / 2
+    uv = project(camera_pose, intrinsics, centre3d)
+    if uv is not None and np.all(np.isfinite(uv)) and 0 <= uv[0] < w and 0 <= uv[1] < h:  # cosmetics: never stop
+        c = (int(round(uv[0])), int(round(uv[1])))
+        for end in (project(camera_pose, intrinsics, centre3d + s * half) for s in (1, -1)):  # double arrow: an axis
+            if end is not None and np.all(np.isfinite(end)):
+                end = tuple(int(round(v)) for v in np.clip(end, -1e5, 1e5))
+                ok, p0, p1 = cv2.clipLine((0, 0, w, h), c, end)
+                if ok:
+                    cv2.arrowedLine(vis, p0, p1, (0, 0, 255), 3, cv2.LINE_AA, tipLength=0.25)
+        org = (min(c[0] + 14, w - 150), max(c[1] - 56, 24))  # above the arrowheads, which reach ~50 px from the centre
+        for colour, thickness in (((0, 0, 0), 5), ((0, 0, 255), 2)):
+            cv2.putText(vis, f"{deg:+.1f} deg", org, cv2.FONT_HERSHEY_SIMPLEX, 0.8, colour, thickness, cv2.LINE_AA)
+    if out_dir is not None:  # test_locate.py in the scratch dir calls this without an out_dir
+        cv2.imwrite(str(out_dir / "tool_view_found.png"), vis)
+    dashboard.image("step/tool_view", vis)
     dashboard.phase("tool", f"stick seen at {np.round(centre * 1000, 1).tolist()} mm, long axis {deg:.1f} deg "
                     f"(box {length * 1000:.0f} x {width * 1000:.0f} mm, {how}, SAM {score:.2f}); grasp at the holder "
                     "centre")  # fmt: skip
@@ -960,6 +1003,7 @@ def drop_plug(ur_left, gripper, hole_pose, log):
     gripper_to(gripper, DROP_OPEN_M)
     global holding
     holding = None
+    gentle_transits(ur_left, False)
     time.sleep(0.5)
     log["drop"] = {"stop": why, "peak_n": peak, "fingertips_above_sheet_m": height}
     ur_left.move_linear_to_tcp_pose(hover, linear_speed=free_speed()).wait()
@@ -970,7 +1014,7 @@ def grasp_tool(ur_left, gripper, reader, camera, tcp_to_camera, out_dir, log):
     dashboard.phase("tool", "camera straight above the holder")
     image, camera_pose = look_down(ur_left, camera, tcp_to_camera, [*TOOL_XY, TABLE_Z], TOOL_VIEW_HEIGHT_M,
                                    "tool_view", out_dir, Q_HOLDER)  # fmt: skip
-    xy, deg = locate_tool(image, camera_pose, camera.intrinsics_matrix())
+    xy, deg = locate_tool(image, camera_pose, camera.intrinsics_matrix(), out_dir)
     log["tool"] = {"xy_m": xy.tolist(), "long_deg": deg}
     dashboard.phase("tool", f"above the stick, pre-close to {TOOL_PRECLOSE_M * 1000:.0f} mm")
     gripper_to(gripper, TOOL_PRECLOSE_M)
@@ -1543,6 +1587,8 @@ def parse_args(argv=None):
     parser = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     pick_lube_hover.add_arguments(parser, lubricate=False)
     parser.add_argument("--tool", default="v3", choices=sorted(TOOLS), help="v3 yellow (default), v2 white")
+    parser.add_argument("--drop-only", action="store_true",
+                        help="pick, check the hole and drop, then home: no stick, no push (grip tests)")
     parser.add_argument("--seat-force", type=float, default=None,
                         help="push until this wrist force (N; default per plug type, SEAT_FORCE_BY_TYPE)")
     parser.add_argument("--seat-cues", action=argparse.BooleanOptionalAction, default=True,
@@ -1675,6 +1721,7 @@ def run(args, ur_left, gripper, camera, reader, log=None):  # noqa: C901
         )
     global holding
     holding = "plug"  # from the plug grasp until the drop (the moves before the grasp are grasp_plug's)
+    gentle_transits(ur_left, args.type == "white")
     plug = None
     try:
         if args.resume:
@@ -1712,10 +1759,16 @@ def run(args, ur_left, gripper, camera, reader, log=None):  # noqa: C901
                     dashboard.phase("attention", f"{lost}: back to the tray for another plug")
                     gripper_to(gripper, DROP_OPEN_M)
                     holding = None
+                    gentle_transits(ur_left, False)
                     go_home(ur_left)
+                    gentle_transits(ur_left, args.type == "white")  # the next pick
                     if args.demo and attempt + 1 >= pick_lube_hover.DEMO_TRIES:
                         raise SystemExit(f"{lost}: lost {attempt + 1} plugs of this type: {pick_lube_hover.DEMO_OTHER_TYPE}")
         log["hole_pose_used"] = hole_pose.tolist()
+        if args.drop_only:  # white grip test (Raman 2026-12-15): no stick, straight to the next plug
+            go_home(ur_left)
+            dashboard.phase("done", "plug dropped on the hole (drop only: no push)")
+            return
         bar = None
         if args.type in RIB_TYPES and args.bar_check:  # the slot onto the measured bar, not the hole's fitted axis
             bar = bar_axis(ur_left, camera, tcp_to_camera, hole_pose, q_hole, out_dir, log)
@@ -1754,6 +1807,7 @@ def run(args, ur_left, gripper, camera, reader, log=None):  # noqa: C901
         go_home(ur_left)
         dashboard.phase("done", "plug pushed, tool back in its holder")
     finally:
+        gentle_transits(ur_left, False)
         stop_follow.set()
         save_gripper_log(out_dir / "gripper_log.npz", gripper_samples, gripper_phases)
         status_bus.finish()

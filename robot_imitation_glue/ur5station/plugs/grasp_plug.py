@@ -64,6 +64,10 @@ class TrayProblem(SystemExit):
         self.problem, self.request = problem, request
 GRASP_SQUEEZE_M = 0.005  # close to the plug's measured width minus this (1 mm tighter 2026-12-11: -3 mm lost the big ovals repeatedly; fully closed squeezes it out, 13 mm)
 GRASP_FORCE_N = 25.0  # the 2F-85's minimum (25-220 N)
+# white (Raman 2026-12-15): 13 of 25 demo grasps lost in transit; the pads touched only the dome's bottom rim and it
+# pivoted out (tilted in the wrist video before it fell): closer and harder, so the pads wrap the dome
+WHITE_SQUEEZE_M = 0.008
+WHITE_GRASP_FORCE_N = 40.0
 GRASP_SPEED = 0.02  # m/s, the 2F-85's minimum
 PREGRASP_ABOVE_TOP_M = 0.02  # fingertips above the plug top before the descent
 TOUCH_SPEED = 0.005  # m/s, the contact descent
@@ -396,9 +400,10 @@ def execute(ur_left, gripper, plug, grasp, lift, log, hold=None):
         hold.mark_contact()
     ur_left.move_linear_to_tcp_pose(shifted(contact, lift), linear_speed=LINEAR_SPEED).wait()
     plug_width = grasp["open_width"] - 2 * FINGER_MARGIN_M  # the plug's measured extent along the closing direction
-    target = plug_width - GRASP_SQUEEZE_M
+    white = plug.get("type") == "white"
+    target = plug_width - (WHITE_SQUEEZE_M if white else GRASP_SQUEEZE_M)
     gripper.speed = GRASP_SPEED
-    width = move_gripper_to(gripper, target, force=GRASP_FORCE_N)
+    width = move_gripper_to(gripper, target, force=WHITE_GRASP_FORCE_N if white else GRASP_FORCE_N)
     confirmed = gripper.is_an_object_grasped()
     log.update({"plug_width_m": plug_width, "close_target_m": target, "closed_width_m": width, "held_confirmed": confirmed})
     print(

@@ -44,7 +44,7 @@ if [ -S "$RUN/bus" ]; then
 fi
 
 while true; do
-  .venv/bin/python -u -m robot_imitation_glue.ur5station.plugs.demo_loop 2>&1 | tee -ia "$LOG/supervisor.log"
+  .venv/bin/python -u -m robot_imitation_glue.ur5station.plugs.demo_loop "$@" 2>&1 | tee -ia "$LOG/supervisor.log"
   rc=${PIPESTATUS[0]}
   [ "$rc" -eq 0 ] && break
   echo "demo_loop exited with $rc: starting it again in 5 s (Ctrl-C: stop)"
