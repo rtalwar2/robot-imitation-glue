@@ -9,21 +9,22 @@
 <body class="standby">
 
 <header>
-  <img class="logo" src="/static/ugent_white.png" alt="Ghent University">
-  <div class="headtext">
-    <h1>Robotic plug insertion</h1>
-    <div class="sub">Ghent University &ndash; AIRO &middot; imec &nbsp;|&nbsp; live: what the robot <b>sees</b>, <b>touches</b> and <b>hears</b></div>
+  <div class="logos">
+    <img class="logo logo-ugent" src="/static/ugent_white.png" alt="Ghent University">
+    <img class="logo logo-imec" src="/static/imec_white.png" alt="imec">
+    <img class="logo logo-fair" src="/static/fair_white.svg" alt="Flanders AI Research Program">
+    <span class="brand">IDLab-AIRO</span>
   </div>
+  <nav id="steps"></nav>
   <div class="headright">
-    <div id="runpill" class="pill">Standby</div>
-    <div id="runmeta" class="meta"></div>
-    <div id="clock" class="clock"></div>
-    <button id="fsbtn" type="button" title="Fullscreen (f)">&#x26F6;</button>
+    <div class="statusline">
+      <div id="runpill" class="pill">Standby</div>
+      <div id="clock" class="clock"></div>
+      <button id="fsbtn" type="button" title="Fullscreen (f)">&#x26F6;</button>
+    </div>
   </div>
-  <img class="logo" src="/static/imec_white.png" alt="imec">
 </header>
 
-<nav id="steps"></nav>
 <div id="action"><span id="actiontext">Waiting for the demo. The fingertip sensors below are already live.</span></div>
 
 <main>
@@ -65,22 +66,21 @@
       <div class="readout" id="sound-readout">loudness: –</div>
     </figure>
   </section>
-</main>
 
-<footer>
-  <div class="panel" id="votes">
-    <h3>Decision &middot; is the plug held?</h3>
-    <div id="vote-banner" class="vote-banner idle">no grasp checked yet</div>
-    <div id="vote-tiles"></div>
-    <div id="vote-note" class="vote-note hidden"></div>
-  </div>
-  <div class="panel" id="seat">
-    <h3>Decision &middot; when is the plug in?</h3>
-    <div class="chartbox"><canvas id="forceChart"></canvas><div class="chartlabel">push force at the wrist (N) &middot; last 60 s</div></div>
-    <div class="chartbox"><canvas id="soundChart"></canvas><div class="chartlabel">sound of the fingertip mics &middot; last 60 s</div></div>
-    <div class="thresholds" id="thresholds">waiting for a run…</div>
-  </div>
-</footer>
+  <section class="panel" id="decision">
+    <h3 id="decision-title">Decision &middot; is the plug held?</h3>
+    <div id="decision-votes">
+      <div id="vote-banner" class="vote-banner idle">no grasp checked yet</div>
+      <div id="vote-tiles"></div>
+      <div id="vote-note" class="vote-note hidden"></div>
+    </div>
+    <div id="decision-seat" class="hidden">
+      <div class="chartbox"><canvas id="forceChart"></canvas><div class="chartlabel">push force at the wrist (N) &middot; last 60 s</div></div>
+      <div class="chartbox"><canvas id="soundChart"></canvas><div class="chartlabel">sound of the fingertip mics &middot; last 60 s</div></div>
+      <div class="thresholds" id="thresholds">waiting for a run&hellip;</div>
+    </div>
+  </section>
+</main>
 
 <div id="feederror" class="hidden"></div>
 <script src="/static/app.js"></script>

@@ -3,23 +3,18 @@
 
 const $ = (id) => document.getElementById(id);
 const STEPS = [
-  { key: "plan", name: "Find a plug", sub: "look at the tray, plan the grasp" },
-  { key: "pick", name: "Pick the plug", sub: "descend until touch, grip lightly, check the hold with three senses" },
-  { key: "move", name: "Move to the car frame", sub: "find the frame from its holes, hover above the hole" },
-  { key: "hole", name: "Check the hole", sub: "look straight down and find the real hole" },
-  { key: "drop", name: "Place the plug", sub: "set the plug on the hole, 6 mm above the sheet" },
-  { key: "pose", name: "Measure the plug", sub: "two oblique views: how does the plug lie?" },
-  { key: "tool", name: "Grab the push tool", sub: "see the stick, feel the flaps, pull it out" },
-  { key: "seat", name: "Push the plug in", sub: "push while listening: force and sound decide together" },
-  { key: "return", name: "Put the tool back", sub: "stick in its holder, arm goes home" },
+  { key: "plan", name: "Find plug", sub: "look at the tray, plan the grasp" },
+  { key: "pick", name: "Pick plug", sub: "descend until touch, grip lightly, check the hold with three senses" },
+  { key: "hole", name: "Check hole", sub: "find the frame from its holes, hover, then look straight down and find the real hole" },
+  { key: "drop", name: "Place plug", sub: "set the plug on the hole, 6 mm above the sheet" },
+  { key: "tool", name: "Grab tool", sub: "see the stick, feel the flaps, pull it out" },
+  { key: "seat", name: "Push plug in", sub: "push while listening: force and sound decide together" },
+  { key: "return", name: "Tool back", sub: "stick in its holder, arm goes home" },
 ];
 const PHASE_STEP = {
   "plate view": 0, plan: 0, grasp: 1, "hold check": 1, release: 1, handover: 1,
-  transit: 2, lubricate: 2, "tag search": 2, sheet: 2, hover: 2, "hole check": 3, drop: 4,
-  "plug pose": 5, tool: 6, seat: 7, resume: 7, "tool back": 8, done: 8,
-};
-const PLUG_LABEL = {
-  white: "white plug", big_oval_black: "big oval plug", small_oval_black: "small oval plug", big_round_black: "big round plug",
+  transit: 2, lubricate: 2, "tag search": 2, sheet: 2, hover: 2, "hole check": 2, drop: 3,
+  "plug pose": 3, tool: 4, seat: 5, resume: 5, "tool back": 6, done: 6,
 };
 
 const S = {
@@ -37,16 +32,28 @@ const S = {
 
 /* ---------- steps + banners ---------- */
 
+const SEAT_STEP = STEPS.findIndex((st) => st.key === "seat");
+
 function renderSteps() {
   const nav = $("steps");
   nav.innerHTML = "";
   STEPS.forEach((st, i) => {
     const d = document.createElement("div");
     d.className = "step " + (S.currentStep < 0 ? "pending" : i < S.currentStep ? "done" : i === S.currentStep ? "active" : "pending");
-    d.innerHTML = `<span class="num">step ${i + 1}</span><span class="name">${st.name}</span>`;
+    d.innerHTML = `<span class="num">${i + 1}</span><span class="name">${st.name}</span>`;
     d.title = st.sub;
     nav.appendChild(d);
   });
+  renderDecision();
+}
+
+// one decision card shows the hold votes up to the push and the push charts from the push on
+function renderDecision() {
+  const seat = S.currentStep >= SEAT_STEP;
+  $("decision-title").textContent = seat ? "Decision · when is the plug in?" : "Decision · is the plug held?";
+  $("decision-votes").classList.toggle("hidden", seat);
+  $("decision-seat").classList.toggle("hidden", !seat);
+  chartDirty = true;
 }
 
 function setStatus(status, text) {
@@ -71,14 +78,16 @@ function onPhase(ev) {
     addLog(ev, "bad");
     return;
   }
-  S.currentStep = stepOf(ev.name);
+  const s = stepOf(ev.name);
+  // re-looks and homing mid-run never pull the tracker back to an intermediate step; a return to the tray (steps 1-2) may
+  if (s > S.currentStep || s <= 1) S.currentStep = s;
   renderSteps();
   const st = STEPS[S.currentStep] || { name: ev.name };
-  setStatus("running", `Step ${S.currentStep + 1}/9 · ${st.name}: ${ev.detail || st.sub}`);
+  setStatus("running", `Step ${S.currentStep + 1}/${STEPS.length} · ${st.name}: ${ev.detail || st.sub}`);
   // only the stop lines ("snap: ...", "plateau: ...", "drop: ..."), not the push announcement that names them (white run 30)
   const stop = ev.name === "seat" ? (ev.detail || "").match(/^(snap|plateau|click|drop)/i) : null;
   if (stop) S.marks.push({ t: ev.t, label: stop[1] });
-  addLog(ev, cue ? "cue" : ev.name === "done" ? "good" : "");
+  addLog(ev, stop ? "cue" : ev.name === "done" ? "good" : "");
   chartDirty = true;
 }
 
@@ -146,14 +155,18 @@ function renderVotes() {
       <div class="vval">${v.taxel_change === null || v.taxel_change === undefined ? "–" : Math.round(v.taxel_change).toLocaleString()}</div>
       <div class="vwhat">max taxel change vs threshold ${tthr.toLocaleString()}</div>
       ${gaugeHtml(v.taxel_change, tthr, votes.taxels)}
+      <div class="vimg ${S.imgts.hold_taxels ? "has" : ""}"><img id="img-hold_taxels" alt=""></div>
     </div>
     <div class="vtile">
       <div class="vhead"><span class="vname">Fingertip sound</span>${badgeHtml(votes.mic)}</div>
       <div class="vval">${v.mic_rms === null || v.mic_rms === undefined ? "–" : Math.round(v.mic_rms).toLocaleString()}</div>
       <div class="vwhat">loudest 50 ms of closing vs ${mthr.toLocaleString()}</div>
       ${gaugeHtml(v.mic_rms, mthr, votes.mic)}
+      <div class="vimg vimg2 ${S.imgts.hold_spec_left || S.imgts.hold_spec_right ? "has" : ""}"><img id="img-hold_spec_left" alt=""><img id="img-hold_spec_right" alt=""></div>
     </div>`;
   if (S.imgts.hold_crop) $("img-hold_crop").src = `/img/hold_crop?t=${S.imgts.hold_crop}`;
+  for (const n of ["hold_taxels", "hold_spec_left", "hold_spec_right"])
+    if (S.imgts[n]) $(`img-${n}`).src = `/img/${n}?t=${S.imgts[n]}`;
 }
 
 /* ---------- charts ---------- */
@@ -180,7 +193,7 @@ function drawChart(canvas, series, opts) {
   const y = (v) => H - 4 - (v / ymax) * (H - 14);
   ctx.strokeStyle = "#232735";
   ctx.fillStyle = "#5c6273";
-  ctx.font = "11px system-ui";
+  ctx.font = "15px system-ui";
   ctx.lineWidth = 1;
   for (let k = 0; k <= 4; k++) {
     const gv = (ymax / 4) * k;
@@ -196,9 +209,9 @@ function drawChart(canvas, series, opts) {
     if (h.label) {
       const tw = ctx.measureText(h.label).width;
       ctx.fillStyle = "rgba(14, 15, 19, .85)";
-      ctx.fillRect(4, Math.max(2, y(h.v) - 16), tw + 8, 14); // dark chip so the line never strikes through the label
+      ctx.fillRect(4, Math.max(2, y(h.v) - 19), tw + 8, 17); // dark chip so the line never strikes through the label
       ctx.fillStyle = h.color;
-      ctx.fillText(h.label, 8, Math.max(12, y(h.v) - 5));
+      ctx.fillText(h.label, 8, Math.max(14, y(h.v) - 6));
     }
   }
   for (const m of opts.marks || []) {
@@ -292,7 +305,7 @@ function refreshImg(name) {
     fig.querySelector(".imgbox").classList.add("has");
   }
   el.src = `/img/${name}?t=${S.imgts[name]}`;
-  const box = el.closest(".imgbox");
+  const box = el.closest(".imgbox") || el.closest(".vimg");  // the vote tiles are .vimg without an .imgbox wrapper
   if (box) box.classList.add("has");
 }
 
@@ -326,11 +339,11 @@ const trim = (arr) => {
 function onBus(ev) {
   if (ev.kind === "meta") {
     S.run = { status: "running", ...ev };
+    S.run.since = ev.t ?? Date.now() / 1000;  // tickClock needs since; live meta events carry t, not since
     S.thresholds = ev.thresholds || null;
     S.currentStep = -1;
     S.force = []; S.sound = []; S.baseline = []; S.marks = []; S.log = [];
     setStatus("running");
-    $("runmeta").textContent = runMeta(ev);
     $("thresholds").innerHTML = thText();
     renderSteps();
     return;
@@ -360,9 +373,6 @@ function onBus(ev) {
     setStatus("stopped", "The demo stopped reporting. Is the run still alive?");
   }
 }
-
-const runMeta = (r) =>
-  `${PLUG_LABEL[r.plug_type] || r.plug_type} → hole ${r.hole}${r.manual ? " · manual steps" : ""}${r.seat_cues === false ? " · no cues" : ""}`;
 
 const yn = (v) => (v === true ? "yes" : v === false ? "no" : "–");
 
@@ -394,7 +404,6 @@ function applySnapshot(st) {
   S.thresholds = (st.run && st.run.thresholds) || null;
   S.imgts = st.images || {};
   setStatus(S.run.status || "standby");
-  if (S.run.plug_type) $("runmeta").textContent = runMeta(S.run);
   S.log = [];
   if ($("logevents")) $("logevents").innerHTML = "";
   S.currentStep = -1;

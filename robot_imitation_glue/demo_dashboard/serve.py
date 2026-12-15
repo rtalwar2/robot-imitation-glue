@@ -74,6 +74,7 @@ class Store:
     def bus_event(self, ev):
         kind = ev.get("kind")
         now = time.time()
+        snaps = []
         with self.lock:
             self.last_bus = now
             if kind == "heartbeat":  # demo_loop between runs: alive, nothing to show
@@ -92,7 +93,14 @@ class Store:
                 self.run = {"status": "running", "since": ev.get("t", now)}  # events without meta (another entry point)
             if kind == "votes":
                 self.votes = ev
+                # freeze the live touch and hearing pictures the instant the hold vote comes in
+                for name, snap in (("pressure", "hold_taxels"), ("spec_left", "hold_spec_left"), ("spec_right", "hold_spec_right")):
+                    if name in self.images:
+                        self.images[snap] = (self.images[name][0], now)
+                        snaps.append(snap)
         self.publish({"kind": "bus", "ev": ev})
+        for snap in snaps:
+            self.publish({"kind": "img", "name": snap, "ts": now})
 
     def watch(self):
         """Serve-side heartbeat check for the running state (called from the finger feed loop)."""
@@ -274,12 +282,22 @@ async def _lifespan(_app):
 app = FastAPI(title="volvo demo dashboard", lifespan=_lifespan)
 
 
+class StaticNoCache(StaticFiles):
+    """The kiosk firefox caches heuristically when Cache-Control is missing, so a deployed layout stayed stale on
+    screen (2026-12-15). no-cache lets it serve its copy but forces a revalidation every load."""
+
+    def file_response(self, *args, **kwargs):
+        response = super().file_response(*args, **kwargs)
+        response.headers["cache-control"] = "no-cache"
+        return response
+
+
 @app.get("/")
 async def index():
-    return FileResponse(HERE / "static" / "index.html")
+    return FileResponse(HERE / "static" / "index.html", headers={"cache-control": "no-cache"})
 
 
-app.mount("/static", StaticFiles(directory=HERE / "static"), name="static")
+app.mount("/static", StaticNoCache(directory=HERE / "static"), name="static")
 
 
 @app.get("/health")
