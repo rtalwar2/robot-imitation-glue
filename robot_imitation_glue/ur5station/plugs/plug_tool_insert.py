@@ -851,23 +851,16 @@ LOST_PLUG_RETRIES = 0  # a lost plug: back to the tray for another this many tim
 
 
 BLACK_TYPES = ("big_round_black", "big_oval_black", "small_oval_black")
-HELD_DARK_BOX = (560, 560, 690, 700)  # x0, y0, x1, y1 px: between the fingertips, where a held plug sits
-HELD_DARK_GRAY, HELD_DARK_MIN = 50, 0.5  # black plug held: 0.82-1.00 of the box below gray 50; empty 0.00-0.24
-# a brighter scene lifts the plug too (2026-12-15 after the robot move: held plugs at gray ~50, 0.46 below 50, two dropped
-# mid-air): dark = below this share of the scene's median as well; held >= 0.74, empty <= 0.34 on all saved photos
-HELD_DARK_REL, HELD_SCENE_BOX = 0.6, (200, 300, 1080, 500)
 
 
 def still_held(image, plug_type):
     """True if the plug sits between the fingertips in a wrist image (any arm pose: the fingers are rigid to the
-    camera). Black plugs: the box between the fingertips is mostly dark (run 53: a dropped big oval went unnoticed);
-    white: SAM 3; other types return True (not validated in this view)."""
+    camera). Black plugs: SAM 3 between the fingertips, the hold vote's camera check (a fixed dark threshold dropped two
+    held plugs after the robot move and called empty fingers held in dim light; SAM 3 made no error on 262 held and 201
+    empty frames under changing light, 2026-12-15, ~/volvo_scratch/hold_rec_20261215_*); white: pale pixels or SAM 3;
+    other types return True (not validated in this view)."""
     if plug_type in BLACK_TYPES:
-        full = cv2.cvtColor(image, cv2.COLOR_BGR2GRAY)
-        x0, y0, x1, y1 = HELD_SCENE_BOX
-        dark = max(HELD_DARK_GRAY, HELD_DARK_REL * float(np.median(full[y0:y1, x0:x1])))
-        x0, y0, x1, y1 = HELD_DARK_BOX
-        return float((full[y0:y1, x0:x1] < dark).mean()) >= HELD_DARK_MIN
+        return bool(grasp_plug.plug_in_gripper(image, "black"))
     if plug_type != "white":
         return True
     if grasp_plug.white_between_fingers(image):

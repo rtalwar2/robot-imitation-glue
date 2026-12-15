@@ -29,19 +29,15 @@ def test_empty_gripper_above_plugs_holds_nothing():
     assert not grasp_plug.plug_in_gripper(cv2.imread(str(DATA / "empty_gripper_plugs_below.png")), "black")
 
 
-def test_black_plug_held_in_a_bright_scene():
-    """2026-12-15: after the robot move the scene was brighter and held black plugs read gray ~50: two were dropped."""
+def test_black_plug_lost_check_is_the_sam3_camera_vote(monkeypatch):
+    """2026-12-15: a fixed dark threshold dropped held plugs in bright light and kept empty fingers held in dim light;
+    black plugs now use the hold vote's SAM 3 check (no error on 463 frames under changing light)."""
     import numpy as np
 
     from robot_imitation_glue.ur5station.plugs import plug_tool_insert as p
 
-    def photo(scene, box):
-        im = np.full((720, 1280, 3), scene, np.uint8)
-        x0, y0, x1, y1 = p.HELD_DARK_BOX
-        im[y0:y1, x0:x1] = box
-        return im
-
-    assert p.still_held(photo(127, 52), "big_round_black")  # bright scene, held
-    assert not p.still_held(photo(127, 120), "big_round_black")  # bright scene, empty
-    assert p.still_held(photo(100, 4), "big_oval_black")  # as before
-    assert not p.still_held(photo(37, 60), "big_oval_black")  # dim scene: never stricter than gray 50, not looser
+    seen = []
+    monkeypatch.setattr(p.grasp_plug, "plug_in_gripper", lambda image, color: seen.append(color) or color == "black")
+    image = np.zeros((720, 1280, 3), np.uint8)
+    assert p.still_held(image, "big_round_black") and p.still_held(image, "big_oval_black")
+    assert seen == ["black", "black"]
