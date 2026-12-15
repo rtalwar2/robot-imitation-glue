@@ -42,7 +42,7 @@ ANY_TYPE = "any"  # plan(): the known plug of any type with the most finger clea
 # --- to tune ---
 # fingertips above the tray when closing: the 2F-85 tips sink ~2 mm while closing, so they end up grazing the tray
 LIFT_BLACK_M = 0.002
-LIFT_WHITE_M = 0.001  # Raman 2026-12-12: grip lower (white runs 28-29: the plug rolled out at 2 mm)
+LIFT_WHITE_M = 0.0005  # Raman 2026-12-15: 0.5 mm (1 mm: white plugs slipped out at the lift; 2026-12-12: rolled out at 2 mm)
 FINGER_AXIS = "x"  # ur_left TCP axis the fingers close along -- VERIFY
 FINGER_WIDTH_M = 0.022  # finger footprint across the closing direction, for the clearance check
 FINGER_MARGIN_M = 0.005  # free space between each open finger and the plug
