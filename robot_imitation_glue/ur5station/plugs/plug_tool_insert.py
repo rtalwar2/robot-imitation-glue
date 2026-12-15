@@ -52,7 +52,7 @@ LOG_DIR = "outputs/plugs/tool_runs"
 TRANSIT_JOINT_SPEED = 0.6  # rad/s (Raman 2026-12-10: faster transits; contact moves unchanged)
 LINEAR_SPEED = 0.03  # m/s, straight moves in free space
 # Raman 2026-12-15: faster when the gripper holds nothing (plug or stick: the speeds above), and the slow guarded
-# speeds only for the last 2 cm of the stick grasp, the drop and the stick return
+# speeds only for the last 2 cm of the stick grasp and the drop (the stick return: slow from 60 mm, the pin enters)
 EMPTY_JOINT_SPEED = 1.0  # rad/s
 EMPTY_LINEAR_SPEED = 0.06  # m/s
 SLOW_LAST_M = 0.02
@@ -1562,11 +1562,9 @@ def return_tool(ur_left, gripper, flap_z, xy, deg, log):
     ur_left.move_linear_to_tcp_pose(tool_pose(ur_left, flap_z + TOOL_BACK_FREE_ABOVE_M, xy, deg),
                                     linear_speed=LINEAR_SPEED).wait()  # fmt: skip
     lowest = flap_z + TOOL_LIFT_M - 0.002
-    jam, _ = guarded_linear(ur_left, tool_pose(ur_left, flap_z + SLOW_LAST_M, xy, deg), FAST_GUARD_SPEED,
+    # slow from TOOL_BACK_FREE_ABOVE_M on: the pin enters the holder there (20 mm/s jammed at 17.9 N, 2026-12-15)
+    jam, _ = guarded_linear(ur_left, tool_pose(ur_left, flap_z + TOOL_BACK_SEAT_ZONE_M, xy, deg), TOOL_BACK_SPEED,
                             TOOL_BACK_JAM_N)  # fmt: skip
-    if not jam:
-        jam, _ = guarded_linear(ur_left, tool_pose(ur_left, flap_z + TOOL_BACK_SEAT_ZONE_M, xy, deg),
-                                TOOL_BACK_SPEED, TOOL_BACK_JAM_N)  # fmt: skip
     if jam:
         raise SystemExit(f"tool back: {jam} above the holder (pin jammed?): stopped, still holding the stick")
     why, _ = guarded_linear(ur_left, tool_pose(ur_left, lowest, xy, deg), TOOL_BACK_SPEED, TOOL_BACK_TOUCH_N,
